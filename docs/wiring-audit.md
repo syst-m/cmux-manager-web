@@ -83,3 +83,43 @@ Findings 2–5 are small, well-scoped fixes and each one needs a test that would
 which is the same requirement the Wave 4 test packages carry. They are Wave 5 work, sequenced after the
 Wave 4 branches merge so the fixes land inside tests that can prove them. Finding 1 is not a fix; it is
 the M2 WebSocket implementation, and it is the largest remaining piece of the milestone.
+
+---
+
+## Findings reported by the Wave 4 packages
+
+The user's brief for the testing work was that the framework double as "a further litmus test to find
+additional bugs and misconfigurations". This section collects what the packages report as they land —
+each entry is a defect the package's own tests prove, with the fix's owner named.
+
+**From WP13 (component tests, slice A — merged in `1e195d0`):**
+
+- **Fixed:** `web/src/lib/format.ts:12` — `compact()`'s millions branch returned `$${trim1(n/1e6)}M`
+  while the K and B branches return bare figures, contradicting the function's own doc comment
+  (`1,284 / 12.9K / 4.2M`). So a stat tile showed `12.9K` for thousands and `$4.2M` for millions. The
+  `$` is gone; `web/dist` rebuilt in the same commit. WP14's `lib/format.test.ts` should pin
+  `compact(2_500_000) === '2.5M'` so it cannot regress.
+- **Open, by-design candidates for review:** `SegmentedBar` sums `total` over *all* segments but renders
+  only the first four, so a five-segment bar's visible flex shares do not fill the row. `ErrorPanel`
+  prints the message twice for a plain `Error` (the div and the `.code` span both fall back to
+  `errorName`'s rendering).
+- **Doc drift:** `docs/design.md:236`'s StatTile example shows `$4.2M`, which the fix above makes
+  inconsistent with the code's documented contract.
+
+**From WP10 (`internal/kube` + `internal/metrics` tests — merged in the same wave):**
+
+- **Open:** `internal/metrics/registry.go:36` — the docstring says "304 is a 2xx for alerting purposes"
+  and the switch below returns `"3xx"`. The test pins the shipped value (the §1.2 help text and §7's
+  alerts query the label as served, so the comment is what drifted). One-line fix.
+- **Open, doc bug:** `docs/observability.md` §7's alerts query `route_group="api"`, but §1.1's vocabulary
+  is `open|metrics|app`. **No alert can match** — every alert rule in the doc targets a label value the
+  binary never emits. `registry_test.go` now spells out the §1.1 set so the drift is visible in a test.
+- **Open, real bug:** `internal/api`'s `podRuntime` discriminates session workloads with
+  `strings.Contains(name, "cmux")` over `app.kubernetes.io/name`. The manager's **own** pod carries
+  `app.kubernetes.io/name: cmux-manager-web`, so the manager matches the discriminator written to exclude
+  it — the naive substring matches three pods where the documented `in (cmux-dev, orca-dev)` selector
+  matches two. `cache_test.go`'s `TestHouseLabelsSayWhichObjectsAreMachines` pins the set.
+- **Open, worth a decision:** a malformed kubeconfig does not always error — `clientcmd` tolerates
+  `hello: world` and yields an empty `rest.Config` instead of an error. Decide whether a kubeconfig that
+  names no cluster should be fatal; `TestRESTConfigNamesTheBrokenFile` needed genuinely unparseable
+  content to reach the diagnostic.
