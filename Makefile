@@ -69,9 +69,14 @@ CMXW_LB_IP        ?= 10.10.111.143
 CMXW_FREEIDP_CA_FILE ?= deploy/freeidp-ca.pem
 
 # first-paint-check budget: gzipped bytes of the first-paint set (index.html + assets).
-# The number is set here; the design doc names the gate, not the figure — it must be
-# re-derived once web/dist exists (wave-1 FOLLOW-UPS carry it).
-FIRST_PAINT_MAX_KB ?= 350
+# The number is set here; the design doc names the gate, not the figure.
+#
+# 300 is measured, not invented: web/dist is 796,949 raw / 286,488 gzipped bytes as of
+# the WP5 merge (279.8 KB), and 300 KB is that plus ~7%. The wave-1 placeholder was 350
+# — written before web/dist existed, so it was 25% looser than the thing it gates and
+# would have passed a 64 KB regression without noticing. Re-measure and lower it when
+# the bundle shrinks; raise it deliberately when it grows, in the PR that grows it.
+FIRST_PAINT_MAX_KB ?= 300
 
 TOKENS := web/src/styles/tokens.css
 
