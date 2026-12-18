@@ -1,6 +1,6 @@
 /**
  * The typed API client — one method per row of api/openapi.yaml's path catalog
- * (the spec's 43 paths, and the §3 index's 38 rows). Every method spells its URL
+ * (the spec's 45 paths / 47 operations, and the §3 index's 38 rows). Every method spells its URL
  * out in full, so this file is readable as the endpoint index M3's Go handlers
  * are built against: method → URL → params → response type.
  *
@@ -274,7 +274,7 @@ export const api = {
     request<LoginResult>('/api/v1/login/local', { method: 'POST', json: { username, password } }),
   /**
    * GET /api/v1/me → User.
-   * B1: the spec's 43 paths contain no whoami endpoint — `POST /api/v1/login/local`
+   * B1: the spec's 45 paths (47 operations) contain no whoami endpoint — `POST /api/v1/login/local`
    * answers `LoginResult` and the OIDC callback answers a 302. The SPA needs the
    * identity (avatar, role gating, Settings), so this is the URL M3 must add to
    * api/openapi.yaml; see the WP7 report's FOLLOW-UPS. The client no longer treats

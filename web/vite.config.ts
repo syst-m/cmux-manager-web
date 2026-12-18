@@ -25,6 +25,17 @@ export default defineConfig({
     // is only catchable by rendering). Only *.test.ts(x) under src are tests.
     environment: 'jsdom',
     include: ['src/**/*.test.{ts,tsx}'],
+    // Type-level tests (`expectTypeOf`), run by tsc as part of the same command.
+    // `src/api/client.test-d.ts` pins every client method's *return type* — the
+    // half `client.test.ts`'s `Record<…, () => Promise<unknown>>` erases. The
+    // include is narrowed to `*.test-d.ts` and `ignoreSourceErrors` is on so a
+    // type error in a *rendering* test file can't fail the suite here: those are
+    // already gated by `npm run typecheck` / `make typecheck`, which cover all of src.
+    typecheck: {
+      enabled: true,
+      include: ['src/**/*.test-d.ts'],
+      ignoreSourceErrors: true,
+    },
   },
   build: {
     outDir: 'dist',

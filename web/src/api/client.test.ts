@@ -15,7 +15,13 @@
  *     endpoints that declare one (§1.7) — which is B4's fix, tested.
  *
  * `CALLS` is typed `Record<keyof typeof api, …>`: add a method to client.ts
- * without adding a row here and this file stops compiling.
+ * without adding a row here and this file stops compiling. That typing pins the
+ * *set* of methods and every call's arguments, but it erases each return type to
+ * `unknown` — so check 1 compares this table's `ts` column with the spec, and the
+ * column is compared with **client.ts itself** in `client.test-d.ts` (vitest's
+ * typecheck suite, also run by `npm test`). Without that file a method whose
+ * signature drifted from its own row — `write<string>` where the row says
+ * `WriteResult<SessionActionResult>`, B2's defect class — passed here.
  */
 
 import { describe, expect, it } from 'vitest';
