@@ -1,0 +1,403 @@
+/* cmxweb — app shell
+ * Sidebar, top bar, content well, bottom tab bar, drawers, dialogs. Class
+ * vocabulary mirrors docs/mockups/mockups.css §3, §14–§16. */
+
+.app {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  min-height: 100vh;
+  background: var(--plane);
+}
+
+/* ─── Sidebar ───────────────────────────────────────────────────────────── */
+
+.sidebar {
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: var(--s-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-6);
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  z-index: 30;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+.mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--ink-on-accent);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  flex: none;
+}
+.brand-name {
+  font-weight: 600;
+  font-size: var(--fs-md);
+  letter-spacing: -.01em;
+  color: var(--ink);
+}
+.brand-sub {
+  font-size: var(--fs-xs);
+  color: var(--ink-3);
+  font-family: var(--font-mono);
+}
+
+.nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.nav-group-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-3);
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  padding: var(--s-4) var(--s-3) var(--s-1);
+}
+.nav a {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  text-decoration: none;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+.nav a:hover {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+.nav a[aria-current="page"] {
+  background: var(--accent-subtle);
+  color: var(--accent);
+  font-weight: 600;
+}
+.nav a:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 1px;
+}
+.nav .ico {
+  width: 16px;
+  text-align: center;
+  opacity: .85;
+  flex: none;
+}
+.nav .count {
+  margin-left: auto;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--status-warning);
+  color: #3a2c05;
+  padding: 1px 6px;
+  border-radius: var(--r-full);
+  font-variant-numeric: tabular-nums;
+}
+
+.sidebar-foot {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+/* ─── Top bar ───────────────────────────────────────────────────────────── */
+
+.main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.topbar {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: 0 var(--s-6);
+  background: color-mix(in srgb, var(--plane) 82%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+.crumbs {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crumbs b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.crumbs a {
+  color: inherit;
+  text-decoration: none;
+}
+.crumbs a:hover { color: var(--ink); }
+.crumbs .sep { margin: 0 var(--s-2); opacity: .6; }
+
+/* The ⌘K affordance on desktop; on mobile the top bar carries a real search
+ * field that opens the palette (ux §4). */
+.search {
+  flex: 1;
+  max-width: 420px;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 34px;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.search:hover { border-color: var(--border-strong); }
+.search kbd {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-xs);
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+
+.topbar-right {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* Live/reconnecting indicator. Same convention as the status dots: a state
+ * mark that says its word. */
+.live {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+.live::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: var(--r-full);
+  background: var(--status-good);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-good) 22%, transparent);
+}
+.live.live-reconnecting::before {
+  background: var(--status-warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-warning) 22%, transparent);
+}
+.live.live-connecting::before { background: var(--accent); box-shadow: none; }
+
+.avatar {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-full);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  flex: none;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--r-sm);
+  color: var(--ink-2);
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.icon-btn:hover { background: var(--surface-3); }
+.icon-btn:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 1px; }
+
+/* ─── Content well ──────────────────────────────────────────────────────── */
+
+.content {
+  padding: var(--s-6);
+  max-width: 1440px;
+  width: 100%;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--s-4);
+  margin-bottom: var(--s-6);
+  flex-wrap: wrap;
+}
+.page-head h1 {
+  font-size: var(--fs-xl);
+  letter-spacing: -.015em;
+}
+.page-head .sub {
+  font-size: var(--fs-sm);
+  color: var(--ink-3);
+  margin-top: var(--s-1);
+}
+.page-head .actions {
+  margin-left: auto;
+  display: flex;
+  gap: var(--s-2);
+}
+
+/* ─── Bottom tab bar (mobile) ───────────────────────────────────────────── */
+
+.tabbar {
+  display: none;
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  grid-template-columns: repeat(4, 1fr);
+  padding: var(--s-2) var(--s-2) var(--s-4);
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.tabbar a {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: var(--s-2) 0;
+  min-height: 44px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .01em;
+  color: var(--ink-3);
+  text-decoration: none;
+}
+.tabbar a .ico { font-size: 16px; }
+.tabbar a[aria-current="page"] { color: var(--accent); }
+.tabbar a .badge {
+  position: absolute;
+  transform: translate(10px, -2px);
+  background: var(--status-warning);
+  color: #3a2c05;
+  font-size: 9px;
+  padding: 0 4px;
+  border-radius: var(--r-full);
+}
+
+/* ─── Drawers, dialogs, the palette shell ───────────────────────────────── */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+  z-index: 40;
+}
+
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(640px, 92vw);
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+  border-radius: var(--r-lg) 0 0 var(--r-lg);
+  box-shadow: var(--shadow-3);
+  padding: var(--s-6);
+  z-index: 41;
+  overflow-y: auto;
+}
+
+.dialog-scrim {
+  position: fixed;
+  inset: 0;
+  background: var(--scrim);
+  backdrop-filter: blur(2px);
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  padding: var(--s-4);
+}
+.dialog {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-3);
+  padding: var(--s-6);
+  width: min(480px, 100%);
+}
+.dialog h2 { margin-bottom: var(--s-2); }
+.dialog .dialog-body { color: var(--ink-2); font-size: var(--fs-sm); }
+.dialog .dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  margin-top: var(--s-5);
+}
+
+/* ─── The three tiers (ux §7) ───────────────────────────────────────────── */
+
+/* Tablet: icon rail, no right metrics rail. */
+@media (max-width: 1023px) {
+  .app { grid-template-columns: 64px 1fr; }
+  .sidebar { padding: var(--s-3); align-items: center; }
+  .brand-name,
+  .brand-sub,
+  .nav a span:not(.ico):not(.glyph),
+  .nav-group-label,
+  .sidebar-foot { display: none; }
+}
+
+/* Mobile: no sidebar, bottom tab bar, full-width sheets, 2-up stat tiles.
+ * Page gutter is --s-6 per design.md §4. (mockups.css used --s-4 here; the
+ * design.md value governs — reported in the package handoff.) */
+@media (max-width: 767px) {
+  .app { grid-template-columns: 1fr; }
+  .sidebar { display: none; }
+  .sidebar.is-open { display: flex; width: 100%; height: 100vh; }
+  .content { padding: var(--s-6) var(--s-6) var(--s-16); }
+  .tabbar { display: grid; }
+  .search { max-width: none; }
+  .search kbd { display: none; }
+  .topbar { padding: 0 var(--s-4); gap: var(--s-3); }
+  .crumbs { display: none; }
+  .drawer { width: 100vw; border-radius: 0; }
+}
+
+/* Desktop: full sidebar, card grid or table, generous gutter. */
+@media (min-width: 1024px) {
+  .content { padding: var(--s-8) var(--s-10) var(--s-16); }
+}
