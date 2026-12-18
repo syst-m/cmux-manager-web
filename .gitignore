@@ -34,4 +34,8 @@ npm-debug.log*
 !.env.example
 
 # Local-only Claude settings
+# The Agent tool's `isolation: "worktree"` checkouts (`.claude/worktrees/agent-<id>`).
+# Not repo content — they are disposable working copies of this repo. Without this rule
+# every `git status` lists every live and dead agent checkout as untracked files.
+.claude/worktrees/
 .claude/settings.local.json
