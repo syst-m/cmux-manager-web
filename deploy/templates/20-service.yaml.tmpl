@@ -1,0 +1,102 @@
+# deploy/templates/20-service.yaml.tmpl — the front-door LoadBalancer Service, the metrics
+# ClusterIP Service, and the TLS Certificate.
+#
+# Source of truth: docs/deployment.md §6.5 (pool: docs/architecture.md §8). Rendered to
+# deploy/plain-yaml/20-service.yaml by `make render`; the Certificate's IP SAN comes from
+# CMXW_LB_IP, filled from the previous release's `kubectl get svc` output
+# (deployment.md §6.5 / Open items).
+#
+# Two Services, on purpose.
+#
+#   cmux-manager-web          type LoadBalancer — the front door. Publishes 443 (TLS) and
+#                             80 (redirect). MetalLB pulls 10.10.111.128/25 from pool serv-net.
+#   cmux-manager-web-metrics  type ClusterIP — the scrape target for Prometheus.
+#
+# Splitting them is what makes --auth-metrics=none safe. A single LoadBalancer publishing both
+# 8080 and 8443 would put the unauthenticated metrics surface on the LAN at 10.10.111.1xx, and
+# the metrics are exactly what an attacker wants for recon: session names, pod names, action
+# counts, auth-failure counts. The scrape does NOT need the LB — Prometheus resolves the
+# ClusterIP and kube-proxy routes to the pod IP:8080 either way. So the LB carries the browser
+# and the ClusterIP carries the scraper, and no token is held on either side.
+#
+# Neither Service pins spec.externalIPs. The reference repo does exactly that
+# (ORCA_PAIRING_ADDRESS: 10.10.111.138 as a literal in the StatefulSet) and it is the known
+# wart: an IP in a manifest survives neither a pool change nor a renumber. The manager
+# DISCOVERS its own address from /status/loadBalancer/ingress at startup and renders any
+# pairing address it writes into a session from that value instead of a literal.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
+  annotations:
+    metallb.io/ip-allocated-from-pool: "serv-net"
+spec:
+  type: LoadBalancer
+  selector: {app: cmux-manager-web}
+  ports:
+    - {name: http,  port: 80,  targetPort: http,  protocol: TCP}
+    - {name: https, port: 443, targetPort: https, protocol: TCP}
+---
+# The scrape target. Its labels are written out in full rather than shared with the LB
+# Service above because the component value differs: this is the only object carrying
+# `app.kubernetes.io/component: metrics`, and it is what the ServiceMonitor's selector
+# matches (observability.md §2.2, trap 2).
+apiVersion: v1
+kind: Service
+metadata:
+  name: cmux-manager-web-metrics
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector: {app: cmux-manager-web}
+  ports:
+    - {name: metrics, port: 8080, targetPort: http, protocol: TCP}
+---
+# Certificate for the manager, signed by the cluster's only ClusterIssuer.
+#
+# freeidp-selfsigned is the ONLY ClusterIssuer in the cluster — spec: {selfSigned: {}},
+# Ready=True. There is no ACME resolver and no external CA, so this certificate is
+# self-signed and every browser will say so (§7).
+#
+# The IP SAN is what makes it work at the address people actually type. The DNS SANs make it
+# work in-cluster. cert-manager renews before expiry; the app watches the mounted files and
+# reloads its TLS listener (§7.3) — a listener that loads the cert once at boot serves a stale
+# certificate for up to a full renewal period after every renewal.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cmux-manager-web-tls
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
+spec:
+  secretName: cmux-manager-web-tls
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: freeidp-selfsigned}
+  privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Always}
+  dnsNames:
+    - cmux-manager-web.ade-sandbox.svc
+    - cmux-manager-web.ade-sandbox.svc.cluster.local
+    - cmux-manager-web.ade-sandbox
+  ipAddresses:
+    - __LB_IP__        # placeholder: the LB IP once assigned; filled from the previous
+                       # release's `kubectl get svc` output (deployment.md §6.5 / Open items)

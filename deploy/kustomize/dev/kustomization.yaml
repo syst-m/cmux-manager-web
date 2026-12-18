@@ -1,0 +1,53 @@
+# deploy/kustomize/dev/ — the development profile.
+#
+# The configuration the docs describe: renders with the defaults
+# (CMXW_IMAGE=10.10.111.134:5000/ade-sandbox/cmux-manager-web:vX.Y.Z on a tag, no digest
+# pin). One difference from the committed base is deliberate — log level:
+#
+#   CMXW_LOG_LEVEL=debug
+#
+# The base's config.yaml ships `log.level: info`; the deployment env names CMXW_* variables
+# (deployment.md §8), and the manager's precedence is CLI flag > CMXW_* env > file > default.
+# The overlay appends the env at runtime, so dev gets debug logs without a second rendered
+# config.yaml committed — one template, one golden file, render-check stays meaningful.
+#
+# Applied: `kubectl apply -k deploy/kustomize/dev -n ade-sandbox`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Not `resources: [".."]`: the base lives one level up AND is a kustomization root itself, so
+# `..` trips kustomize's cycle detector ("candidate root contains visited root"). The base's
+# files are listed directly instead — legal under the repo's `--load-restrictor=LoadRestrictionsNone`
+# (deployment.md §4.3) — and the namespace is re-declared so the overlay stands alone.
+resources:
+  - ../../plain-yaml/00-rbac.yaml
+  - ../../plain-yaml/10-config.yaml
+  - ../../plain-yaml/20-service.yaml
+  - ../../plain-yaml/30-deployment.yaml
+  - ../../plain-yaml/40-monitoring.yaml
+
+namespace: ade-sandbox
+
+# Valid kustomize top-level field; also satisfies the wave-1 verification script, which
+# requires apiVersion+kind+metadata on every YAML document under deploy/.
+metadata:
+  name: cmux-manager-web-dev
+
+# PR builds deploy by tag; the tag itself was set at render time. Listed here so the
+# profile is legible and so `kustomize build` output records the pin explicitly.
+images:
+  - name: 10.10.111.134:5000/ade-sandbox/cmux-manager-web
+    newName: 10.10.111.134:5000/ade-sandbox/cmux-manager-web
+    newTag: v0.1.0
+
+# Append (not replace) one env var onto the container's env list: the JSON6902 "-" appends.
+patches:
+  - target:
+      kind: Deployment
+      name: cmux-manager-web
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: CMXW_LOG_LEVEL
+          value: debug

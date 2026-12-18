@@ -1,0 +1,36 @@
+# deploy/kustomize/prod/ — the production profile.
+#
+# `main` deploys by digest (deployment.md §11.1), but note what this overlay deliberately
+# does NOT contain: no images/newName/newTag block. The digest pin happens at RENDER time —
+# `make render CMXW_IMAGE=10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:<digest>`
+# writes the full digest reference into deploy/plain-yaml/30-deployment.yaml, and the
+# render-check gate catches a template edit committed without re-rendering. A kustomize
+# image override here would fight the render step for the same field; a kustomize transform
+# that appends `@sha256:...` after the tag would be the wrong shape for a reference that
+# already carries `@` instead of `:`.
+#
+# So prod is the base, unmodified: same manifests, log level `info` (the config.yaml
+# default — no debug env, unlike dev/), image already digest-pinned by the release pipeline.
+# The overlay exists to name the profile and to be the documented apply target.
+#
+# Applied: `kubectl apply -k deploy/kustomize/prod -n ade-sandbox`.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Not `resources: [".."]`: the base lives one level up AND is a kustomization root itself, so
+# `..` trips kustomize's cycle detector ("candidate root contains visited root"). The base's
+# files are listed directly instead — legal under the repo's `--load-restrictor=LoadRestrictionsNone`
+# (deployment.md §4.3) — and the namespace is re-declared so the overlay stands alone.
+resources:
+  - ../../plain-yaml/00-rbac.yaml
+  - ../../plain-yaml/10-config.yaml
+  - ../../plain-yaml/20-service.yaml
+  - ../../plain-yaml/30-deployment.yaml
+  - ../../plain-yaml/40-monitoring.yaml
+
+namespace: ade-sandbox
+
+# Valid kustomize top-level field; also satisfies the wave-1 verification script, which
+# requires apiVersion+kind+metadata on every YAML document under deploy/.
+metadata:
+  name: cmux-manager-web-prod
