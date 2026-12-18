@@ -234,3 +234,46 @@ each entry is a defect the package's own tests prove, with the fix's owner named
   committed before the implementation existed, so the suite failed with `undefined: runLeaseSweep` and
   `undefined: leaseSweepInterval` rather than with a weak assertion. Post-fix the package is clean under
   `-race` and at `-count=2`, which matters for a goroutine-lifecycle test.
+
+**From WP16 (`internal/api` wiring + the stubs suite — merged in `a3c11a4`, closes findings 2 and 3):**
+
+- **Fixed — finding 2.** `recordAction` in `internal/api/audit.go` is now the single audit write path: it
+  increments `cmxweb_actions_total` with the event's own action/actor/session and appends the same event to
+  `Store.Audit()`. The call site is the write path rather than the HTTP middleware, and the reasoning is the
+  useful part: at middleware altitude the action string is the *route pattern* and the handler has not run
+  yet, so a 404 on a bad session id or a 409 on an already-revoked lease would increment a counter under an
+  action the audit log never carries — breaking the §6.2 "matches the audit event's action field exactly"
+  contract that `registry.go:71` states. At the write path one event feeds both sinks, so they cannot drift.
+- **Fixed — finding 3, and the fix was bigger than the finding.** WP16 wired `Refresh` in *and* fixed its
+  body (see the WP9 section for why the wiring alone was insufficient). `sessionDeadline(now, issued, cfg) =
+  min(now+Idle, issued+Absolute)` is now shared by `Issue` (which seeds with it instead of the absolute cap)
+  and `Refresh` (which applies it extend-never-shorten). The `Issue` half is load-bearing: reverting it
+  alone leaves the extend guard permanently inert, because a session seeded at the cap has nowhere to slide
+  to. The call site is `refreshOnUse`, placed innermost — `instrumentRoute → Auth.Middleware →
+  refreshOnUse → fn` — so it runs only after the gate has resolved a subject and while the response headers
+  are still open. Above the gate it would re-set cookies for logged-out visitors; below the handler it would
+  race `WriteHeader` and lose the `Set-Cookie`. Both directions are negative-tested.
+- **Open, behavioural:** `auth.go:396` checks for a Bearer token *before* it switches on the mode, and
+  `ModeOff.Accepts(KindToken)` is false (`mode.go:110` returns `k == KindNone`). So in `--auth=off`, a
+  request carrying an `Authorization: Bearer …` header gets a **401** where the mode promises anonymous
+  access — the `case ModeOff: return Anonymous()` at 409 is unreachable for any request that presents a
+  token. A browser or proxy attaching a stale `Authorization` header to `/readyz` or `/version` would fail
+  against the open group. No test pins the behaviour either way, so it is undocumented as well as
+  unexamined. Arguably a stray header on a public endpoint should not break it; arguably a token the mode
+  cannot use is correctly an error. Needs a decision, then a test.
+- **Open, Makefile:** the `cover` target's comment says "the 70% gate on **internal/...**" but the recipe
+  runs `go test ./...`, which also measures `cmd/cmxweb`, `api` and `web`. The comment and the recipe
+  disagree about what is being gated. One-line fix to whichever the intent is — worth settling before the
+  number is quoted as a project metric again.
+- **Open, spec drift:** `observability.md` §6.2's action table uses bare verbs where `docs/api.md` §10 uses
+  dotted names (`lease.issue`, `auth.token.create`). WP16 implemented the dotted form, so §6.2's table is
+  now the stale one.
+- **Open, owed work:** the 501-stub mutation families — restart/rollout/scale, key ops, config writes, role
+  change, secret reveal — do not call `recordAction` yet, because their bodies are stubs. Each owes the call
+  when M3 fills it in, and `stubs_test.go` pins ~26 `not_implemented` rows that M3 will break on purpose
+  (the file header says so, so the breakage will be loud rather than silent). Separately, **login's
+  `Sessions.Issue` still produces no audit event at all** — a login is a security-relevant mutation and
+  §10's log does not contain one.
+- **Coverage:** this package is what took the gate green — **61.6% → 79.7%**, with `internal/api` moving
+  16.5% → 73.7%. The gate had been failing since before this wave; every earlier green claim about it was
+  wrong, including the ones this file was written against.
