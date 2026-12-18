@@ -1,0 +1,33 @@
+/* cmxweb — chart ramp tokens (design.md §2.7)
+ *
+ * Kept out of tokens.css on purpose: mockups.css carries no such hex, and
+ * palette-check extracts every hex from tokens.css — an 8-step sequential ramp
+ * there would pollute the gate's input set without being the ramp the gate
+ * validates. Sequential uses the categorical ramp's blue as the default single
+ * hue (8 steps, #cde2fb → #0d366b); diverging is blue↔red with a neutral gray
+ * midpoint that is never a hue. */
+
+:root,
+[data-theme] {
+  /* sequential — light→dark, one hue, never a rainbow */
+  --seq-1: #cde2fb;
+  --seq-2: #a8cfef;
+  --seq-3: #7fb6e2;
+  --seq-4: #5a9cd3;
+  --seq-5: #3c81c2;
+  --seq-6: #2a66a3;
+  --seq-7: #1c4c83;
+  --seq-8: #0d366b;
+
+  /* diverging arms */
+  --div-blue: #2a78d6;
+  --div-red: #e34948;
+  /* the midpoint is the surface in light, #26292e in dark */
+  --div-mid: var(--surface);
+}
+
+[data-theme="dark"] {
+  --div-blue: #3987e5;
+  --div-red: #e66767;
+  --div-mid: #26292e;
+}

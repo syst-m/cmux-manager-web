@@ -1,0 +1,124 @@
+/**
+ * Logs — the tail-then-stream page. The REST call gives the initial tail
+ * (which also works with the stream down); the /ws/logs stream appends live
+ * lines while Follow is on. Container switching re-reads both. A container
+ * with no logs yet shows the stream's own "waiting" instead of a dead page.
+ */
+
+import { useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { api } from '../api/client';
+import type { ContainerStatus, LogLine } from '../api/types';
+import { LogRow } from '../components/LogRow';
+import { ErrorPanel } from '../components/EmptyState';
+import { SkelRows } from '../components/Skeleton';
+
+const TAIL = 500;
+
+export function Logs() {
+  const { name = '' } = useParams<{ name: string }>();
+  const [containers, setContainers] = useState<ContainerStatus[] | null>(null);
+  const [container, setContainer] = useState<string>('');
+  const [lines, setLines] = useState<LogLine[] | null>(null);
+  const [follow, setFollow] = useState(true);
+  const [err, setErr] = useState<Error | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    api
+      .sessionContainers(name)
+      .then((p) => {
+        setContainers(p.items);
+        setContainer(p.items[0]?.name ?? '');
+      })
+      .catch(() => setContainers([]));
+  }, [name]);
+
+  // Tail + stream, re-run on container change.
+  useEffect(() => {
+    if (!container) return;
+    let ws: WebSocket | null = null;
+    let disposed = false;
+
+    api
+      .sessionLogs(name, { tail: TAIL, container })
+      .then((page) => {
+        if (!disposed) setLines(page.lines);
+      })
+      .catch((e) => !disposed && setErr(e instanceof Error ? e : new Error(String(e))));
+
+    const open = () => {
+      ws = new WebSocket(api.wsUrl('logs', { session: name, container, tail: TAIL }));
+      ws.onmessage = (ev) => {
+        try {
+          const frame = JSON.parse(ev.data as string) as Partial<LogLine> & { type?: string };
+          if (typeof frame.ts === 'string' && typeof frame.text === 'string') {
+            const line: LogLine = { ts: frame.ts, stream: frame.stream ?? 'stdout', text: frame.text };
+            setLines((prev) => [...(prev ?? []), line]);
+          }
+        } catch {
+          /* control frame — ignore */
+        }
+      };
+      ws.onclose = () => {
+        if (disposed) return;
+        window.setTimeout(() => !disposed && open(), 3000);
+      };
+    };
+    open();
+
+    return () => {
+      disposed = true;
+      ws?.close();
+    };
+  }, [name, container]);
+
+  // Follow: pin to the bottom as lines arrive.
+  useEffect(() => {
+    if (follow && bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
+  }, [lines, follow]);
+
+  return (
+    <>
+      <div className="page-head">
+        <h1 style={{ fontFamily: 'var(--font-mono)' }}>{name}</h1>
+        <span className="hint">logs</span>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 'var(--s-2)', alignItems: 'center' }}>
+          {containers && containers.length > 1 && (
+            <select value={container} onChange={(e) => setContainer(e.target.value)} aria-label="Container" style={{ width: 'auto' }}>
+              {containers.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <button className="btn btn-sm" aria-pressed={follow} onClick={() => setFollow((f) => !f)}>
+            {follow ? '◉ Following' : '○ Paused'}
+          </button>
+        </div>
+      </div>
+
+      {err && !lines && <ErrorPanel err={err} onRetry={() => setLines(null)} />}
+
+      {lines === null && !err && <SkelRows n={14} />}
+
+      {lines !== null && (
+        <div className="logtable" ref={bodyRef} style={{ height: 'calc(100vh - 220px)', overflowY: 'auto' }}>
+          {lines.length === 0 && (
+            <div className="empty" style={{ borderStyle: 'dashed' }}>
+              <h3>Silent container</h3>
+              <p>
+                {container || 'The container'} has not written anything to the log stream yet. New lines will appear the moment it
+                does — the stream opens the second the container produces output.
+              </p>
+            </div>
+          )}
+          {lines.map((l, i) => (
+            <LogRow key={`${l.ts}-${i}`} line={l} />
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
