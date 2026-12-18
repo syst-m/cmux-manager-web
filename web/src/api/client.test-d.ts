@@ -91,7 +91,8 @@ export type Declared = {
   // answers `LoginResult`, which is not a full `User` (M6).
   loginUrl: string;
   loginLocal: LoginResult;
-  // B1: the one URL the spec does not have yet — see the tripwire row in client.test.ts.
+  // §2.7, index row 39 — the whoami read. The client method predates the spec entry (WP7's
+  // B1); WP8 added the spec path, not a new method, so this row is unchanged.
   me: User;
   // §4 row 4.
   version: VersionInfo;

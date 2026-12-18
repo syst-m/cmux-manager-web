@@ -16,7 +16,7 @@ import (
 // response.go is the single implementation of api.md §1.1's "one shape everywhere": the JSON write,
 // the error envelope (§1.3), the ETag / If-None-Match rule (§1.5), pagination limits (§1.4), and the
 // request-body decode. Every handler writes through these functions, so a response's shape is a
-// property of the package rather than a per-file decision M3 has to re-derive 45 times.
+// property of the package rather than a per-file decision M3 has to re-derive 46 times.
 //
 // The ETag rule is the subtle one and it lives here on purpose: api.md §1.5 says a cacheable GET
 // returns a **weak** ETag built from the "informer generation + content hash", and that for
@@ -71,7 +71,7 @@ func writeRaw(w http.ResponseWriter, status int, contentType string, body []byte
 //
 // Every non-streaming response goes through it — writeDTO for JSON, the embedded spec, the SPA shell,
 // an asset — so the rule is one implementation rather than one per endpoint, which is how §12.3's
-// "ETag over the redacted projection" is inherited instead of re-derived 45 times.
+// "ETag over the redacted projection" is inherited instead of re-derived 46 times.
 func writeBody(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) error {
 	tag := weakETag(body)
 	if r != nil && matchETag(r, tag) {
