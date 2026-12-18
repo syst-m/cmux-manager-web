@@ -99,6 +99,9 @@ func NewSessionStoreConfig(cfg SessionConfig) *SessionStore {
 func (s *SessionStore) Config() SessionConfig { return s.cfg }
 
 // Issue registers a session for sub and writes the cookie on w, returning the session id.
+//
+// The seed expiry is min(Idle, Absolute), not the absolute cap: §2.5's window is the idle window,
+// and Refresh slides it up to the cap. Seeding at the cap would leave Refresh nowhere to slide to.
 func (s *SessionStore) Issue(sub Subject, w http.ResponseWriter) (string, error) {
 	id, err := NewSessionID()
 	if err != nil {
@@ -110,7 +113,7 @@ func (s *SessionStore) Issue(sub Subject, w http.ResponseWriter) (string, error)
 	s.byID[id] = &session{
 		subject:   sub,
 		issued:    now,
-		expiresAt: now.Add(s.cfg.Absolute),
+		expiresAt: sessionDeadline(now, now, s.cfg),
 		lastUsed:  now,
 	}
 	s.mu.Unlock()
@@ -160,9 +163,20 @@ func (s *SessionStore) lookupKind(r *http.Request, kind CredentialKind) (Subject
 	return sess.subject, true
 }
 
+// sessionDeadline is §2.5's window: min(now+Idle, issued+Absolute). Now measures the current moment
+// (issue time, or the last use); the issued term is the hard cap that holds regardless of activity.
+func sessionDeadline(now, issued time.Time, cfg SessionConfig) time.Time {
+	if idle := now.Add(cfg.Idle); idle.Before(issued.Add(cfg.Absolute)) {
+		return idle
+	}
+	return issued.Add(cfg.Absolute)
+}
+
 // Refresh applies refresh-on-use (api.md §2.5): the idle window slides forward on every accepted
-// request, up to the absolute cap. The router calls it after a successful authentication so a
-// long-lived browser session does not expire mid-session.
+// request — newExpiry = min(now+Idle, issued+Absolute) — up to the absolute cap. It extends, never
+// shortens: a session refreshed late is never pulled back under a deadline it had already outlived.
+// The router calls it after a successful authentication so a long-lived browser session does not
+// expire mid-session, and it re-sets the cookie so the browser's MaxAge keeps tracking the window.
 func (s *SessionStore) Refresh(r *http.Request, w http.ResponseWriter) {
 	if r == nil {
 		return
@@ -174,8 +188,9 @@ func (s *SessionStore) Refresh(r *http.Request, w http.ResponseWriter) {
 	s.mu.Lock()
 	sess, ok := s.byID[c.Value]
 	if ok {
-		sess.lastUsed = time.Now().UTC()
-		if exp := sess.issued.Add(s.cfg.Idle); exp.Before(sess.expiresAt) {
+		now := time.Now().UTC()
+		sess.lastUsed = now
+		if exp := sessionDeadline(now, sess.issued, s.cfg); exp.After(sess.expiresAt) {
 			sess.expiresAt = exp
 		}
 	}

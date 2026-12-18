@@ -168,10 +168,32 @@ func (r *Router) handlers() map[string]http.Handler {
 			continue // Register reports it: a row with no handler must not be silently dropped.
 		}
 		var h http.Handler = fn
+		h = r.refreshOnUse(h)
 		h = r.deps.Auth.Middleware(row.Group, h)
 		out[pattern] = instrumentRoute(row, h)
 	}
 	return out
+}
+
+// refreshOnUse applies §2.5's refresh-on-use between the auth gate and the handler: it runs after the
+// gate has resolved a subject and before the handler writes anything, so SessionStore.Refresh can
+// slide the idle window and re-set the cookie into a response whose headers are still open.
+//
+// Its position matters in both directions. Above the gate — in the global middleware chain — it would
+// see anonymous requests and re-set cookies for logged-out visitors; below the handler — anywhere in
+// the fn chain — it would race WriteHeader and the Set-Cookie would be lost. Between the two it only
+// ever runs for authenticated requests, which is exactly when a use is a use. A failed authentication
+// never reaches it at all, so a rejected request slides nothing.
+func (r *Router) refreshOnUse(next http.Handler) http.Handler {
+	if r.deps.Auth.Sessions == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if _, ok := auth.SubjectFrom(req); ok {
+			r.deps.Auth.Sessions.Refresh(req, w)
+		}
+		next.ServeHTTP(w, req)
+	})
 }
 
 // rawHandlers is the table's other half: the unwrapped handler for every pattern, one per row, with

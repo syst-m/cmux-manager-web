@@ -1,9 +1,12 @@
 package api
 
 import (
+	"net"
 	"net/http"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/metrics"
 	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
@@ -54,4 +57,38 @@ func (r *Router) handleAudit(w http.ResponseWriter, req *http.Request) {
 	}
 	body.NextCursor = cursor(total, len(events))
 	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// recordAction is the audit write path: the five implemented mutation handlers call it after their
+// mutation succeeds, and it feeds one event to both sinks — store.AuditRepository.Append gets the
+// record, and cmxweb_actions_total is incremented with the event's own action/actor/session as the
+// label values. That identity is the contract observability.md §6.2 states twice over ("matches
+// cmxweb_actions_total{action=...} exactly", and the action "matches the audit event's action
+// field exactly"): the counter is keyed by the same string the audit line carries, so it cannot
+// drift from the log it summarises.
+//
+// This is why the call site is here and not in the HTTP middleware: this is the point where the
+// action, the actor and the session target are all in scope and the mutation has actually happened.
+// A middleware incrementing the counter would count attempts the handler rejected — bad bodies,
+// 404s, 409s — under a route name the event never carries.
+//
+// The transport fields the §6.2 schema declares but the handler does not know are stamped here from
+// the request; the sink mints ID and At when they are empty.
+func (r *Router) recordAction(req *http.Request, ev logx.AuditEvent) {
+	metrics.IncAction(ev.Action, ev.Actor, ev.Session)
+	if r.deps.Store == nil {
+		return
+	}
+	if ev.RequestID == "" {
+		ev.RequestID = RequestID(req)
+	}
+	if ev.UserAgent == "" {
+		ev.UserAgent = req.UserAgent()
+	}
+	if ev.SourceIP == "" {
+		if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
+			ev.SourceIP = host
+		}
+	}
+	_ = r.deps.Store.Audit().Append(req.Context(), ev)
 }
