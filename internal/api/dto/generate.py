@@ -121,7 +121,12 @@ class Generator:
             if key in ALWAYS_KEYWORDS or not isinstance(sub, dict):
                 continue
             ftype = self.type_of(sub, self.child_name(name, key))
-            lines.append(f"\t{go_name(key)} {ftype} `json:\"{key},omitempty\"`")
+            # `required` means the property is always present on the wire — totalCount at
+            # zero, `ready: false`, a scale to 0 replicas. `,omitempty` would silently drop
+            # it at its zero value, and the receiver cannot tell the difference. So a
+            # required field takes the bare tag; only optional fields get `,omitempty`.
+            tag = key if key in required else f"{key},omitempty"
+            lines.append(f"\t{go_name(key)} {ftype} `json:\"{tag}\"`")
         lines.append("}")
         self.out.append("\n".join(lines))
         return name

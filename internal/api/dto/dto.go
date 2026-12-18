@@ -21,23 +21,23 @@ type Quantity = string
 type Duration = string
 
 type ErrorDetail struct {
-	Code      string         `json:"code,omitempty"`
-	Message   string         `json:"message,omitempty"`
+	Code      string         `json:"code"`
+	Message   string         `json:"message"`
 	RequestID string         `json:"requestId,omitempty"`
 	Details   map[string]any `json:"details,omitempty"`
 }
 
 type Error struct {
-	Error ErrorDetail `json:"error,omitempty"`
+	Error ErrorDetail `json:"error"`
 }
 
 type HealthResponse struct {
-	Status string `json:"status,omitempty"`
+	Status string `json:"status"`
 }
 
 type Version struct {
-	Version string `json:"version,omitempty"`
-	Commit  string `json:"commit,omitempty"`
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
 }
 
 type ResourceUsage struct {
@@ -56,25 +56,25 @@ type SessionListConnect struct {
 }
 
 type SessionSummary struct {
-	ID                            string             `json:"id,omitempty"`
-	Runtime                       string             `json:"runtime,omitempty"`
-	State                         string             `json:"state,omitempty"`
-	Ready                         bool               `json:"ready,omitempty"`
+	ID                            string             `json:"id"`
+	Runtime                       string             `json:"runtime"`
+	State                         string             `json:"state"`
+	Ready                         bool               `json:"ready"`
 	ReadyContainers               int64              `json:"readyContainers,omitempty"`
 	Node                          *string            `json:"node,omitempty"`
-	Restarts                      int64              `json:"restarts,omitempty"`
+	Restarts                      int64              `json:"restarts"`
 	StartedAt                     Timestamp          `json:"startedAt,omitempty"`
 	Resources                     Resources          `json:"resources,omitempty"`
 	TerminationGracePeriodSeconds int64              `json:"terminationGracePeriodSeconds,omitempty"`
-	Drift                         bool               `json:"drift,omitempty"`
+	Drift                         bool               `json:"drift"`
 	Connect                       SessionListConnect `json:"connect,omitempty"`
 	ETag                          string             `json:"etag,omitempty"`
 }
 
 type SessionList struct {
-	Items      []SessionSummary `json:"items,omitempty"`
-	NextCursor *string          `json:"nextCursor,omitempty"`
-	TotalCount int64            `json:"totalCount,omitempty"`
+	Items      []SessionSummary `json:"items"`
+	NextCursor *string          `json:"nextCursor"`
+	TotalCount int64            `json:"totalCount"`
 }
 
 type SessionCondition struct {
@@ -93,8 +93,8 @@ type SessionVolume struct {
 }
 
 type SecretRef struct {
-	Name         string    `json:"name,omitempty"`
-	Fingerprint  string    `json:"fingerprint,omitempty"`
+	Name         string    `json:"name"`
+	Fingerprint  string    `json:"fingerprint"`
 	ByteLength   *int64    `json:"byteLength,omitempty"`
 	LastModified Timestamp `json:"lastModified,omitempty"`
 }
@@ -167,9 +167,9 @@ type K8sEvent struct {
 }
 
 type EventList struct {
-	Items      []K8sEvent `json:"items,omitempty"`
-	NextCursor *string    `json:"nextCursor,omitempty"`
-	TotalCount int64      `json:"totalCount,omitempty"`
+	Items      []K8sEvent `json:"items"`
+	NextCursor *string    `json:"nextCursor"`
+	TotalCount int64      `json:"totalCount"`
 }
 
 type ContainerStatusRestarts struct {
@@ -248,7 +248,7 @@ type ConnectResponseWSLease struct {
 }
 
 type ConnectResponse struct {
-	SessionID  string                    `json:"sessionId,omitempty"`
+	SessionID  string                    `json:"sessionId"`
 	SSH        *ConnectResponseSSH       `json:"ssh,omitempty"`
 	InCluster  ConnectResponseInCluster  `json:"inCluster,omitempty"`
 	KnownHosts ConnectResponseKnownHosts `json:"knownHosts,omitempty"`
@@ -256,18 +256,18 @@ type ConnectResponse struct {
 }
 
 type DriftField struct {
-	Path      string `json:"path,omitempty"`
-	Committed any    `json:"committed,omitempty"`
-	Live      any    `json:"live,omitempty"`
+	Path      string `json:"path"`
+	Committed any    `json:"committed"`
+	Live      any    `json:"live"`
 }
 
 type DriftResponse struct {
-	SessionID     string       `json:"sessionId,omitempty"`
-	Drifted       bool         `json:"drifted,omitempty"`
+	SessionID     string       `json:"sessionId"`
+	Drifted       bool         `json:"drifted"`
 	CommittedAt   Timestamp    `json:"committedAt,omitempty"`
-	DriftedFields int64        `json:"driftedFields,omitempty"`
-	Fields        []DriftField `json:"fields,omitempty"`
-	Ignored       []string     `json:"ignored,omitempty"`
+	DriftedFields int64        `json:"driftedFields"`
+	Fields        []DriftField `json:"fields"`
+	Ignored       []string     `json:"ignored"`
 }
 
 type SessionConfig struct {
@@ -278,16 +278,16 @@ type SessionConfig struct {
 }
 
 type LogLine struct {
-	Ts     Timestamp `json:"ts,omitempty"`
-	Stream string    `json:"stream,omitempty"`
-	Text   string    `json:"text,omitempty"`
+	Ts     Timestamp `json:"ts"`
+	Stream string    `json:"stream"`
+	Text   string    `json:"text"`
 }
 
 type LogsResponse struct {
 	SessionID string    `json:"sessionId,omitempty"`
 	Container string    `json:"container,omitempty"`
 	Truncated bool      `json:"truncated,omitempty"`
-	Lines     []LogLine `json:"lines,omitempty"`
+	Lines     []LogLine `json:"lines"`
 }
 
 type AuthorizedKey struct {
@@ -305,7 +305,7 @@ type KeysResponse struct {
 }
 
 type AuthorizedKeyRequest struct {
-	PublicKey string `json:"publicKey,omitempty"`
+	PublicKey string `json:"publicKey"`
 	Comment   string `json:"comment,omitempty"`
 	Restart   bool   `json:"restart,omitempty"`
 }
@@ -339,8 +339,8 @@ type ConfigFileMount struct {
 }
 
 type ConfigFile struct {
-	Name    string          `json:"name,omitempty"`
-	Content string          `json:"content,omitempty"`
+	Name    string          `json:"name"`
+	Content string          `json:"content"`
 	Size    int64           `json:"size,omitempty"`
 	Mount   ConfigFileMount `json:"mount,omitempty"`
 }
@@ -396,26 +396,26 @@ type ConfigDiffResponse struct {
 }
 
 type Lease struct {
-	V                 int64     `json:"v,omitempty"`
-	LeaseID           string    `json:"leaseId,omitempty"`
-	SessionID         string    `json:"sessionId,omitempty"`
-	SessionUID        string    `json:"sessionUid,omitempty"`
+	V                 int64     `json:"v"`
+	LeaseID           string    `json:"leaseId"`
+	SessionID         string    `json:"sessionId"`
+	SessionUID        string    `json:"sessionUid"`
 	Token             *string   `json:"token,omitempty"`
-	TokenHash         string    `json:"tokenHash,omitempty"`
+	TokenHash         string    `json:"tokenHash"`
 	TokenFingerprint  *string   `json:"tokenFingerprint,omitempty"`
-	Port              int64     `json:"port,omitempty"`
-	IssuedAt          Timestamp `json:"issuedAt,omitempty"`
-	ExpiresAt         Timestamp `json:"expiresAt,omitempty"`
+	Port              int64     `json:"port"`
+	IssuedAt          Timestamp `json:"issuedAt"`
+	ExpiresAt         Timestamp `json:"expiresAt"`
 	PreviousTokenHash *string   `json:"previousTokenHash,omitempty"`
 	PreviousExpiresAt Timestamp `json:"previousExpiresAt,omitempty"`
-	State             string    `json:"state,omitempty"`
+	State             string    `json:"state"`
 }
 
 // LeaseWithToken — Lease as returned by issue/rotate — includes the cleartext token, exactly once.
 type LeaseWithToken = Lease
 
 type LeaseTTLRequest struct {
-	TTL Duration `json:"ttl,omitempty"`
+	TTL Duration `json:"ttl"`
 }
 
 type LeaseListResponse struct {
@@ -444,15 +444,15 @@ type SessionActionResult struct {
 }
 
 type ScaleRequest struct {
-	Replicas int64 `json:"replicas,omitempty"`
+	Replicas int64 `json:"replicas"`
 }
 
 type DryRunResponse struct {
-	DryRun        bool           `json:"dryRun,omitempty"`
-	Action        string         `json:"action,omitempty"`
+	DryRun        bool           `json:"dryRun"`
+	Action        string         `json:"action"`
 	SessionID     *string        `json:"sessionId,omitempty"`
-	Before        map[string]any `json:"before,omitempty"`
-	After         map[string]any `json:"after,omitempty"`
+	Before        map[string]any `json:"before"`
+	After         map[string]any `json:"after"`
 	SideEffects   []string       `json:"sideEffects,omitempty"`
 	Reversibility string         `json:"reversibility,omitempty"`
 }
@@ -484,7 +484,7 @@ type UserListResponse struct {
 }
 
 type RoleChangeRequest struct {
-	Role    Role   `json:"role,omitempty"`
+	Role    Role   `json:"role"`
 	Message string `json:"message,omitempty"`
 }
 
@@ -500,7 +500,7 @@ type ApiToken struct {
 
 type TokenCreateRequest struct {
 	Name      string    `json:"name,omitempty"`
-	Role      Role      `json:"role,omitempty"`
+	Role      Role      `json:"role"`
 	ExpiresAt Timestamp `json:"expiresAt,omitempty"`
 }
 
@@ -516,8 +516,8 @@ type TokenListResponse struct {
 }
 
 type LoginLocalRequest struct {
-	Username string `json:"username,omitempty"`
-	Password string `json:"password,omitempty"`
+	Username string `json:"username"`
+	Password string `json:"password"`
 }
 
 type LoginResult struct {
@@ -551,8 +551,8 @@ type AuditListResponse struct {
 }
 
 type QueryResponseData struct {
-	ResultType string           `json:"resultType,omitempty"`
-	Result     []map[string]any `json:"result,omitempty"`
+	ResultType string           `json:"resultType"`
+	Result     []map[string]any `json:"result"`
 }
 
 type QueryResponseDegraded struct {
@@ -561,13 +561,13 @@ type QueryResponseDegraded struct {
 }
 
 type QueryResponse struct {
-	Status   string                 `json:"status,omitempty"`
-	Data     QueryResponseData      `json:"data,omitempty"`
+	Status   string                 `json:"status"`
+	Data     QueryResponseData      `json:"data"`
 	Degraded *QueryResponseDegraded `json:"degraded,omitempty"`
 }
 
 type SecretRevealRequest struct {
-	Reason string `json:"reason,omitempty"`
+	Reason string `json:"reason"`
 }
 
 type SecretRevealResponse struct {
@@ -579,8 +579,8 @@ type SecretRevealResponse struct {
 }
 
 type WsFrame struct {
-	V    int64  `json:"v,omitempty"`
-	Type string `json:"type,omitempty"`
+	V    int64  `json:"v"`
+	Type string `json:"type"`
 }
 
 type WsHelloFrame struct {
