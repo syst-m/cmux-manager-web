@@ -8,7 +8,9 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
-// users.go — api.md §9 (v1.1): the user list, the role write, and the API-token CRUD.
+// users.go — api.md §9 (v1.1): the user list, the role write, and the API-token CRUD. §2.7's
+// whoami read lives here too: it answers the same dto.User the list is made of, so the file owns
+// the one user-shaped response in the API.
 //
 // v1 has no users table — plan.md puts it in v1.1 and api.md §2.3 says roles resolve per request from
 // the Secret / freeidp group claim — so the "list" is the local credential source (auth.LocalUsers)
@@ -19,6 +21,55 @@ import (
 // Authenticator carries the TokenStore *interface* (Lookup only), and listing, minting or revoking
 // needs the concrete store. The type assertion in tokenStore() is the honest version of that — when
 // v1.1's Postgres-backed store lands, the interface grows the read methods and the assertion narrows.
+
+// handleMe is GET /api/v1/me (api.md §2.7, index row 39): the whoami read — the authenticated
+// subject projected onto dto.User, the same schema §9's list is built from, not a second user type.
+//
+// B1: the SPA called this URL before the spec declared it (WP7 closed the client half); WP8 gave
+// it the spec entry, the doc row, and this handler in one commit. M3 fills body detail against
+// the signature below — web/src/api/types.ts's User is what the SPA keeps deserialising either way.
+func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		// The app group's gate always stores a subject before the handler runs; a missing one is a
+		// wiring bug, so it reports like every other handler-side failure (§1.3) instead of
+		// answering an anonymous empty User.
+		WriteErrorf(w, req, http.StatusInternalServerError, "internal", "no authenticated subject on the request")
+		return
+	}
+	user := dto.User{
+		ID:       sub.ID,
+		Username: sub.Username,
+		Source:   userSource(sub, r.deps.Auth),
+		Sub:      sub.ID,
+		Groups:   sub.Groups,
+		Role:     dto.Role(sub.Role),
+	}
+	if tokens, hasTokens := r.tokenStore(); hasTokens {
+		user.TokenCount = countTokens(tokens, sub.ID)
+	}
+	_ = writeDTO(w, req, http.StatusOK, user)
+}
+
+// userSource maps the subject's credential onto the spec's User.source enum (oidc | local | both).
+// A Bearer token carries its owner, not its source: an owner in the local list reports the source
+// that account has (§9.1's merge — the v1.1 users table decides "both"), and every other subject
+// arrived via freeidp.
+func userSource(sub auth.Subject, a *auth.Authenticator) string {
+	switch sub.Credential {
+	case auth.KindOIDC:
+		return "oidc"
+	case auth.KindLocal:
+		return "local"
+	default: // KindToken (and anonymous under --auth off)
+		if a != nil && a.Local != nil {
+			if _, found := a.Local.Get(sub.ID); found {
+				return "local"
+			}
+		}
+		return "oidc"
+	}
+}
 
 // handleUsers is GET /api/v1/users (api.md §9.1, admin): the accounts v1 knows, with their roles and
 // token counts.

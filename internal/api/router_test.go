@@ -149,8 +149,8 @@ var specGroupDeviations = map[string]string{
 
 func TestRoutesMatchOpenAPISpec(t *testing.T) {
 	ops, paths := openAPIOperations(t)
-	if len(paths) != 45 {
-		t.Errorf("embedded spec declares %d paths, the contract says 45", len(paths))
+	if len(paths) != 46 {
+		t.Errorf("embedded spec declares %d paths, the contract says 46", len(paths))
 	}
 	table := tableIndex()
 	declared := make(map[string]bool, len(ops))

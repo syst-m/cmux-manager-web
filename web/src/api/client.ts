@@ -274,11 +274,12 @@ export const api = {
     request<LoginResult>('/api/v1/login/local', { method: 'POST', json: { username, password } }),
   /**
    * GET /api/v1/me → User.
-   * B1: the spec's 45 paths (47 operations) contain no whoami endpoint — `POST /api/v1/login/local`
-   * answers `LoginResult` and the OIDC callback answers a 302. The SPA needs the
-   * identity (avatar, role gating, Settings), so this is the URL M3 must add to
-   * api/openapi.yaml; see the WP7 report's FOLLOW-UPS. The client no longer treats
-   * every failure here as "logged out" — see state/app.ts loadSession().
+   * The whoami read (api.md §2.7, §3 index row 39): the caller's own `User` —
+   * the same schema §9's user list names, not a whoami-only shape. B1 (WP7) was
+   * that the spec never declared this URL the client was already calling; WP8
+   * added it to all five places at once — openapi.yaml, api.md's index and §2.7,
+   * the Go router's route table and handler — so the error arm loadSession()
+   * keeps for it is 500/503, never "logged out" again.
    */
   me: () => request<User>('/api/v1/me'),
 

@@ -180,6 +180,17 @@ Role checks are per route group and per verb: a read-only user POSTing `/session
 gets 403 with `details.requiredRole: "member"` — not a generic auth failure. WS connects (§13)
 carry the same precision: a failed role check closes with a defined code.
 
+### 2.7 `GET /api/v1/me` — whoami [v1]
+
+The identity read: the authenticated subject — cookie session or Bearer token — projected onto the
+`User` schema of §9.1. The same schema `GET /api/v1/users` lists, **not a second, whoami-only
+shape**: `id`, `username`, `source`, `sub`, `groups`, `role`, `tokenCount`, `lastSeenAt`. The SPA
+calls it before it renders anything — avatar, admin gating, Settings — so a failed read that is not
+a 401 is an error state, not a logout (§2.6's split). Endpoint index row **39**: appended at the
+end of the table rather than beside the auth rows above, so the insertion did not renumber it
+(WP8). In v1 roles resolve per request from the Secret / freeidp group claim; `lastSeenAt` fills
+with v1.1's users table.
+
 ---
 
 ## 3. Endpoint index
@@ -226,6 +237,7 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 | 36 | WS | `/api/v1/ws/live` | live state stream | R | app | v1 |
 | 37 | WS | `/api/v1/ws/logs` | log stream | R | app | v1 |
 | 38 | WS | `/api/v1/ws/exec` | terminal (pods/exec bridge) | M | app | v1 |
+| 39 | GET | `/api/v1/me` | whoami — the caller's own user | R | app | v1 |
 
 ---
 
