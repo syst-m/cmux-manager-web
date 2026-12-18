@@ -1,0 +1,231 @@
+# CI — the six jobs of deployment.md §5.1, each one mirroring a Makefile target
+# (§4): CI never runs a command the Makefile lacks, and a red run here reproduces on a
+# laptop with the same make invocation.
+#
+#   build      tidy-check · build · the $GITHUB_SHA stamp assert
+#   lint       gofmt -s · go vet · openapi-check · sha-check · licenses-check · golangci-lint
+#   test       go test ./... -count=1 · cover
+#   web        npm ci · typecheck · dist-check · palette-check · Vitest · dist commit-back
+#   manifests  render-check · rules-check · kustomize
+#   image      buildx multi-arch: OCI tarball on PRs, push to the local registry on main
+#
+# The five upstream jobs are independent; `image` needs all five, because the image it
+# builds must be the one whose bundle, lint, and manifests this commit produced.
+#
+# The golangci-lint pin is a contract, not a version number: v1.64.8 is a v1 binary and
+# .golangci.yml is written in the v1 schema (a `version: "2"` key makes v1 reject the
+# file). The moment Renovate pushes the pin past the v1 boundary, `golangci-lint migrate`
+# must land in the same PR.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  GO_VERSION: "1.26.0"
+  GOLANGCI_LINT_VERSION: "v1.64.8"
+  GO_LICENSES_VERSION: "v1.6.0"
+  IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # `git describe` needs the tags for the VERSION stamp
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: go.mod is tidy
+        run: make tidy-check
+
+      - name: build
+        run: |
+          make build \
+            VERSION="$(git describe --tags --always --dirty)" \
+            COMMIT="${GITHUB_SHA}"
+
+      - name: the binary reports the commit it was built from
+        run: |
+          out="$(./bin/cmxweb version)"
+          echo "$out"
+          case "$out" in
+            *"${GITHUB_SHA}"*) echo "ok: stamp carries ${GITHUB_SHA}" ;;
+            *) echo "FAIL: ./bin/cmxweb version does not report ${GITHUB_SHA}"; exit 1 ;;
+          esac
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: gofmt -s
+        run: |
+          out="$(gofmt -s -l .)"
+          [ -z "$out" ] || { echo "FAIL: gofmt -s wants changes:"; echo "$out"; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: openapi document
+        run: python3 scripts/check-openapi.py
+
+      - name: no short-SHA stamps in scripts
+        run: make sha-check
+
+      - name: licenses audit is current
+        run: |
+          go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
+          "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          make licenses-check
+
+      - name: golangci-lint (pinned v1.64.8 — v1 schema config)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh \
+            | sh -s -- -b "$(go env GOPATH)/bin" "${GOLANGCI_LINT_VERSION#v}"
+          "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: go test
+        run: go test ./... -count=1
+
+      - name: coverage gate
+        run: make cover
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    # the commit-back step pushes on main; nothing above needs more
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: install
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: typecheck
+        run: make typecheck
+
+      - name: build the bundle and fail on drift
+        run: make dist-check          # builds; non-empty `git diff web/dist` → fail
+
+      - name: palette gate
+        run: make palette-check
+
+      - name: Vitest
+        working-directory: web
+        run: npm test -- --run
+
+      # §5.2: the job rebuilds web/dist, commits it if it changed, and the image job then
+      # builds from whatever is committed — so the shipped bundle is provably the bundle
+      # this commit's web/src produces.
+      - name: commit the bundle back
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name  "cmxweb-ci"
+          git config user.email "cmxweb-ci@users.noreply.github.com"
+          git add web/dist
+          git diff --cached --quiet || git commit -m "chore(web): rebuild dist for ${GITHUB_SHA}"
+          git push
+
+  manifests:
+    name: manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: rendered manifests are current
+        run: make render-check
+
+      - name: alerting rules
+        run: make rules-check         # promtool via the docker fallback (PROMTOOL unset)
+
+      - name: kustomize build
+        run: make kustomize
+
+  image:
+    name: image
+    needs: [build, lint, test, web, manifests]
+    runs-on: ubuntu-latest
+    env:
+      # the human-facing version is the 7-char SHA (the *stamp* the binary carries is
+      # the full SHA — the short form here is a tag convention, not the version package)
+      VERSION: ${GITHUB_SHA::7}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: docker/setup-buildx-action@v3
+
+      # No Node anywhere in this job: the Dockerfile COPYs the committed web/dist that
+      # the web job just committed back. `--platform=$BUILDPLATFORM` + the Go
+      # cross-compile make the multi-arch build native in both directions (no QEMU).
+      - name: PRs — OCI tarball
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          platforms: linux/amd64,linux/arm64
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+          output: type=oci,dest=/tmp/cmxweb-image.tar
+
+      - name: PRs — tarball size
+        if: github.event_name == 'pull_request'
+        run: ls -l /tmp/cmxweb-image.tar
+
+      # The registry speaks plain HTTP on the cluster net. On a self-hosted runner it is
+      # configured once (insecure-registries / containerd registry config); the runner
+      # image here is assumed to be cluster-adjacent — deployment.md §5.1 publishes to it
+      # from CI on every main push.
+      - name: main — build and push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ env.VERSION }}
+            COMMIT=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ env.VERSION }}
+            ${{ env.IMAGE_REPO }}:dev
