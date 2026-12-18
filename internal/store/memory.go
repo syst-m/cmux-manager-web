@@ -113,16 +113,25 @@ func (l *MemoryLeases) Get(_ context.Context, id string) (lease.Lease, error) {
 // GetByTokenHash resolves a token hash (or a cleartext, which hashes to the same key only if the
 // caller used lease.TokenHashOf) to its lease — the handshake lookup lease.Issuer.ResolveToken
 // depends on.
+//
+// Two passes, not one: an exact tokenHash match first, the grace window second. A rotation
+// leaves a state where one string matches two things — the new lease's own tokenHash AND the old
+// lease's previousTokenHash — and a single pass over a Go map resolves that nondeterministically:
+// iteration order picks which row answers, so during the window the new token can resolve to the
+// rotated-from lease. The exact-match pass must exhaust the store before any previousTokenHash
+// window is consulted.
 func (l *MemoryLeases) GetByTokenHash(_ context.Context, tokenHash string) (lease.Lease, error) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	now := l.cfg.Now()
 	for _, doc := range l.byID {
 		if doc.TokenHash == tokenHash {
 			return doc, nil
 		}
-		// A rotated lease also answers for the token inside its grace window (§8.2), so the lookup
-		// has to consider it or rotation silently invalidates the old file early.
+	}
+	// A rotated lease also answers for the token inside its grace window (§8.2), so the lookup
+	// has to consider it or rotation silently invalidates the old file early.
+	now := l.cfg.Now()
+	for _, doc := range l.byID {
 		if doc.PreviousTokenHash != "" && doc.PreviousTokenHash == tokenHash && now.Before(doc.PreviousExpiresAt) {
 			return doc, nil
 		}

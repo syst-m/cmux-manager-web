@@ -1,0 +1,223 @@
+package collector
+
+// allowlist_test.go — the allowlist half of api.md §11.2. The proxy accepts a query only when
+// the string is on the named-query table (observability.md §1.2: "a metric named here and
+// queried there is the contract") and the table itself survives the build intact: 37 entries,
+// unique names and expressions, every entry parseable, the lease set marked v1.1.
+//
+// The Render side is the injection boundary — Render substitutes {{.Session}} and {{.Namespace}}
+// into raw PromQL, and without the label-value check before substitution, `{"} OR rate(x[5m])`
+// turns a parameter into a query. The Validate side is the structural check: 4096 bytes, no
+// statement separator, balanced brackets and quotes. Both halves are pinned here so a "tidy-up"
+// of queries.go cannot quietly widen the tunnel.
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestDefaultAllowlistTable: the table's shape. The count is load-bearing — the lease queries
+// landed on the allowlist in the same wave as the lease package precisely so M3 does not build
+// a second gate, and a dropped or added row must be visible here before it ships.
+func TestDefaultAllowlistTable(t *testing.T) {
+	list := DefaultAllowlist()
+	if list == nil {
+		t.Fatal("DefaultAllowlist() returned nil — the package doc says it panics; it did")
+	}
+
+	names := list.Names()
+	if len(names) != 37 || len(namedQueries) != 37 {
+		t.Fatalf("the table holds %d entries (DefaultAllowlist: %d), want 37", len(namedQueries), len(names))
+	}
+	for i := 1; i < len(names); i++ {
+		if names[i-1] >= names[i] {
+			t.Fatalf("Names() is not sorted at %q/%q", names[i-1], names[i])
+		}
+	}
+
+	leaseNames, v11 := 0, 0
+	for _, q := range namedQueries {
+		if q.Name == "" || q.Expr == "" || q.Description == "" {
+			t.Errorf("entry %q has an empty name/expr/description", q.Name)
+		}
+		switch q.Source {
+		case SourceApp, SourceCadvisor, SourceKubeStateMetrics:
+		default:
+			t.Errorf("%q has unknown source %q", q.Name, q.Source)
+		}
+		switch q.Version {
+		case "v1":
+		case "v1.1":
+			v11++
+			if strings.HasPrefix(q.Name, "lease") {
+				leaseNames++
+			}
+		default:
+			t.Errorf("%q has version %q, want v1 or v1.1", q.Name, q.Version)
+		}
+	}
+	if v11 != 4 || leaseNames != 4 {
+		t.Errorf("v1.1 entries: %d (lease-named: %d), want the 4 lease queries", v11, leaseNames)
+	}
+}
+
+// TestAllowlistLookups: by name, and by expression with the whitespace differences normalised —
+// the request carries whatever spacing the browser's PromQL editor produced.
+func TestAllowlistLookups(t *testing.T) {
+	list := DefaultAllowlist()
+
+	q, ok := list.Lookup("session_ready")
+	if !ok {
+		t.Fatal("Lookup(session_ready) missed")
+	}
+	if q.Expr != `cmxweb_session_ready{namespace="{{.Namespace}}",session="{{.Session}}"}` {
+		t.Errorf("session_ready expr changed: %q", q.Expr)
+	}
+	if _, ok := list.Lookup("session_restarts_total"); ok {
+		t.Error("Lookup found a name not on the table")
+	}
+
+	tmpl := `sum by (runtime) (cmxweb_session_ready{namespace="{{.Namespace}}"})`
+	padded := "  " + strings.ReplaceAll(tmpl, ") ", ")\n  ") + "  "
+	q, ok = list.LookupExpr(padded)
+	if !ok || q.Name != "sessions_by_runtime" {
+		t.Errorf("LookupExpr(whitespace-variant) = (%+v, %v), want sessions_by_runtime", q, ok)
+	}
+	if _, ok := list.LookupExpr(`sum by (runtime) (cmxweb_session_ready{namespace="x"})`); ok {
+		t.Error("a rendered expression matched — membership is over table entries, not arbitrary PromQL")
+	}
+}
+
+// TestAllowlistBuildErrors: NewAllowlist refuses the table shapes that mean two entries
+// disagree — empty name, duplicate name, duplicate expression under different names.
+func TestAllowlistBuildErrors(t *testing.T) {
+	good := NamedQuery{Name: "q1", Expr: `up{namespace="{{.Namespace}}"}`}
+	if _, err := NewAllowlist(); err != nil {
+		t.Fatalf("empty allowlist: %v", err)
+	}
+	if _, err := NewAllowlist(good, NamedQuery{Name: "", Expr: "up"}); err == nil {
+		t.Error("an entry with an empty name was accepted")
+	}
+	if _, err := NewAllowlist(good, NamedQuery{Name: "q1", Expr: "down"}); err == nil {
+		t.Error("a duplicate name was accepted")
+	}
+	if _, err := NewAllowlist(good, NamedQuery{Name: "q2", Expr: `  up{namespace="{{.Namespace}}"}`}); err == nil {
+		t.Error("a duplicate expression under another name was accepted")
+	}
+	if _, err := NewAllowlist(NamedQuery{Name: "q3", Expr: `sum(rate(`}); err == nil {
+		t.Error("an unparseable template was accepted")
+	}
+}
+
+// TestAllowlistRender: the happy path is the exact string observability.md §3.1's panel reads,
+// and the unhappy path is the injection the label-value check exists to stop — braces, quotes
+// and a rate() smuggled through the session parameter, refused before substitution.
+func TestAllowlistRender(t *testing.T) {
+	list := DefaultAllowlist()
+
+	out, err := list.Render("session_ready", "ade-sandbox", "cmux-dev-0")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if want := `cmxweb_session_ready{namespace="ade-sandbox",session="cmux-dev-0"}`; out != want {
+		t.Errorf("Render = %q\nwant     %q", out, want)
+	}
+
+	// An expression needing only the namespace is validated for the namespace alone.
+	out, err = list.Render("build_info", "ade-sandbox", "anything goes!")
+	if err != nil {
+		t.Fatalf("Render(build_info): %v", err)
+	}
+	if out != "cmxweb_build_info" {
+		t.Errorf("build_info rendered %q", out)
+	}
+
+	if _, err := list.Render("not_on_the_table", "ns", "s"); err == nil || !IsAllowlisted(err) {
+		t.Errorf("Render of an unlisted name: (%v), want the allowlist sentinel", err)
+	}
+
+	// The injections.
+	for _, args := range [][3]string{
+		{"ade-sandbox", "cmux-dev-0"}, // control: valid
+		{"ade-sandbox", `cmux-dev-0"}} OR rate(injected[5m])}) //`},
+		{`x",session="y"} OR rate(injected[5m])}) //`, "cmux-dev-0"},
+		{"", "cmux-dev-0"},
+		{strings.Repeat("a", 64), "cmux-dev-0"}, // 64 characters: past the 63-char cap
+	} {
+		out, err := list.Render("session_ready", args[0], args[1])
+		if args[0] == "ade-sandbox" && args[1] == "cmux-dev-0" {
+			if err != nil || out == "" {
+				t.Fatalf("control render failed: (%q, %v)", out, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("Render(%q, %q) produced %q — the injection went through", args[0], args[1], out)
+		}
+	}
+}
+
+// TestAllowlistValidate: the gate Query runs before any HTTP. Empty, non-member, and the
+// structural bound — a 4096-byte ceiling that also bounds the query metric label.
+func TestAllowlistValidate(t *testing.T) {
+	list := DefaultAllowlist()
+
+	if err := list.Validate(tmplOf("sessions_ready_total")); err != nil {
+		t.Errorf("Validate of the raw table expression: %v", err)
+	}
+	if err := list.Validate("  " + tmplOf("sessions_ready_total") + " "); err != nil {
+		t.Errorf("Validate of the padded expression: %v", err)
+	}
+	if err := list.Validate("rate(nope_total[5m])"); !IsAllowlisted(err) {
+		t.Errorf("Validate of a foreign query: %v, want the allowlist sentinel", err)
+	}
+	if err := list.Validate(""); !IsAllowlisted(err) {
+		t.Errorf("Validate(\"\"): %v, want the allowlist sentinel", err)
+	}
+
+	// The structural check itself — validateExpr is the parse half, exercised directly because
+	// Validate only reaches it for members of the (already-safe) table.
+	for _, bad := range []string{
+		"",
+		strings.Repeat("x", 4097),
+		`up; rate(x[5m])`,
+		"up\n+ 1",
+		`sum(rate(`,
+		`)}`,
+		`up{namespace="x}`,
+	} {
+		if err := validateExpr(bad); err == nil {
+			t.Errorf("validateExpr accepted a malformed expression (%d bytes): %q…", len(bad), bad[:min(len(bad), 24)])
+		}
+	}
+	if err := validateExpr(tmplOf("sessions_ready_total")); err != nil {
+		t.Errorf("validateExpr rejected a good expression: %v", err)
+	}
+}
+
+// tmplOf renders a table entry with benign arguments — the template syntax survives, so the
+// fixtures elsewhere can quote the raw form.
+func tmplOf(name string) string {
+	q, _ := DefaultAllowlist().Lookup(name)
+	return q.Expr
+}
+
+// TestValidLabelValue is the shape the Render guard applies: alphanumerics plus ._- , 1 to 63
+// characters. Note what it is NOT: §1.4's pattern requires the value to start and end
+// alphanumeric, but this guard has no leading-character check — "-a" and "_" pass. Harmless
+// for the injection property it exists for (neither can smuggle a quote or a brace), and the
+// asymmetry is recorded in the WP11 FOLLOW-UPS rather than silently tightened here.
+func TestValidLabelValue(t *testing.T) {
+	good := []string{"a", "cmux-dev-0", "ade_sandbox", "a.b_c", "Zz9", "-a", "_", strings.Repeat("a", 63)}
+	for _, v := range good {
+		if !validLabelValue(v) {
+			t.Errorf("validLabelValue(%q) = false", v)
+		}
+	}
+	bad := []string{"", strings.Repeat("a", 64), `a"}`, "a b", "a\nb", "a{b", "ünïcode"}
+	for _, v := range bad {
+		if validLabelValue(v) {
+			t.Errorf("validLabelValue(%q) = true", v)
+		}
+	}
+}
