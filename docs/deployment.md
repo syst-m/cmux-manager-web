@@ -127,7 +127,7 @@ cmux-manager-web/
 │   ├── templates/                deploy/plain-yaml/*.yaml.tmpl — the source of truth
 │   ├── plain-yaml/               rendered manifests; committed; render-check gates them
 │   ├── grafana/                  the cmux-manager dashboard JSON
-│   └── kustomize/                optional overlay for the two profiles
+│   └── kustomize/                optional overlay for the two profiles (dev/, prod/)
 ├── docs/                         this set
 ├── scripts/                      gen-licenses.py, check-openapi.py, kaniko-build.sh, …
 ├── test/                         build-tagged integration tests (real kube API server)
@@ -375,7 +375,10 @@ Every object carries:
     app.kubernetes.io/instance: cmux-manager-web
     app.kubernetes.io/version: "v0.1.0"    # rendered from VERSION by `make render`
     app.kubernetes.io/part-of: ade-sandbox
-    app.kubernetes.io/component: <web|rbac|config|auth|monitoring>
+    app.kubernetes.io/component: <web|rbac|config|auth|metrics|monitoring>
+    # `metrics` is the sixth value: §6.5 gives the scrape-target Service its own
+    # component so the ServiceMonitor selector (§6.7) can name it without also
+    # matching the LoadBalancer. The enum above omitted it until now.
 ```
 
 `part-of: ade-sandbox` matches the convention already in the namespace — the namespace object
@@ -482,7 +485,10 @@ metadata:
   namespace: ade-sandbox
   labels: *labels
 roleRef:
-  apiGroup: rbac.authorization.k8s.io/v1
+  # Unversioned. The API server rejects `rbac.authorization.k8s.io/v1` here with
+  # "roleRef.apiGroup: Unsupported value"; found by the wave-1 server dry-run, which
+  # accepted the rendered deploy/plain-yaml/ only after the version was dropped.
+  apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: cmux-manager-web
 subjects:
@@ -631,8 +637,15 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:__IMAGE_DIGEST__
-          args: ["serve", "--config", "/etc/cmxweb/config/config.yaml"]
+          # `__IMAGE__` is the whole image ref (registry/repo@digest) — the contract
+          # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
+          # around a `__IMAGE_DIGEST__` placeholder, as this block did, is a second
+          # placeholder name for the same slot and renders nothing.
+          image: __IMAGE__
+          # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
+          # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
+          # down while the app is healthy (the CmuxManagerScrapeDown cause).
+          args: ["serve", "--config", "/etc/cmxweb/config/config.yaml", "--auth-metrics=none"]
           ports:
             - {name: http,    containerPort: 8080, protocol: TCP}
             - {name: https,   containerPort: 8443, protocol: TCP}
@@ -794,7 +807,9 @@ spec:
     - cmux-manager-web.ade-sandbox.svc.cluster.local
     - cmux-manager-web.ade-sandbox
   ipAddresses:
-    - 10.10.111.139        # placeholder: replaced with the LB IP once assigned (§10.3)
+    - 10.10.111.143        # LB IP from pool serv-net — the address §12's freeidp
+                           # redirect_uri already uses. The .139 that was here is
+                           # cmux-dev-lb's address (verified 2026-12-18), not this app's.
 ```
 
 The `ipAddresses` entry cannot be known at authoring time — the IP is assigned by MetalLB after

@@ -55,7 +55,7 @@ the sandbox architecture can do.
 | Build context is **inside** `cmux-dev-0`; kubectl identity is `system:serviceaccount:ade-sandbox:cmux-dev` | `/var/run/secrets/kubernetes.io/serviceaccount/`, `kubectl auth can-i --list` |
 | **Config drift:** live `cmux-dev` requests/limits are `4 CPU / 16Gi` (grace 30); the committed `k8s/cmux-statefulset.yaml` says `500m / 512Mi` → `2 / 2Gi` | live `kubectl get sts -o jsonpath` vs. repo manifest |
 | **Config drift:** live `orca-dev` is `1 CPU / 2Gi` → `4 / 8Gi` (grace 60) — a *different* envelope from cmux, so the two runtimes are not even internally consistent | live vs. repo |
-| `ade-sandbox` has 5 Secrets + 5 ConfigMaps incl. `ade-agent-keys`, `ade-agent-env`, `ade-agent-files`, `cmux-ssh-key`, `cmux-ssh-host-key` | `kubectl get secrets,cm -n ade-sandbox` |
+| `ade-sandbox` has **3 Secrets + 6 ConfigMaps** — Secrets `ade-agent-keys`, `cmux-ssh-key`, `cmux-ssh-host-key`; ConfigMaps `ade-agent-env`, `ade-agent-files`, `claude-user-config`, `claude-agents`, `claude-skills`, `sandbox-sessionctl` (excl. `kube-root-ca.crt`). The previous row said 5 + 5 while naming only three unique Secret names, so the count was never derived from the list; the four `claude-*`/`sandbox-sessionctl` ConfigMaps postdate the doc. See `work-packages/wave0-ground-truth.md`. | `kubectl get secrets,cm -n ade-sandbox` |
 | Cluster already runs **freeidp** (identity, `10.10.111.140:443`), **Prometheus + Grafana** (`10.10.111.132`), **cert-manager**, **MetalLB**, **CloudNativePG** | `kubectl get svc -A`, `kubectl get crd` |
 | House pattern for web apps in this workspace: Go backend, `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/`, `k8s/` — seen identically in `apikey-mgr`, `freeidp`, `pgsql-insights` | sibling repos |
 | Registry is `10.10.111.134:5000`, plain HTTP; `docker` is **not** installed in this pod, `go 1.26.8` is | `command -v`, `go version` |
@@ -173,7 +173,7 @@ build — the lease — is specified in v1 and implemented in v1.1.
 | 1.4 | **Machine detail** — pod conditions, containers, env (secret values masked), mounted configmaps, events, owner refs | the deepest page in v1 |
 | 1.5 | **Live logs** — follow/tail/previous, container switcher, wrap + search | via `pods/log` streaming |
 | 1.6 | **Web terminal** — xterm.js over WebSocket, bridged to `pods/exec` | desktop-first; mobile gets a read-only log view |
-| 1.7 | **Connect panel** — `cmux ssh -p 2222 cmux@<ip>` + in-cluster DNS + LB endpoint, copy buttons, QR for pairing-style URLs | the thing people come to copy |
+| 1.7 | **Connect panel** — `cmux ssh -p <port> cmux@<ip>`, **port per runtime** (cmux 2222, orca 6768 — verified on the live Services; a single hardcoded 2222 cannot address orca) + in-cluster DNS + LB endpoint, copy buttons, QR for pairing-style URLs | the thing people come to copy |
 | 1.8 | **Config viewer** — render `ade-agent-env` / `ade-agent-files` / `ade-agent-keys` (masked) with the **git-vs-cluster drift** flag | turns the §1.2 drift visible |
 | 1.9 | **Metrics** — per-pod CPU/mem/net from the existing Prometheus API; inline sparklines + Grafana deep links | no new dashboard needed to be useful |
 | 1.10 | **Lifecycle actions** — restart pod, roll the StatefulSet, scale 0↔1 (**`Paused`**), replace an authorized SSH key | writes gated by role |
@@ -285,15 +285,17 @@ V1 is done when **all** of these are true on the running deployment:
 
 | M | Deliverable | State |
 |---|---|---|
-| **M0** | This docs set: plan, architecture, data flow, UX, design system, observability, deployment, API + HTML mockups | **in progress (this commit)** |
-| **M1** | Review pass — settle Q1–Q6, approve look and feel from the mockups | blocked on you |
-| **M2** | Scaffold: repo skeleton, Go module, SPA scaffold, Dockerfile, CI, `k8s/` manifests | not started |
+| **M0** | This docs set: plan, architecture, data flow, UX, design system, observability, deployment, API + HTML mockups | **done** — committed `ece5703`; the mockup set was completed to the 8 files §design.md §8 lists (`6e54925`, `142a7c3`) |
+| **M1** | Review pass — settle Q1–Q6, approve look and feel from the mockups | Q1–Q6 settled in §8; mockups complete 8/8. **Awaiting your approval** — this is the one gate M2 was meant to wait behind |
+| **M2** | Scaffold: repo skeleton, Go module, SPA scaffold, Dockerfile, CI, `k8s/` manifests | **in progress** — wave 1: `deploy/` and `api/`+`go.mod` merged, root scaffold and `web/` in flight |
 | **M3** | Read path end-to-end: auth → list sessions → detail → logs, deployed to `ade-sandbox` behind TLS | not started |
 | **M4** | Terminal + metrics + drift view | not started |
 | **M5** | Write path (restart/scale/keys) + audit | not started |
 | **M6** | v1.1: leases, config editor, version surface | not started |
 
-**M1 is the gate.** Nothing in M2+ should start before the architecture and the mockups are
+**M1 is the gate.** *(Superseded for M2 on 2026-12-18, by your instruction: M2's scaffold was
+started with M1's approval still outstanding, deliberately, accepting that wave 2 may have to
+rework Go code if the review changes the mockups. Nothing in M2+ should start before the architecture and the mockups are
 approved, because Q1 (auth) and Q6 (framework) are both expensive to change later.
 
 ---

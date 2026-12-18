@@ -196,8 +196,8 @@ Login · Overview · Machines · MachineDetail · Logs · Terminal · Config & k
 │            │  09:41  Killing   Stopping container cmuxd                   │
 │            │                                                                 │
 │            │  Access                                                       │
-│            │  SSH  cmux@10.10.111.141:2222          [Copy]                │
-│            │  WS   10.10.111.141:7777               [Copy]                │
+│            │  SSH  cmux@10.10.111.139:2222          [Copy]                │
+│            │  WS   10.10.111.139:7777               [Copy]                │
 │            │  Lease  —  not enabled                   [Issue]  (v1.1)     │
 └────────────┴─────────────────────────────────────────────────────────────────┘
 ```
@@ -292,7 +292,7 @@ to Grafana. A number nobody can inspect stops being trusted, and this app's whol
 
 ### Copy-what-you-need
 
-Connect strings (`ssh -p 2222 cmux@10.10.111.141`) appear as selectable text **with** a copy
+Connect strings (`ssh -p 2222 cmux@10.10.111.139`) appear as selectable text **with** a copy
 button, never as a button alone. Someone on their laptop will want to select and paste into a
 terminal directly.
 

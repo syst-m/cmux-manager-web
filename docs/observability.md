@@ -538,11 +538,13 @@ parseability; it says nothing about whether the rules fire.
 ```yaml
 # PrometheusRule for cmux-manager-web.
 #
-# Six alerts, each chosen because it is actionable by the person who owns the sandboxes rather
-# than by whoever owns Prometheus:
+# Eight alerts, each chosen because it is actionable by the person who owns the sandboxes
+# rather than by whoever owns Prometheus:
 #
 #   CmuxSessionNotReady      a session is down and nobody has noticed
+#   CmuxSessionRestartStorm  a session is crash-looping: >3 restarts in 30m
 #   CmuxManagerScrapeDown    the thing that watches the sandboxes stopped being watched
+#   CmuxManagerPrometheusQueriesFailing  over half of API requests failing on a Prom query
 #   CmuxExecFailures         the web terminal is broken — a UX failure with an RBAC-shaped cause
 #   CmuxAuthFailureSpike     freeidp is down, or someone is guessing passwords
 #   CmuxLeaseExpiringSoon    a WS-PTY session is about to lose its credential (v1.1)
