@@ -55,6 +55,17 @@ that computes its own ETag "gets that wrong" — and this is the one place it is
 the documented rule. Lower severity than 1–4 (304 caching still works) but it is a spec divergence in the
 shared writer, not in a caller.
 
+**6. `generate.py --check` exists and no gate runs it — `dto.go` can drift from the spec undetected.**
+Found while verifying WP15. The Makefile gates freshness for seven generated or derived artefacts —
+`openapi-check`, `sha-check`, `licenses-check`, `dist-check`, `palette-check`, `first-paint-check`,
+`render-check` (plus `tidy-check`) — and `internal/api/dto/generate.py` implements exactly the matching
+`--check` mode for the eighth, the 671-line generated `dto.go`. **Nothing invokes it**: not `make lint`
+(`Makefile:135` = `fmt vet lint-go openapi-check sha-check licenses-check`), not `make verify`, not
+`.github/workflows/ci.yml`. So `dto.go` is the one generated artefact in this repo with a checker that is
+never run — the same shape as the `TokenStoreFromSecretData` bug at the top of this file. Hand-edit
+`dto.go`, or edit `openapi.yaml` without re-running the generator, and CI stays green. Fix is one line in
+`make lint`; it also would have caught finding 7 below without an agent finding it.
+
 ## Not findings — the three categories that account for the other 42
 
 - **Interface satisfaction (3)** — `collector/prometheus.go`'s `MarshalJSON`, `UnmarshalJSON`, `Unwrap`.
@@ -123,3 +134,34 @@ each entry is a defect the package's own tests prove, with the fix's owner named
   `hello: world` and yields an empty `rest.Config` instead of an error. Decide whether a kubeconfig that
   names no cluster should be fatal; `TestRESTConfigNamesTheBrokenFile` needed genuinely unparseable
   content to reach the diagnostic.
+
+**From WP15 (`internal/api/dto` + `internal/version` tests — merged in `5ca9712`):**
+
+- **Fixed:** `internal/api/dto/generate.py:124` — `Generator.struct()` accepted a `required` parameter and
+  never read it, so **every** generated field took `,omitempty` regardless of the spec. The case that
+  proves the damage: `ScaleRequest{replicas: 0}` — the hibernate path, where 0 and 1 are the only legal
+  values — marshalled to `{}`, dropping the single field the request exists to carry. Same class for
+  `totalCount: 0`, `ready: false`, `dryRun: false`. Required fields now take the bare tag and only
+  optional ones keep `,omitempty`; `dto.go` regenerated in the same commit.
+  Verified independently of the agent's report: `python3 internal/api/dto/generate.py --check` (full parse
+  layer, PyYAML present) reports `ok: internal/api/dto/dto.go matches api/openapi.yaml`, so the committed
+  file is byte-identical to what the fixed generator derives from the spec — not merely plausible.
+  Note for future sessions: run repo Python **without** `-I`. Isolated mode ignores the user
+  site-packages where PyYAML lives, and `generate.py` hard-exits 1 there instead of degrading, which reads
+  as "the generator is broken" when only the invocation is.
+- **Open, spec-side:** five paginated schemas in `api/openapi.yaml` declare no `required` list —
+  `LeaseListResponse`, `UserListResponse`, `TokenListResponse`, `AuditListResponse`,
+  `ConfigHistoryResponse` — so their `nextCursor` and `totalCount` still take `,omitempty`.
+  `docs/api.md:66` states flatly that "responses carry `nextCursor` (null when exhausted) and
+  `totalCount`", with no per-endpoint exception, and `SessionList` and `EventList` do declare all three
+  fields required. So the same contract is enforced on two list shapes and dropped on five: for those five,
+  an exhausted page omits `nextCursor` entirely instead of sending `null`, and an empty list omits
+  `totalCount` instead of sending `0`. This is not a generator bug — the generator now honours `required`
+  faithfully — it is the spec not filling the list in. One-line-per-schema fix in `openapi.yaml`, then
+  regenerate.
+- **Observation, not yet a finding:** the first `go test ./... -count=1` after this merge reported
+  `FAIL github.com/syst-m/cmux-manager-web/internal/kube`; the identical command passed on every
+  subsequent run (a full-suite rerun, five consecutive single-package runs, and one under `-race`). The
+  failure text was lost to the log flood before it could be captured, so it is recorded as an unreproduced
+  flake rather than a defect. Worth a look if it recurs — CI runs `go test ./... -count=1` without
+  `-race`, so a genuine race in the informer-backed fixtures would surface here first.
