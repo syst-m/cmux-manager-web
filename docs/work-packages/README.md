@@ -65,3 +65,42 @@ Violating one of these is a failed package, not a style preference.
 All five own disjoint path sets. Two of them (`api/`, `web/`) are the Go packages that wave 2's
 `internal/api` will import, which is why their file names and package clauses are fixed here and
 not left to preference.
+
+## Wave 2 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave2-go-skeleton](wave2-go-skeleton.md) | `cmd/cmxweb/main.go` `internal/**` `internal/api/dto/**` `go.mod` `go.sum` `test/**` `docs/licenses/go-dependencies.txt` `go-licenses-report.csv` | strong |
+| [wave7-web-fixes](wave7-web-fixes.md) | `web/**` `docs/licenses/web-dependencies.txt` | strong |
+
+Merged as `f7ef748` (WP6) and `5fb3e4c` + `66e650f` (WP7). The two briefs are disjoint by
+construction — WP6's forbids it from editing anything under `web/`, WP7's forbids `cmd/**`,
+`internal/**` and `go.mod` — with one exception worth knowing about: `docs/licenses/` holds three
+generated files and each brief claimed one half, so `go-dependencies.txt` stayed stale after WP6
+until `af00246`. It is stale **twice over** if you regenerate only one half, because
+`render_web_manifest(lock_path, go_module_count)` prints the *Go* module count into the *npm*
+manifest's header — the npm manifest is not purely a function of `web/package-lock.json`.
+
+## Wave 3 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave8-me-endpoint](wave8-me-endpoint.md) | `api/openapi.yaml` `docs/api.md` `internal/auth/routes.go` `internal/api/**` `web/src/api/client.ts` `web/src/api/client.test.ts` `web/dist/**` | strong |
+
+A **seam** wave, not a feature wave. `GET /api/v1/me` is declared by the SPA client and by nothing
+else, so closing B1 means editing five files that four earlier packages own — which is exactly the
+case the ownership rule exists for. One agent, all five files, one commit.
+
+## Decision log
+
+Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
+session that made it.
+
+| Decision | Why |
+|---|---|
+| **M2 started before the M1 gate closed** | `plan.md:296`: "M1 is the gate. Nothing in M2+ should start before the architecture and the mockups are approved." Asked directly; the answer was *M1 artifacts + M2 scaffold*. Deliberate and recorded, with the M1 artifacts closed in the same session (`ux.md` at `2c631b4`). |
+| **`make cover` left red at 5.2% against the 70% gate** | `ci.yml:128` applies M3's coverage gate to M2's tree. WP6's brief defines M2 as scaffold — "M3 is where handlers get real bodies" — and `internal/api` is the only package with a test file, so `kube`, `collector`, `auth`, `lease`, `store`, `logx` and `metrics` are uncovered by definition. Reaching 70% now means testing stub bodies M3 is about to rewrite. Deferred, not gamed. |
+| **`make rules-check` not run** | Needs docker via the `PROMTOOL_IMAGE` fallback (`Makefile:275`); this box has no docker. An unrunnable gate, not a failing one — every other gate ran on the merged tree. |
+| **`/api/v1/me` added as index row 39, no renumbering** | Inserting it in section order means renumbering 34 index rows *and* 48 `x-index-row:` back-pointers — an ~82-line diff whose only effect is ordering, which also strands every prose "row N" reference in `docs/`. `x-index-row` is a back-pointer, not an ordering constraint. |
+| **`docs/mockups/attention-desktop.html` not created** | `ux.md:42` calls Needs attention a first-class screen, and `overview-desktop.html:207`'s `Open inbox →` links at the *mobile* mockup, so the screen has no desktop rendering. Adding a ninth mockup is a design call, not a mechanical fix — reported rather than invented. |
+| **Nothing pushed** | No remote is configured. Committing was authorised; pushing was not. |
