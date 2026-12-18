@@ -290,10 +290,12 @@ func (i *Issuer) Revoke(ctx context.Context, req RevokeRequest) (Lease, error) {
 	return l, nil
 }
 
-// Rotate issues a replacement lease and moves the old one's token into the grace window
-// (api.md §8.2: "On rotation the previous token stays valid until `previousExpiresAt` = rotation +
-// `--lease-rotation-grace`"). It returns the **new** lease with its cleartext token; the old lease
-// keeps authenticating until its grace closes, then the sweep revokes it with reason `rotation`.
+// Rotate issues a replacement lease and revokes the old one, whose token stays authenticatable
+// only through the grace window (api.md §8.2: "On rotation the previous token stays valid until
+// `previousExpiresAt` = rotation + `--lease-rotation-grace`"). It returns the **new** lease with
+// its cleartext token; the old lease keeps authenticating until its grace closes, and from
+// rotation onward its State is revoked so ActiveAt() answers false from the first instant — the
+// grace window lives solely in PreviousActiveAt, never in the old token's own ActiveAt.
 func (i *Issuer) Rotate(ctx context.Context, leaseID string, ttl time.Duration, actor string) (Lease, error) {
 	if ttl <= 0 {
 		ttl = i.cfg.TTL
@@ -316,9 +318,14 @@ func (i *Issuer) Rotate(ctx context.Context, leaseID string, ttl time.Duration, 
 	if err := i.repo.Put(ctx, fresh); err != nil {
 		return Lease{}, fmt.Errorf("lease: store rotated lease %s: %w", fresh.ID, err)
 	}
-	// The old lease gains the new lease's grace window rather than being revoked outright: that is
-	// what "a session mid-serve picks up the rotated file without a hard 401 window" costs, and it
-	// is why the schema has previousTokenHash at all.
+	// The old lease is revoked — it no longer owns an active token — and carries the new lease's
+	// grace window: that is what "a session mid-serve picks up the rotated file without a hard 401
+	// window" costs, and it is why the schema has previousTokenHash at all. Both fields are
+	// load-bearing: without the state flip, ActiveAt() keeps checking the original expiresAt and
+	// ResolveToken accepts the rotated-from token for the full original TTL instead of rotation +
+	// grace; the grace window is what PreviousActiveAt (and the repository's token-hash lookup)
+	// consults for the rotation-to-grace overlap.
+	old.State = StateRevoked
 	old.PreviousTokenHash = fresh.TokenHash
 	old.PreviousExpiresAt = now.Add(i.cfg.RotationGrace)
 	if err := i.repo.Put(ctx, old); err != nil {
