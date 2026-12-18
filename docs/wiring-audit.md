@@ -165,3 +165,40 @@ each entry is a defect the package's own tests prove, with the fix's owner named
   failure text was lost to the log flood before it could be captured, so it is recorded as an unreproduced
   flake rather than a defect. Worth a look if it recurs — CI runs `go test ./... -count=1` without
   `-race`, so a genuine race in the informer-backed fixtures would surface here first.
+
+**From WP9 (`internal/auth` tests — merged in `89bccd5`, 110 test functions, 97.0% of the package):**
+
+- **Open, real bug:** `internal/auth/oidc.go:359` — a single-string `aud` can never decode.
+  `Claims.Audience` is `[]string` (oidc.go:246), so `json.Unmarshal(raw, &claims)` returns
+  `cannot unmarshal string into Go struct field Claims.aud of type []string` for a token like
+  `{"aud":"my-client"}`, and the function returns on that line. The string-or-array normalisation written
+  *below* it (362-371, with its own comment: "aud is a string or an array (RFC 7519 §4.1.3); re-decode just
+  that field to cover both") is therefore unreachable for the exact case it was written for. RFC 7519
+  §4.1.3 permits both spellings and single-string is common, so **any IdP emitting a string audience fails
+  `Verify`** — the array form works, which is why it passes in the environments that use array audiences.
+  Fix is a `type Audience []string` with an `UnmarshalJSON` that accepts both, not a reordering of
+  `decodeJWTPayload`. Pinned by `TestVerifyStringAudienceIsRejected`, which documents the current behaviour
+  so the fix has to be made deliberately.
+- **Fixed by WP16, extended here:** finding 3 (`SessionStore.Refresh` has no caller). WP9 adds the detail
+  that the function is broken *independently* of its missing caller: `session.go:178` computes
+  `exp := sess.issued.Add(s.cfg.Idle)`, and `issued` never changes after `Issue`, so the expression is a
+  constant for the session's life. It can only pull `expiresAt` down from `issued + Absolute` (7d) to
+  `issued + Idle` (12h) and freeze — it never moves forward, so "the idle window slides forward on every
+  accepted request" is false as implemented. Calling it without fixing it makes sessions *shorter* rather
+  than extending them. Correct form is `min(now + Idle, issued + Absolute)`, applied only when later than
+  the current value. WP16's brief now covers the implementation as well as the call site.
+- **Open:** `ValidateFor` asymmetry — `ModeNone` is rejected for the open group but accepted for the app
+  group. `ModeNone` and `ModeOff` are distinct values and only `ParseMode` normalises them, so the two
+  groups disagree about a mode the parser has already rewritten.
+- **Open:** `Table.Register`'s "pattern registered twice with different handlers" error branch is
+  unreachable — `handlers` is keyed by `MuxPattern`, so two rows that normalise to one pattern share a
+  single map entry and `handlerPtr(h)` always compares equal to the stored value. The check cannot fire.
+- **Open:** `New` never calls `OIDCConfig.Validate()`. `--auth=oidc` with an empty `--oidc-client-id`
+  starts, then accepts any audience (because `Verify`'s guard is `ClientID != ""`), which contradicts the
+  project's "an invalid flag is a startup error" rule. Related: `Config` has no `Sessions` field, so
+  `NewSessionStoreConfig` — documented as the injectable form — can only be used by overwriting the exported
+  field after `New`.
+- **Also from WP9:** two of its eight mutations are the two previously-shipped regressions re-introduced
+  (`3ef5c9b` and `5142de1`), so the regression pins in this file are proved to bite rather than asserted.
+  Two further mutations failed as Go compile errors (`declared and not used`) rather than test failures and
+  are recorded as such rather than counted as clean kills.
