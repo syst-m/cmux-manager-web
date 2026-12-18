@@ -621,9 +621,8 @@ func TestOIDCRPVerify(t *testing.T) {
 	future := time.Now().Add(time.Hour).Unix()
 	past := time.Now().Add(-time.Hour).Unix()
 
-	// The payloads below all use the array spelling of `aud`, which is what Claims can decode. The
-	// string spelling — RFC 7519's normal shape and what most IdPs emit — fails to verify at all; see
-	// TestVerifyStringAudienceIsRejected.
+	// The payloads below use the array spelling of `aud`; the string spelling — RFC 7519's normal
+	// shape and what most IdPs emit — is pinned separately in TestVerifyStringAudience.
 	for _, tc := range []struct {
 		name    string
 		payload string
@@ -740,41 +739,60 @@ func TestVerifySkipsAudienceWhenClientIDUnset(t *testing.T) {
 	}
 }
 
-// TestVerifyStringAudienceIsRejected pins a defect rather than a behaviour anyone wants: an ID token
-// whose `aud` is a string — the shape RFC 7519 §4.1.3 calls normal and what mainstream IdPs emit —
-// never verifies.
+// TestVerifyStringAudience pins RFC 7519 §4.1.3's single-audience spelling: an ID token whose `aud`
+// is a bare string — the shape RFC 7519 calls normal and what mainstream IdPs emit — must verify (or
+// fail on the audience check like any token), never on the decode.
 //
-// Claims declares `Audience []string` with the json tag "aud", so the first json.Unmarshal in
-// decodeJWTPayload (oidc.go:359) returns
+// WP19 finding 1. Before the fix, Claims declared `Audience []string` with the json tag "aud", so the
+// first json.Unmarshal in decodeJWTPayload returned
 // "json: cannot unmarshal string into Go struct field Claims.aud of type []string" and the function
-// returns on the next line. The string-or-array normalisation the Claims doc comment advertises lives
-// *below* that return (oidc.go:362-371), so it can only run for tokens whose aud was already an array:
-// the fallback is unreachable for the case it exists to handle. Reported in the WP9 FOLLOW-UPS — the
-// fix is a json.RawMessage (or a custom UnmarshalJSON) on Claims.Audience, a source change that is not
-// ours to make here.
-func TestVerifyStringAudienceIsRejected(t *testing.T) {
+// returned on the next line — the string-or-array normalisation below it was unreachable for the case
+// it existed to handle. The fix is the Audience type with its own UnmarshalJSON; this test is what
+// the pre-fix code could not pass.
+func TestVerifyStringAudience(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
 	rp := NewOIDCRP(cfg)
 	future := itoa(time.Now().Add(time.Hour).Unix())
-	for _, tc := range []struct{ name, payload string }{
+	for _, tc := range []struct {
+		name    string
+		payload string
+		wantErr string
+	}{
 		{
-			"a string aud matching the client id",
+			"a string aud that is the client id",
 			`{"iss":"https://10.10.111.140","sub":"user-1","aud":"cmxweb","exp":` + future + `}`,
+			"",
 		},
 		{
-			"a string aud from another client",
+			"a string aud from another client: a mismatch, not a parse error",
 			`{"iss":"https://10.10.111.140","sub":"user-1","aud":"someone-else","exp":` + future + `}`,
+			`auth: oidc: audience [someone-else] does not include client_id "cmxweb"`,
+		},
+		{
+			// An empty string names no audience: it decodes to nil (the guard the old probe block
+			// used), and a nil audience never contains the client id.
+			"an empty string aud",
+			`{"iss":"https://10.10.111.140","sub":"user-1","aud":"","exp":` + future + `}`,
+			`auth: oidc: audience [] does not include client_id "cmxweb"`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := rp.Verify(context.Background(), jwtFor(t, tc.payload))
-			const want = "auth: oidc: parse JWT payload: json: cannot unmarshal string into Go struct field Claims.aud of type []string"
-			if err == nil || err.Error() != want {
-				t.Fatalf("Verify error = %v, want %q (the string-aud decode defect)", err, want)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("Verify error = %v, want %q", err, tc.wantErr)
+				}
+				if got != nil {
+					t.Errorf("Verify returned %+v alongside the error, want nil", got)
+				}
+				return
 			}
-			if got != nil {
-				t.Errorf("Verify returned %+v alongside the error, want nil", got)
+			if err != nil {
+				t.Fatalf("Verify: %v, want the string audience accepted", err)
+			}
+			if len(got.Audience) != 1 || got.Audience[0] != "cmxweb" {
+				t.Errorf("claims.Audience = %v, want [cmxweb]", got.Audience)
 			}
 		})
 	}

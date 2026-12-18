@@ -312,9 +312,8 @@ func TestTableGroupFor(t *testing.T) {
 	}
 }
 
-// testHandlerA/testHandlerB are named so their func values have distinct code addresses; two
-// closures built from the same literal share one address and would defeat handlerPtr (see
-// TestHandlerPtrIdentity).
+// testHandlerA/testHandlerB are the plain named handlers the Register tests install: two of them so
+// a shared-pattern table can show the two patterns answering different handlers.
 func testHandlerA(http.ResponseWriter, *http.Request) {}
 func testHandlerB(http.ResponseWriter, *http.Request) {}
 
@@ -391,23 +390,44 @@ func TestTableRegisterSharedPatternOneHandler(t *testing.T) {
 	}
 }
 
-func TestHandlerPtrIdentity(t *testing.T) {
-	// handlerPtr is how Register tells "two rows, one dispatcher" from "two rows, two handlers" — the
-	// only identity Go gives a func value, since funcs are not comparable.
-	a := handlerPtr(http.HandlerFunc(testHandlerA))
-	b := handlerPtr(http.HandlerFunc(testHandlerB))
-	if a == b {
-		t.Error("handlerPtr gives two distinct funcs the same address")
+// structHandler is a struct-value handler with a value-receiver ServeHTTP — the shape of a handler
+// that is a type rather than a func (an instrumented wrapper, a mux adapter).
+type structHandler struct{ hits *int }
+
+func (h structHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	*h.hits++
+	w.WriteHeader(http.StatusOK)
+}
+
+func TestTableRegisterStructValueHandler(t *testing.T) {
+	// WP19 finding 4. Register used to compare handlers by reflect.Value.Pointer() to decide whether a
+	// repeated pattern shared one handler. That check could never fire — handlers[key] is one map
+	// value per key, so a colliding row always arrives with the identical handler — and it was not
+	// free: .Pointer() panics on struct-kind values, so any struct-value handler crashed Register
+	// before a single route was installed. The fix removed the pointer comparison; this is the handler
+	// the old code would have died on.
+	table := Table{
+		{Method: http.MethodGet, Path: "/healthz", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/readyz", Group: GroupOpen},
 	}
-	// The map hands Register an http.Handler interface value, not the func it wrapped: the address must
-	// survive that round-trip, or every lookup of one handler would look like a different handler.
-	var asInterface http.Handler = http.HandlerFunc(testHandlerA)
-	if handlerPtr(asInterface) != a {
-		t.Error("handlerPtr changes when the same func is passed as an http.Handler interface")
+	hits := 0
+	handlers := map[string]http.Handler{
+		"GET /healthz": structHandler{hits: &hits},
+		"GET /readyz":  structHandler{hits: &hits},
 	}
-	h := http.HandlerFunc(testHandlerA)
-	if handlerPtr(h) != a {
-		t.Error("handlerPtr is not stable for one func value")
+	mux := http.NewServeMux()
+	if err := table.Register(mux, handlers); err != nil {
+		t.Fatalf("Register with struct-value handlers: %v (the pre-fix code panicked here)", err)
+	}
+	for _, p := range []string{"/healthz", "/readyz"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "https://x"+p, nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("GET %s → %d, want 200", p, rec.Code)
+		}
+	}
+	if hits != 2 {
+		t.Errorf("struct handler served %d requests, want 2", hits)
 	}
 }
 

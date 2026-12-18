@@ -3,7 +3,6 @@ package auth
 import (
 	"fmt"
 	"net/http"
-	"reflect"
 	"strings"
 )
 
@@ -284,33 +283,28 @@ func matchPath(pattern, path string) bool {
 //
 // Two rows may share one pattern — POST …/{leaseId}:revoke and …:rotate both normalise to
 // POST /api/v1/leases/{leaseId} (MuxPattern), and ServeMux panics if a pattern is registered twice —
-// but only when both resolve to the same handler. That is what separates the documented dispatcher
-// (api's handleLeaseAction, which serves both spec paths) from a route that quietly lost its handler.
+// so a shared pattern is registered once. No handler-identity comparison is needed to justify the
+// sharing: handlers[key] is one map value per key, so every row that collides on a pattern has
+// already resolved to the same handler before Register ever sees it. (WP19 finding 4: the old
+// `cur != prev` check via reflect.Value.Pointer could only ever be false — handlers come from a
+// map[string]http.Handler, identical key, identical value — and reflected badly on any handler that
+// was a struct value rather than a func, since .Pointer() panics on struct-kind values.)
 func (t Table) Register(mux *http.ServeMux, handlers map[string]http.Handler) error {
 	if mux == nil {
 		return fmt.Errorf("auth: Register called with a nil ServeMux")
 	}
-	installed := make(map[string]uintptr, len(t))
+	registered := make(map[string]bool, len(t))
 	for _, r := range t {
 		key := MuxPattern(r)
 		h, ok := handlers[key]
 		if !ok || h == nil {
 			return fmt.Errorf("auth: route %s (group %s) has no handler", key, r.Group)
 		}
-		if prev, shared := installed[key]; shared {
-			if cur := handlerPtr(h); cur != prev {
-				return fmt.Errorf("auth: pattern %s is registered twice with different handlers (row %s %s and an earlier row)",
-					key, r.Method, r.Path)
-			}
+		if registered[key] {
 			continue // a shared pattern, one handler: register it once.
 		}
-		installed[key] = handlerPtr(h)
+		registered[key] = true
 		mux.Handle(key, h)
 	}
 	return nil
 }
-
-// handlerPtr is a func value's code address — the only identity Go gives a func, since func values
-// are not comparable. Register uses it to tell "two rows, one dispatcher" from "two rows, two
-// handlers", which the type system cannot express.
-func handlerPtr(h http.Handler) uintptr { return reflect.ValueOf(h).Pointer() }

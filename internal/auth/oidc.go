@@ -75,6 +75,18 @@ func (c OIDCConfig) Validate() error {
 	return nil
 }
 
+// oidcConfigured reports whether any part of the OIDC config was supplied. New uses it to gate
+// Validate: the check must fire when a deployment actually configured OIDC (WP19 finding 2), not
+// when a caller built auth.Config with a zero OIDCConfig and no mode that consults it — cmd/cmxweb's
+// own path always fills the default endpoint set, so a zero config only arises from direct
+// auth.Config construction, and Validate would reject every --auth=local-only deploy that never
+// set an --oidc-* flag.
+func oidcConfigured(c OIDCConfig) bool {
+	return c.Issuer != "" || c.AuthorizationURL != "" || c.TokenURL != "" ||
+		c.UserInfoURL != "" || c.JWKSURL != "" || c.ClientID != "" ||
+		c.CABundle != "" || c.RedirectURL != "" || len(c.Scopes) > 0
+}
+
 // OIDCRP is the authorization-code-with-PKCE relying party. The SPA is a public client: no client
 // secret exists in the browser and the token exchange is server-side, so the browser holds only the
 // session cookie (api.md §2.2).
@@ -238,17 +250,46 @@ type TokenResponse struct {
 	IDToken      string `json:"id_token"`
 }
 
-// Claims is the subset of ID-token claims this project acts on. `aud` is a string-or-array in the
-// wild, so it decodes through json.RawMessage-free normalisation in Verify.
+// Claims is the subset of ID-token claims this project acts on. `aud` is a string-or-array per
+// RFC 7519 §4.1.3; the Audience type carries both spellings through encoding/json (WP19 finding 1).
 type Claims struct {
 	Subject   string   `json:"sub"`
 	Issuer    string   `json:"iss"`
-	Audience  []string `json:"aud"`
+	Audience  Audience `json:"aud"`
 	Email     string   `json:"email"`
 	Name      string   `json:"name"`
 	Groups    []string `json:"groups"`
 	ExpiresAt int64    `json:"exp"`
 	Raw       map[string]any
+}
+
+// Audience is a JWT audience claim. RFC 7519 §4.1.3 allows either a single string or an array of
+// strings, and a bare []string field decodes only the second: `json.Unmarshal` of a string aud
+// fails the whole decode with "cannot unmarshal string into Go struct field Claims.aud of type
+// []string" before any post-hoc normalisation can run. The custom unmarshaler makes the type
+// accept both spellings at the source — string→one element, array→decode, null/absent→nil.
+type Audience []string
+
+// UnmarshalJSON accepts both RFC 7519 §4.1.3 spellings: a bare string becomes a one-element
+// audience (empty decodes to nil, as an empty string names no audience), and an array decodes
+// directly.
+func (a *Audience) UnmarshalJSON(b []byte) error {
+	var single string
+	if err := json.Unmarshal(b, &single); err == nil {
+		// An empty string names no audience; nil matches "absent", so contains never sees it.
+		if single != "" {
+			*a = Audience{single}
+		} else {
+			*a = nil
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(b, &list); err != nil {
+		return err
+	}
+	*a = Audience(list)
+	return nil
 }
 
 // Exchange posts the authorization code with its verifier to the token endpoint (RFC 7636 §4.5).
@@ -359,16 +400,8 @@ func decodeJWTPayload(token string) (*Claims, error) {
 	if err := json.Unmarshal(raw, &claims); err != nil {
 		return nil, fmt.Errorf("auth: oidc: parse JWT payload: %w", err)
 	}
-	// aud is a string or an array (RFC 7519 §4.1.3); re-decode just that field to cover both.
-	var probe struct {
-		Aud json.RawMessage `json:"aud"`
-	}
-	if err := json.Unmarshal(raw, &probe); err == nil && len(probe.Aud) > 0 && probe.Aud[0] != '[' {
-		var single string
-		if err := json.Unmarshal(probe.Aud, &single); err == nil && single != "" {
-			claims.Audience = []string{single}
-		}
-	}
+	// No post-hoc `aud` normalisation any more: Audience.UnmarshalJSON covers the string and
+	// array spellings during the unmarshal itself (WP19 finding 1).
 	_ = json.Unmarshal(raw, &claims.Raw)
 	return &claims, nil
 }

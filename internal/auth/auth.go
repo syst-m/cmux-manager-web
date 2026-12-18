@@ -272,7 +272,9 @@ type Authenticator struct {
 }
 
 // New validates Config and assembles the Authenticator. Every mode is validated up front (including
-// the open group's implicit off) so an invalid flag is a startup error before the listener opens.
+// the open group's implicit off) so an invalid flag is a startup error before the listener opens,
+// and the OIDC config is validated under the same rule: only when a configured OIDC block is
+// actually needed by --auth or --auth-metrics (WP19 finding 2).
 func New(cfg Config) (*Authenticator, error) {
 	table := cfg.Table
 	if len(table) == 0 {
@@ -289,6 +291,15 @@ func New(cfg Config) (*Authenticator, error) {
 	modes := map[Group]Mode{GroupOpen: ModeOff, GroupMetrics: metricsMode, GroupApp: app}
 	for g, m := range modes {
 		if err := ValidateFor(g, m); err != nil {
+			return nil, err
+		}
+	}
+	// Validate the OIDC config only where OIDC is actually consulted: the app group (--auth=oidc or
+	// both) or the metrics group (--auth-metrics=oidc or both). A supplied-but-broken config under a
+	// real deploy fails here instead of at first login; a zero config under a pure local/token
+	// deploy is simply absent, not invalid.
+	if oidcConfigured(cfg.OIDC) && (app.Accepts(KindOIDC) || metricsMode.Accepts(KindOIDC)) {
+		if err := cfg.OIDC.Validate(); err != nil {
 			return nil, err
 		}
 	}
@@ -389,14 +400,18 @@ func (a *Authenticator) Authenticate(group Group, r *http.Request) (Subject, err
 // authenticate resolves a subject for r under one mode. Bearer is checked first: api.md §2.4 gives
 // tokens their own path and their own rate-limit bucket, and a request carrying both a cookie and a
 // token is a script, not a browser.
+//
+// ModeOff is the one exception, and it is the WP19 finding-3 rule: a stray Authorization header on
+// an open route (/healthz, /readyz, /login…) must not re-open the gate. ModeOff's contract is
+// "the only value that lets an unauthenticated request through", so the header is ignored and the
+// request resolves anonymously — a stale proxy header or a client that always sends its token must
+// not 401 the login page. (!mode.Accepts(KindToken) was the old spelling of the same test — every
+// non-off mode accepts KindToken — but stated at the wrong level.)
 func (a *Authenticator) authenticate(mode Mode, r *http.Request) (Subject, error) {
 	if r == nil {
 		return Subject{}, ErrUnauthenticated
 	}
-	if tok := bearerToken(r); tok != "" {
-		if !mode.Accepts(KindToken) {
-			return Subject{}, ErrUnauthenticated
-		}
+	if tok := bearerToken(r); tok != "" && mode != ModeOff {
 		sub, err := a.lookupToken(r.Context(), tok)
 		if err != nil {
 			a.event(KindToken, "denied")

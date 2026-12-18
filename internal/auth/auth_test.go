@@ -353,6 +353,53 @@ func TestNewValidatesEveryModeAtStartup(t *testing.T) {
 	}
 }
 
+func TestNewValidatesOIDCConfigWhenOIDCIsNeeded(t *testing.T) {
+	// WP19 finding 2. New never called cfg.OIDC.Validate(), so a deployment whose --auth=oidc pointed
+	// at a typo'd issuer — or an empty client id — started cleanly and discovered the fault at first
+	// login. The fix validates the OIDC block in New, gated: only when a supplied config meets a
+	// group that actually consults OIDC. The gate matters in both directions: an empty config under
+	// --auth=local (no --oidc-* flag ever set) must not break every non-OIDC deployment, and
+	// cmd/cmxweb always supplies the default endpoint set, so the only zero-config callers are direct
+	// auth.Config constructions like internal/api's wiring tests.
+	broken := OIDCConfig{Issuer: "freeidp"} // not absolute, and no client id
+	good := DefaultOIDCConfig()
+	good.ClientID = "cmux-manager-web"
+	for _, tc := range []struct {
+		name           string
+		app, metrics   string
+		oidc           OIDCConfig
+		wantErr        bool
+		wantErrMessage string
+	}{
+		{"a supplied-but-broken config under --auth=oidc fails at startup", "oidc", "none", broken, true, "client_id is required"},
+		{"the same under --auth=both", "both", "none", broken, true, "client_id is required"},
+		{"an issuer-only config under --auth=oidc", "oidc", "none", OIDCConfig{Issuer: "https://freeidp.internal"}, true, "client_id is required"},
+		{"a supplied-but-broken config when only the metrics group needs OIDC", "local", "oidc", broken, true, "client_id is required"},
+		{"the same under --auth-metrics=both", "token", "both", broken, true, "client_id is required"},
+		{"a supplied-but-broken config under --auth=local with metrics off", "local", "none", broken, false, ""},
+		{"a supplied-but-broken config under --auth=token with metrics off", "token", "none", broken, false, ""},
+		{"a zero config under --auth=oidc is absent, not invalid (direct auth.Config construction)", "oidc", "none", OIDCConfig{}, false, ""},
+		{"a zero config under the shipped pair", "oidc", "none", OIDCConfig{}, false, ""},
+		{"a complete valid config", "oidc", "none", good, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := New(Config{Auth: tc.app, AuthMetrics: tc.metrics, OIDC: tc.oidc})
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("New(auth=%q, metrics=%q): %v, want no error", tc.app, tc.metrics, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("New(auth=%q, metrics=%q) with a broken OIDC config = nil, want a startup error", tc.app, tc.metrics)
+			}
+			if !strings.Contains(err.Error(), tc.wantErrMessage) {
+				t.Errorf("New error = %q, want it to contain %q", err, tc.wantErrMessage)
+			}
+		})
+	}
+}
+
 func TestNewDefaultsToTheDefaultTable(t *testing.T) {
 	a := newTestAuth(t, Config{Auth: "oidc", AuthMetrics: "none"})
 	if len(a.Table) == 0 {
@@ -700,6 +747,48 @@ func TestAuthenticatePrefersBearerOverCookie(t *testing.T) {
 	}
 	if sub.Credential != KindToken || sub.Username != "ci-bot" {
 		t.Errorf("Authenticate = %+v, want the bearer subject ci-bot/token, not the cookie's", sub)
+	}
+}
+
+func TestBearerTokenOnAnOffGroupIsIgnored(t *testing.T) {
+	// WP19 finding 3. authenticate checked bearer before the mode switch, so a stray Authorization
+	// header on an open route 401'd: ModeOff.Accepts(KindToken) is false, and the request died before
+	// the switch could answer it anonymously. The chosen reading — ignore the header under ModeOff —
+	// keeps ModeOff's contract ("the only value that lets an unauthenticated request through") true
+	// of every request: a stale proxy header or a client that always sends its token must not 401
+	// /healthz, /readyz or the login redirects. The control below is what the ignore must not eat:
+	// the same token on the app group still authenticates.
+	raw := "cmxweb_" + strings.Repeat("k", 43)
+	store := NewMemoryTokenStore()
+	if err := store.Add(raw, TokenRecord{ID: "t1", Owner: "frank", Role: RoleAdmin, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	a := newTestAuth(t, Config{Auth: "oidc", AuthMetrics: "none", Tokens: store})
+
+	for _, tc := range []struct{ name, path, token string }{
+		{"a valid token on an open route", "/healthz", raw},
+		{"a bogus token on an open route", "/readyz", "cmxweb_bogus"},
+		{"a valid token on the login entry point", "/login", raw},
+		{"a valid token on the login callback", "/login/callback", raw},
+	} {
+		rec, sub, ok := serve(a, GroupOpen, bearerRequest(t, http.MethodGet, tc.path, tc.token))
+		if !ok || rec.Code != http.StatusOK {
+			t.Errorf("%s: %s → %d, ok=%v, want 200: %s", tc.name, tc.path, rec.Code, ok, rec.Body.String())
+			continue
+		}
+		if sub.Credential != KindNone {
+			t.Errorf("%s: subject = %+v, want the anonymous subject", tc.name, sub)
+		}
+	}
+
+	// The control: the ignore must not leak into a gated group. The same token on the app group is
+	// still a script with a token.
+	rec, sub, ok := serve(a, GroupApp, bearerRequest(t, http.MethodGet, "/api/v1/version", raw))
+	if !ok || rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/version with bearer → %d, ok=%v: %s", rec.Code, ok, rec.Body.String())
+	}
+	if sub.Credential != KindToken || sub.Username != "frank" {
+		t.Errorf("app-group bearer subject = %+v, want frank/token", sub)
 	}
 }
 
