@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Terminal (desktop, dark)</title>
+<link rel="stylesheet" href="mockups.css">
+</head>
+<body>
+<div class="app" style="grid-template-columns:1fr">
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>Machines</b><span class="sep">/</span><b class="mono">cmux-dev-0</b><span class="sep">·</span>Terminal</div>
+      <div class="topbar-right">
+        <span class="dot dot-running"><span class="glyph"></span><span class="txt">attached</span></span>
+        <span class="chip">⧉ 80×24</span>
+        <span class="icon-btn" title="Reconnect">⟳</span>
+        <span class="icon-btn" title="Scroll to bottom">↓</span>
+        <span class="icon-btn" title="Close">✕</span>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- terminal: wireframe ux.md §3 "Terminal — desktop". No wrap, horizontal scroll. -->
+      <div class="term"><span class="prompt">cmux@cmux-dev-0:~$</span> ls workspace/
+ade-sandbox-containers  cmux-manager-web  notes
+<span class="prompt">cmux@cmux-dev-0:~$</span> go version
+go version go1.26.8 linux/amd64
+<span class="prompt">cmux@cmux-dev-0:~$</span> <span class="cur"></span>
+</div>
+
+      <div class="term-bar" style="margin-top:var(--s-2)">
+        <span>font 14 ▾</span>
+        <span>encoding UTF-8</span>
+        <span>session: exec (SPDY)</span>
+        <span class="sp"></span>
+        <span class="ctl">⌘K command palette</span>
+      </div>
+
+      <!-- logs: terminal and logs are the two full-page screens (ux §4) -->
+      <div class="page-head" style="margin-top:var(--s-8)">
+        <h1 style="font-size:var(--fs-md)">Logs</h1>
+        <div class="actions"><span class="chip">cmuxd · last 24h</span></div>
+      </div>
+
+      <div class="logtable">
+        <div class="logline lv-info"><span class="ts">09:41:03</span><span class="msg">stopping container cmuxd-remote (SIGTERM)</span></div>
+        <div class="logline lv-warn"><span class="ts">14:02:09</span><span class="msg">container cmuxd-remote died — exit code 137, restart 1</span></div>
+        <div class="logline lv-error"><span class="ts">14:02:11</span><span class="msg">BackOff — Container started, exit code 137</span></div>
+        <div class="logline lv-ok"><span class="ts">14:05:30</span><span class="msg">cmuxd listening on :7777 (WS-PTY)</span></div>
+        <div class="logline lv-info"><span class="ts">14:05:32</span><span class="msg">ssh: session opened for cmux@pts/1 — exec (SPDY)</span></div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">mockup · Terminal · 1440px · dark<button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>
