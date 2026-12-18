@@ -31,21 +31,28 @@ end-to-end, and the reason `kube.Exec`, `kube.PodLogs`' streaming path and `leas
 list is smaller than this.
 
 **2. `metrics.IncAction` is never called — contract 4's per-action counter is unwired.**
+*In progress with WP16.*
 `internal/metrics/registry.go` documents it as "counts a completed mutation; `action` matches the audit
 event's action field exactly". `ObserveHTTP` is called from `api/middleware.go:161` and `IncAuthEvent`
 from `auth/auth.go:477`, so requests and auth events are counted — but a mutation is written to the audit
 log and never counted. Any dashboard or alert on the action series reads zero forever.
 
 **3. `auth.SessionStore.Refresh` is never called — api.md §2.5's refresh-on-use does not happen.**
+*In progress with WP16, which also owns the implementation fix — see the WP9 section below for why calling it
+is not sufficient on its own.*
 Documented as "applies refresh-on-use (api.md §2.5): the idle window slides forward on every accepted
 [r request]". `api/login.go` calls `Sessions.Issue` (twice, the two login paths) and nothing calls
 `Refresh`. So a session ends at its original idle deadline no matter how actively it is used — an
 actively-used session still logs the user out on a fixed timer.
 
 **4. `lease.Issuer.Expire` is never scheduled — so `StateExpired` is never reached in a running server.**
+*Fixed by WP17 (`6806733`); see that package's section below for the wiring and a metrics bug it exposed.*
 `lease/lease.go:76` is explicit: StateExpired is "Set by the expiry sweep, **not inferred at read time**".
 `issuer.go:364` implements the sweep and nothing calls it — no goroutine, no ticker, no per-request
 sweep. A state the model says is only ever set by a sweep that never runs is a state that never happens.
+The doc comment at `issuer.go:369` names its own caller ("main.go runs it on a ticker") and main.go had one
+`go func`, the listener serve loop — so reading the function said it was wired and only reading main.go said
+it was not.
 
 **5. `api/response.go:76` builds ETags from content only; api.md §1.5 requires generation + content.**
 `response.go:22` quotes the spec — a weak ETag "built from the informer generation + content hash" — and
@@ -202,3 +209,28 @@ each entry is a defect the package's own tests prove, with the fix's owner named
   (`3ef5c9b` and `5142de1`), so the regression pins in this file are proved to bite rather than asserted.
   Two further mutations failed as Go compile errors (`declared and not used`) rather than test failures and
   are recorded as such rather than counted as clean kills.
+
+**From WP17 (`cmd/cmxweb` lease sweep wiring — merged in `6806733`, closes finding 4):**
+
+- **Fixed:** finding 4 itself. `runLeaseSweep(ctx, issuer, interval, logger)` now starts from `serve()`
+  beside the listener goroutines, with the interval derived as `TTL/12` on a one-minute floor — the interval
+  *is* the staleness bound on `State: active`, since the sweep is the only thing that moves a lease there,
+  so a twelfth caps it at 8.3% of the lease lifetime (1h at the 12h default). Errors are logged at `Warn`
+  and deliberately kept off the `errCh` that terminates the server.
+- **Open, real bug:** `internal/lease/issuer.go:441` — `observe` sets the active-lease gauge from a
+  one-element slice. `observeSet(sessionID, leases)` is documented as setting `cmxweb_leases_active{session}`
+  "from a session's lease set" and counts the `ActiveAt(now)` members of whatever slice it is handed, then
+  `Set`s the gauge — but `observe` calls it as `i.observeSet(l.SessionID, []Lease{l})`. So the gauge is
+  overwritten with **0 or 1** (whether that one lease is active) instead of the session's real active count:
+  a session with three active leases that issues a fourth reads `LeasesActive{session} = 1`, not 4.
+  Scope, corrected against the package's own report: **all four** `observe` callers are affected — `Issue`
+  (204), `Revoke` (282), `Rotate` (334) and the sweep (402) — not three. Only `List` (238) is correct,
+  because it is the one call site that passes the full slice it just read. The fix is a small design choice
+  rather than a one-liner: either `observe` stops touching the gauge and each mutation path sets it from a
+  set it has in hand, or `observe` fetches the session's lease set from the repo and passes it through.
+  Severity is metrics-only — no auth or API behaviour depends on the gauge — which is why it is recorded
+  rather than bundled into WP17, whose brief was wiring, not metrics correctness.
+- **Verified, not just reported:** the pre-fix failure is real and of the right kind — the test file was
+  committed before the implementation existed, so the suite failed with `undefined: runLeaseSweep` and
+  `undefined: leaseSweepInterval` rather than with a weak assertion. Post-fix the package is clean under
+  `-race` and at `-count=2`, which matters for a goroutine-lifecycle test.
