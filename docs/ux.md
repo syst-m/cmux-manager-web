@@ -37,11 +37,19 @@ Three jobs, in priority order:
                          └──────────────────────────────────────┘
 ```
 
-Nine screens, plus login. Two of them are unusual and worth defending:
+Ten screens, plus login — the table below lists all ten, and the prose used to say "nine",
+counting Secrets as a v1.1-only screen and therefore not one of the v1 set. It is a screen; it is
+versioned 1.1. Two of them are unusual and worth defending:
 
 - **Needs attention** is a first-class screen, not a filter on Machines. Its job is the
   agent-status question — *which agents are waiting on me* — which has no other home and is the
   highest-frequency reason to open the app.
+  **Two numbers live on this screen and the wireframes used to conflate them.** The *total* is what
+  the heading and the mobile `All 4 →` link carry; the *unread* count is what the mobile tab-bar
+  badge carries, and it is the smaller of the two because `[Mark all read]` exists. The mockups
+  render four items — two needs-input, two drift — with badge `2` and `All 4 →`; the ASCII
+  wireframes now match. A future reader who sees `(2)` next to `All 4` should read it as unread,
+  not as a disagreement between the two files.
 - **Config & keys** is cluster-wide and separate from per-machine config. The env vars and agent
   config files are shared ConfigMaps (`ade-agent-env`, `ade-agent-files`) applied to every
   machine; editing them once and seeing which machines pick it up is the whole feature.
@@ -111,10 +119,12 @@ Login · Overview · Machines · MachineDetail · Logs · Terminal · Config & k
 │            │  │   ⟳ Idle  1d         │  │   [Resume]           │           │
 │            │  └──────────────────────┘  └──────────────────────┘           │
 │            │                                                                 │
-│            │  Needs attention (2)                        [Mark read] [→]    │
+│            │  Needs attention (4)                    [Mark all read] [→]    │
 │            │  ┌────────────────────────────────────────────────────────┐    │
 │            │  │ ⚠ orca-dev-0    agent idle 2h — waiting on approval   │    │
 │            │  │ ⚡ brave-otter-0 claude — needs input since 14:02     │    │
+│            │  │ ✖ orca-dev-0    image drift — v1.4.1 → v1.4.3 (3d)   │    │
+│            │  │ ✖ cmux-dev-0   config drift — BUN_VERSION 1.4.1→1.4.2│    │
 │            │  └────────────────────────────────────────────────────────┘    │
 └────────────┴─────────────────────────────────────────────────────────────────┘
 ```
@@ -135,7 +145,7 @@ Login · Overview · Machines · MachineDetail · Logs · Terminal · Config & k
 │ │ 2 drifts ↑         │   │
 │ └────────────────────┘   │
 │                          │
-│ ⚠ Needs attention (2) →  │
+│ Needs attention   All 4 →│
 │ ┌────────────────────┐   │
 │ │ orca-dev-0         │   │
 │ │ idle 2h · approval │   │
