@@ -252,6 +252,8 @@
 .dot-idle,
 .dot-paused { color: var(--ink-3); }
 .dot-needs { color: var(--status-warning); }
+/* M5: a state string the design system doesn't know — neutral, labelled '?'. */
+.dot-unknown { color: var(--ink-3); }
 .dot .glyph { font-size: var(--fs-xs); }
 .dot-running .glyph::after { content: '●'; }
 .dot-needs .glyph::after { content: '⚡'; }
@@ -259,6 +261,7 @@
 .dot-paused .glyph::after { content: '◌'; }
 .dot-failed .glyph::after { content: '✕'; }
 .dot-starting .glyph::after { content: '◐'; }
+.dot-unknown .glyph::after { content: '?'; }
 .dot .txt { color: var(--ink-2); }
 
 /* The only pulse in the product. */

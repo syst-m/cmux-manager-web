@@ -6,7 +6,7 @@
  */
 
 import { createStore } from './store';
-import { api } from '../api/client';
+import { api, ApiError, errorName } from '../api/client';
 import type { LiveStatus, SessionSummary, User } from '../api/types';
 
 // ─── Theme ──────────────────────────────────────────────────────────────────
@@ -44,9 +44,17 @@ export function applyTheme(t: Theme): void {
 // ─── Session ────────────────────────────────────────────────────────────────
 
 export interface SessionState {
-  status: 'checking' | 'anon' | 'authed';
+  /**
+   * `error` is B1's arm: the identity read failed for a reason that is not
+   * "you are not logged in" (500, 503, a dropped connection). Rendering the
+   * login screen for those signed people out in the UI and threw away the
+   * route they were on.
+   */
+  status: 'checking' | 'anon' | 'authed' | 'error';
   me: User | null;
   intendedPath: string | null;
+  /** Set when status is `'error'` — the `errorName()` of the failed read. */
+  error?: string;
 }
 
 export const sessionStore = createStore<SessionState>({
@@ -55,19 +63,24 @@ export const sessionStore = createStore<SessionState>({
   intendedPath: null,
 });
 
-/** Who am I? 401 → the login screen, remembering the intended path. */
+/** Who am I? Only 401 → the login screen; anything else is a reportable error. */
 export async function loadSession(): Promise<void> {
   try {
     const me = await api.me();
     sessionStore.set({ status: 'authed', me, intendedPath: null });
-  } catch {
-    const intended = window.location.pathname + window.location.search;
-    sessionStore.set({
-      status: 'anon',
-      me: null,
-      intendedPath: intended === '/login' ? null : intended,
-    });
+    return;
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 401) {
+      sessionStore.set({ status: 'error', me: null, intendedPath: null, error: errorName(e) });
+      return;
+    }
   }
+  const intended = window.location.pathname + window.location.search;
+  sessionStore.set({
+    status: 'anon',
+    me: null,
+    intendedPath: intended === '/login' ? null : intended,
+  });
 }
 
 // ─── Machines ───────────────────────────────────────────────────────────────
@@ -102,7 +115,8 @@ export function applyDelta(op: string, id: string, item: SessionSummary | null):
 export interface AttentionItem {
   machine: SessionSummary;
   what: string;
-  since: string;
+  /** `SessionSummary.startedAt` is optional in the spec, so this is too. */
+  since?: string;
 }
 
 export function attentionItems(items: SessionSummary[]): AttentionItem[] {

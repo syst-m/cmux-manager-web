@@ -8,7 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
-import type { ContainerStatus, LogLine } from '../api/types';
+import type { ContainerStatus, LogLine, LogsFrame } from '../api/types';
 import { LogRow } from '../components/LogRow';
 import { ErrorPanel } from '../components/EmptyState';
 import { SkelRows } from '../components/Skeleton';
@@ -28,8 +28,10 @@ export function Logs() {
     api
       .sessionContainers(name)
       .then((p) => {
-        setContainers(p.items);
-        setContainer(p.items[0]?.name ?? '');
+        // ContainerStatusResponse is `.containers`, and each entry's name is optional.
+        const list = (p.containers ?? []).filter((c): c is ContainerStatus => typeof c.name === 'string');
+        setContainers(list);
+        setContainer(list[0]?.name ?? '');
       })
       .catch(() => setContainers([]));
   }, [name]);
@@ -43,25 +45,51 @@ export function Logs() {
     api
       .sessionLogs(name, { tail: TAIL, container })
       .then((page) => {
-        if (!disposed) setLines(page.lines);
+        if (!disposed) setLines(page.lines ?? []);
       })
       .catch((e) => !disposed && setErr(e instanceof Error ? e : new Error(String(e))));
 
+    let ended = false;
     const open = () => {
-      ws = new WebSocket(api.wsUrl('logs', { session: name, container, tail: TAIL }));
-      ws.onmessage = (ev) => {
+      const socket = new WebSocket(api.wsUrl('logs', { session: name, container, tail: TAIL }));
+      ws = socket;
+      // M2: the logs channel sends the spec's four frame types, not bare log
+      // lines. Parse the union and switch on `type` instead of guessing a shape.
+      socket.onmessage = (ev) => {
+        let frame: LogsFrame;
         try {
-          const frame = JSON.parse(ev.data as string) as Partial<LogLine> & { type?: string };
-          if (typeof frame.ts === 'string' && typeof frame.text === 'string') {
-            const line: LogLine = { ts: frame.ts, stream: frame.stream ?? 'stdout', text: frame.text };
-            setLines((prev) => [...(prev ?? []), line]);
-          }
+          frame = JSON.parse(ev.data as string) as LogsFrame;
         } catch {
-          /* control frame — ignore */
+          return; // not a frame at all — ignore it, don't guess at it
+        }
+        if (frame.v !== 1) return;
+        switch (frame.type) {
+          case 'lines': {
+            if (frame.container !== container || !Array.isArray(frame.lines)) return;
+            const incoming: LogLine[] = frame.lines.filter(
+              (l): l is LogLine => typeof l?.ts === 'string' && typeof l?.text === 'string',
+            );
+            setLines((prev) => [...(prev ?? []), ...incoming]);
+            break;
+          }
+          case 'switched':
+            // §13.2 — the server names the container it switched the stream to.
+            setContainer(frame.container);
+            break;
+          case 'end':
+            // pod_replaced | log_truncated | idle: this tail is finished. Stop
+            // following and stop reconnecting; a container change re-opens it.
+            ended = true;
+            setFollow(false);
+            break;
+          case 'error':
+            setErr(new Error(`${frame.code}: ${frame.message}`));
+            break;
         }
       };
-      ws.onclose = () => {
-        if (disposed) return;
+      socket.onclose = () => {
+        if (disposed || ws !== socket || ended) return;
+        ws = null;
         window.setTimeout(() => !disposed && open(), 3000);
       };
     };
@@ -70,6 +98,7 @@ export function Logs() {
     return () => {
       disposed = true;
       ws?.close();
+      ws = null;
     };
   }, [name, container]);
 

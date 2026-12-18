@@ -1,6 +1,7 @@
 /** Card + card-head — the surface unit of design.md §3. */
 
 import type { ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 interface Props {
   children: ReactNode;
@@ -23,10 +24,12 @@ export function CardHead({ title, link, children }: HeadProps) {
     <div className="card-head">
       <h3>{title}</h3>
       {children}
+      {/* M4: a bare <a href> did a full document reload instead of a client-side
+          navigation, throwing away the app shell and the live socket. */}
       {link && (
-        <a className="link" href={link.to}>
+        <Link className="link" to={link.to}>
           {link.label}
-        </a>
+        </Link>
       )}
     </div>
   );

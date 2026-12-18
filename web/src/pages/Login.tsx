@@ -23,10 +23,23 @@ export function Login() {
     setErr(null);
     try {
       const me = await api.loginLocal(username.trim(), password);
+      // M6: read the intended path *before* clearing it. The old order set
+      // intendedPath to null and then read it back, so the redirect target the
+      // shell had remembered was thrown away and everyone landed on /overview.
+      const intended = sessionStore.get().intendedPath ?? '/overview';
       sessionStore.set({ status: 'authed', me, intendedPath: null });
-      navigate(sessionStore.get().intendedPath ?? '/overview', { replace: true });
+      navigate(intended, { replace: true });
     } catch (e) {
-      setErr(e instanceof ApiError && e.code === 'invalid_credentials' ? 'Wrong username or password.' : (e as Error).message);
+      // M7: the spec's code for bad credentials is `unauthenticated` (§1.3) —
+      // `invalid_credentials` was invented and never matched, so a wrong
+      // password showed the raw message instead of the friendly one.
+      setErr(
+        e instanceof ApiError && e.code === 'unauthenticated'
+          ? 'Wrong username or password.'
+          : e instanceof Error
+            ? e.message
+            : String(e),
+      );
     } finally {
       setBusy(false);
     }
@@ -55,7 +68,9 @@ export function Login() {
           {busy ? 'Signing in…' : 'Sign in'}
         </button>
         <div className="login-sep">or</div>
-        <a className="btn" href="/login/oidc" style={{ justifyContent: 'center', textDecoration: 'none' }}>
+        {/* M8: `/login/oidc` is not a route on either side. The spec's OIDC entry
+            point is GET /login (a 302 to the IdP), which client.ts exposes as loginUrl(). */}
+        <a className="btn" href={api.loginUrl()} style={{ justifyContent: 'center', textDecoration: 'none' }}>
           Continue with SSO
         </a>
       </form>
