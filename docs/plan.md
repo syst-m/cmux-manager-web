@@ -1,0 +1,302 @@
+# Plan — scope, problem, and roadmap
+
+Status: **draft for review** · Owner: cmux-manager-web · Last updated: 2026-12-17
+
+---
+
+## 1. Problem statement
+
+The `ade-sandbox` project provisions remote development environments on Kubernetes and
+exposes them to the macOS **cmux** app through `cmuxd-remote`. Today those environments are
+created, upgraded, and diagnosed almost entirely by hand: a pile of YAML in a git repo, two
+shell scripts that assemble Secrets out of `~/.zshrc`, three Claude skills that encode the
+procedure, and a great deal of tribal knowledge about ordering and cleanup.
+
+That works for one developer and one pod. It stops working the moment you want **many**
+sessions — per project, per agent, per teammate — because every additional session costs
+another LoadBalancer IP, another Secret pair, another hand-edited pairing address, and
+another `ssh-keygen -R` after the next rollout. There is no place to answer, in one screen:
+
+- *What sessions exist, and which are healthy?*
+- *What version is this session running, and what is the latest available?*
+- *What config does it have, and does it match what's in git?*
+- *What is it doing right now, and what did it do five minutes ago?*
+- *How do I open it — and how do I open it without a Mac?*
+
+**cmux-manager-web** is a web application, deployed into the `ade-sandbox` namespace, that
+answers those questions and performs the surrounding lifecycle operations — with basic
+authentication, a responsive UI for phone and desktop, and the cluster's existing
+observability (Prometheus, Grafana) reused rather than reimplemented.
+
+### 1.1 The structural gap this project closes
+
+The reference repo documents **two** transports for `cmuxd-remote`:
+
+| Mode | Trigger | Status in the repo |
+|---|---|---|
+| **SSH** (`sshd` on `:2222`) | default | what `cmux-dev-0` actually runs |
+| **WebSocket PTY** (`cmuxd-remote serve --ws` on `:7777`) | `CMUX_WS_LEASE_FILE` set to a *backend-written* lease file | **wired but never used** |
+
+`CMUX_WS_LEASE_FILE` is set **nowhere** in `k8s/`. The repo describes the file only as
+"backend-written" and never gives it a schema, a producer, or a lifetime. The cloud-image
+path was designed and then left without a backend to drive it.
+
+**This project is that backend.** Defining the lease — its schema, issuance, revocation, and
+rotation — turns the dormant WS-PTY mode into a real provisioning path, and it is what makes
+N sessions per user possible without N LoadBalancer IPs and N hand-edited pairing addresses.
+Everything else in the product is a dashboard; the lease service is the part that changes what
+the sandbox architecture can do.
+
+### 1.2 Evidence gathered (verified, not assumed)
+
+| Fact | Source |
+|---|---|
+| Cluster is k3s; `ade-sandbox` holds exactly `cmux-dev-0` + `orca-dev-0`, both `Running`, 68d-old PVCs | `kubectl get pods/pvc -n ade-sandbox` |
+| Build context is **inside** `cmux-dev-0`; kubectl identity is `system:serviceaccount:ade-sandbox:cmux-dev` | `/var/run/secrets/kubernetes.io/serviceaccount/`, `kubectl auth can-i --list` |
+| **Config drift:** live `cmux-dev` requests/limits are `4 CPU / 16Gi` (grace 30); the committed `k8s/cmux-statefulset.yaml` says `500m / 512Mi` → `2 / 2Gi` | live `kubectl get sts -o jsonpath` vs. repo manifest |
+| **Config drift:** live `orca-dev` is `1 CPU / 2Gi` → `4 / 8Gi` (grace 60) — a *different* envelope from cmux, so the two runtimes are not even internally consistent | live vs. repo |
+| `ade-sandbox` has 5 Secrets + 5 ConfigMaps incl. `ade-agent-keys`, `ade-agent-env`, `ade-agent-files`, `cmux-ssh-key`, `cmux-ssh-host-key` | `kubectl get secrets,cm -n ade-sandbox` |
+| Cluster already runs **freeidp** (identity, `10.10.111.140:443`), **Prometheus + Grafana** (`10.10.111.132`), **cert-manager**, **MetalLB**, **CloudNativePG** | `kubectl get svc -A`, `kubectl get crd` |
+| House pattern for web apps in this workspace: Go backend, `Dockerfile`, `Makefile`, `.golangci.yml`, `.github/`, `k8s/` — seen identically in `apikey-mgr`, `freeidp`, `pgsql-insights` | sibling repos |
+| Registry is `10.10.111.134:5000`, plain HTTP; `docker` is **not** installed in this pod, `go 1.26.8` is | `command -v`, `go version` |
+
+The drift row is not a trivia item — it is the argument for the product. A UI that renders
+*"deployed spec ≠ committed spec"* turns a class of silent failure into a visible one.
+
+---
+
+## 2. Domain model — the words the product already uses
+
+The brief says "manage remote cmux **sessions**". In cmux itself that word covers three
+different things, and collapsing them is the easiest way to build a UI that is wrong at the
+edges. Verified against the upstream app, its docs, and the `cmuxd-remote` binary on this host:
+
+cmux is **not** an IDE — it is *"the open-source multiplexer for agentic work"*, a
+Ghostty-based macOS terminal (Swift on a Rust core) for running several AI coding agents in
+parallel. Its containment hierarchy on the v0.6x line — the line our `v0.65.0` pin belongs to
+— is:
+
+```
+window ── workspace(s) ── surface(s) [tabs] ── pane(s) [splits] ── terminal(s)
+              └── workspace groups (sidebar grouping: pin, colour, collapse, anchor)
+```
+
+| Term | What it is in cmux | What it is on our cluster |
+|---|---|---|
+| **Machine** | *"a persistent cloud computer that belongs to you or to your team"*, given a generated name such as `brave-otter` which *"is its ID in the app and in the CLI"*; *"One machine can hold many workspaces."* | **one StatefulSet pod in `ade-sandbox`** — `cmux-dev-0`, `orca-dev-0`. This is the unit the app manages. |
+| **Workspace** | a top-level unit mapping to a working directory (a project); `new-workspace --name --cwd --description --env --command` | a directory under `~/workspace` on that machine |
+| **Surface** | the word for a **tab** inside a workspace (`list-panels` lists surfaces) | a PTY/terminal served by `cmuxd-remote` |
+| **Pane** | a split view (`new-pane`, `swap-pane`, `equalize-splits`) | rendered client-side; not a cluster object |
+| **Agent session** | a saved agent conversation; 0.65.1 added global search over agent sessions by conversation text | a `claude` / `codex` / `opencode` run inside a workspace |
+
+**Canonical vocabulary for this project** (used throughout these docs):
+
+- **Machine** — a managed runtime environment; one StatefulSet pod. *The* primary object.
+- **Workspace** — a project directory inside a machine.
+- **Agent session** — a running agent conversation inside a workspace.
+- **Runtime** — which ADE layer a machine runs: `cmux` (`cmuxd-remote`) or `orca`.
+
+"Session" is kept only where cmux keeps it (agent session, ssh session). The project is named
+`cmux-manager-web`, so *session* will appear colloquially as an umbrella — but the data model
+distinguishes the three, because a UI that conflates a machine with a workspace cannot express
+"one machine, many workspaces", which is exactly what cmux does.
+
+**Machine states are specified, not invented.** cmux's own machine states are
+`Starting / Running / Failed / Paused / Deleted` (API forms `provisioning/running/failed/paused/destroyed`).
+These map cleanly onto Kubernetes and give the UI a vocabulary users already know:
+
+| cmux state | Our derivation from pod/StatefulSet state |
+|---|---|
+| `Starting` | pod `Pending`, or `Running` with `ready=false` (cmux's 60–90s Orca boot fits here) |
+| `Running` | pod `Running` and all containers ready |
+| `Failed` | `CrashLoopBackOff`, `ImagePullBackOff`, `Error`, or a failed rollout |
+| `Paused` | **replicas 0** — hibernated; the PVC and `~/workspace` survive, `$HOME` does not |
+| `Deleted` | StatefulSet gone |
+
+`Paused` is the state that makes **hibernate** legible: scaling to 0 keeps the 120Gi volume, so
+"pause this machine" is a real, reversible operation with a documented caveat (ephemeral
+`$HOME` resets — Orca's pairing and the sshd host key are regenerated).
+
+**Per-workspace metadata is also specified.** cmux renders, per workspace row: **title, machine,
+git branch, linked PR status, working directory, listening ports**, and — for agents on SSH
+hosts since 0.65.0 — agent status **`Running` / `Needs input` / `Idle`**. With `showAgentUsage`
+on, it appends **model, context window used, and an estimated API cost** at published
+Anthropic list prices. Our v1 shows what the cluster can actually supply (title, machine,
+directory, ports, status) and defers cost/context to v1.1, where it becomes cheap because
+`~/.claude` state is readable — see §4.
+
+## 3. Who it's for
+
+| Persona | What they need from it | Priority |
+|---|---|---|
+| **Sandbox owner** (the person who ran `ade-sandbox-deploy`) | lifecycle without re-reading the skill: restart, roll, bump versions, edit config, rotate keys | **P0** |
+| **Developer with a session** | my session's health, logs, a terminal, my SSH connect string, my quota | **P0** |
+| **macOS cmux user** | the exact `cmux ssh …` invocation, copyable; a QR/URL for pairing where one exists | **P0** |
+| **Occasional approver on a phone** | read status, read logs, approve/restart something from a small screen | **P0** (responsive is not a nice-to-have) |
+| **Cluster admin** | RBAC scoped to `ade-sandbox`, TLS via cert-manager, metrics scraped by the existing Prometheus, no new cluster-admin | **P1** |
+| **Future: multi-tenant users** | per-user sessions, per-user keys, per-user visibility | **P2** (drives the schema now, the UI later) |
+
+Single-tenant today, multi-tenant by schema. The data model must be built for owners and
+leases from day one even though the only user today is one person — retrofitting tenancy onto
+a single-user app is the classic mistake here.
+
+## 4. What it is / is not
+
+**Is** — a management console for `ade-sandbox` workloads: inventory, health, config,
+logs, terminal, lifecycle actions, and the lease/credential service that makes WS-PTY
+sessions provisionable.
+
+**Is not** —
+- *Not a replacement for the cmux macOS app.* cmux renders the agent TUI; this app manages
+  the environments cmux connects to. A browser terminal is a convenience and a fallback, not
+  a competing terminal emulator.
+- *Not a general Kubernetes dashboard.* Headlamp/k9s already exist. Scope is `ade-sandbox`
+  (and later, namespaces opted in via label), not the whole cluster.
+- *Not a CI/CD system.* It triggers rollouts of already-built images; it does not build them
+  (that stays with `ade-sandbox-deploy` / kaniko).
+- *Not a new auth system.* It delegates identity to the cluster's existing IdP where possible
+  (§ auth in [architecture](architecture.md)) instead of becoming a second source of truth.
+
+## 5. Feature inventory and phasing
+
+Cut line: **v1 must be useful on the day it deploys and must not need a database.** Everything
+that needs persistence goes to v1.1+, and the one thing that needs a *design* rather than a
+build — the lease — is specified in v1 and implemented in v1.1.
+
+### v1 — Console (read-mostly, no DB, ships first)
+
+| # | Feature | Notes |
+|---|---|---|
+| 1.1 | **Auth** — OIDC against **freeidp** (PKCE S256) with a **local-credential** fallback from a Secret, plus a bearer API-token path | freeidp's discovery doc is verified; see Q1 |
+| 1.2 | **Overview** — namespace summary: machine count by state, ready/total, node spread, aggregate CPU/mem, recent events | single screen, the landing page |
+| 1.3 | **Machine list** — every `cmux`/`orca` runtime with its cmux state, node, age, ready containers, restarts, resource envelope, LB endpoint | table on desktop, cards on mobile |
+| 1.4 | **Machine detail** — pod conditions, containers, env (secret values masked), mounted configmaps, events, owner refs | the deepest page in v1 |
+| 1.5 | **Live logs** — follow/tail/previous, container switcher, wrap + search | via `pods/log` streaming |
+| 1.6 | **Web terminal** — xterm.js over WebSocket, bridged to `pods/exec` | desktop-first; mobile gets a read-only log view |
+| 1.7 | **Connect panel** — `cmux ssh -p 2222 cmux@<ip>` + in-cluster DNS + LB endpoint, copy buttons, QR for pairing-style URLs | the thing people come to copy |
+| 1.8 | **Config viewer** — render `ade-agent-env` / `ade-agent-files` / `ade-agent-keys` (masked) with the **git-vs-cluster drift** flag | turns the §1.2 drift visible |
+| 1.9 | **Metrics** — per-pod CPU/mem/net from the existing Prometheus API; inline sparklines + Grafana deep links | no new dashboard needed to be useful |
+| 1.10 | **Lifecycle actions** — restart pod, roll the StatefulSet, scale 0↔1 (**`Paused`**), replace an authorized SSH key | writes gated by role |
+| 1.11 | **Needs-attention inbox** — machines needing input or failed, with jump-to-unread and mark-read | mirrors cmux's own attention model (§2) |
+| 1.12 | **Workspace list per machine** — directories under `~/workspace` with last activity | the workspace layer of §2, made visible |
+| 1.13 | **Deploy** — manifests + Dockerfile + CI so it actually runs on the cluster | the build itself |
+
+### v1.1 — Leases & config writes
+
+| # | Feature | Notes |
+|---|---|---|
+| 2.1 | **Lease schema + issuer** — the `CMUX_WS_LEASE_FILE` contract: issue, revoke, rotate, expire | the §1.1 keystone |
+| 2.2 | **WS-PTY enablement** — run `cmuxd-remote serve --ws` with an issued lease; one endpoint fronts N machines | unlocks scale-out |
+| 2.3 | **Config editor** — edit `ade-agent-env` values and `claude-settings.json` / `codex-config.toml`, with validation + history | needs the DB |
+| 2.4 | **Version surface** — installed vs. available per machine, with a diff and a bump action | sources differ per tool: see §5.1 |
+| 2.5 | **Audit log** — who did what, when, to which machine | needs the DB |
+| 2.6 | **Agent usage** — model, context window used, estimated API cost per workspace | cheap once `~/.claude` state is readable; cmux surfaces the same data via `showAgentUsage` |
+
+### v2 — Multi-machine & polish
+
+| # | Feature | Notes |
+|---|---|---|
+| 3.1 | **Create machine wizard** — name, runtime, image, resources, storage size, owner, key → generated StatefulSet + Services + SA | replaces hand-copying YAML |
+| 3.2 | **Multi-user** — users, roles (admin/member/read-only), per-user machines and keys | DB-backed |
+| 3.3 | **Grafana dashboard** — an *official* dashboard JSON (machines, uptime, versions, action counts) + embedded panels | see [observability](observability.md) |
+| 3.4 | **Outbound notifications** — machine failed / image updated / lease expiring → webhook, matrix or Slack | distinct from the in-app inbox (1.11) |
+| 3.5 | **Terminal history & recording** — persist and replay | |
+| 3.6 | **Namespaces beyond `ade-sandbox`** — opt-in by label | |
+| 3.7 | **Native WS-PTY terminal** — speak cmux's own `pty.input` / `pty.resize` frame protocol instead of raw `pods/exec` | the terminal stops being a k8s curiosity and becomes the product's transport |
+
+### Explicit non-goals for v1
+Multi-cluster. Image building from the UI. Billing/chargeback on agent spend. Editing the
+Dockerfile version pins from the UI (that is a git change, not a runtime one). Mobile terminal.
+
+### 5.1 Where the version facts come from (v1.1)
+
+Two different distribution channels, and picking the wrong one silently gives a wrong answer:
+
+| Tool | Source of truth | Note |
+|---|---|---|
+| `cmuxd-remote` | **`cmuxd-remote-manifest.json`** published alongside each GitHub release (`{schemaVersion, appVersion, releaseTag, checksumsAssetName, checksumsURL, entries[{assetName, goOS, goArch, sha256, downloadURL}]}`) | **not on npm** — `registry.npmjs.org/cmuxd-remote` and `@manaflow-ai/cmuxd-remote` both 404. Releases also carry `cmuxd-remote-checksums.txt` (sha256sum format). |
+| `claude-code`, `codex`, `opencode` | `npm view @anthropic-ai/claude-code version` etc. | plain version strings, no checksum pair — npm resolves them |
+| go / JDK / kubectl / gh / node | checksum-paired `ARG` pins in the Dockerfile, resolved against go.dev/dl JSON, the Adoptium API, and `dl.k8s.io/release/<ver>/bin/linux/<arch>/kubectl.sha256` | version-string-only pins and `*_SHA*`-paired ones coexist |
+
+Upstream cmux tags in **three- or four-part** form: the app ships as `0.65.2` under release
+tag `v0.65.2.2`, and the manifest's `appVersion` carries only the three-part version. A naive
+"installed vs. latest" diff that compares `0.65.0` against `v0.65.2.2` compares two different
+shapes. **As of 2026-12-17 the cluster's pin `v0.65.0` is two patch-steps behind latest
+(`v0.65.2.2`, published 2026-10-27)** — so the version view has a real, non-hypothetical
+thing to say on day one.
+
+### 5.2 The lease contract (v1.1)
+
+`cmuxd-remote serve --help` documents `-auth-lease-file` as *"required lease JSON path for
+--ws"*, and the binary's own strings expose an **`/admin/leases`** endpoint, the states
+`lease expired` / `lease install disabled` / `write pty lease failed` / `auth lease file is
+required`, and a struct carrying `{protocol, version, relay_id, nonce}`. Signed installation
+uses `-admin-ed25519-public-key` and `-admin-token-sha256` (env `CMUXD_WS_ADMIN_TOKEN_SHA256`).
+`serve` also accepts `-listen` (default `127.0.0.1:7777`), `-shell`, `-stdio`, `-rpc-auth-lease-file`,
+and the persistent per-slot daemon flags (`-persistent`, `-persistent-server`, `-persistent-lease-port`, `-persistent-stop`, `-slot`).
+
+That field set is **observed but unpublished** — it is not in the public docs. So v1.1 ships
+an RFC that (a) fixes the shape our issuer writes, (b) states explicitly which fields came from
+the binary's strings rather than from a spec, and (c) pins the authority for `protocol` and
+`version`. This is the one place where the design *must* be allowed to disagree with an
+undocumented upstream detail, and say so in the open.
+
+Its terminal frame vocabulary — `pty.input`, `pty.resize`, `pty.session.token`,
+`session_attached`, `proxy.stream.*`, `scrollback_bytes` — is what 3.7 speaks.
+
+## 6. Success criteria
+
+V1 is done when **all** of these are true on the running deployment:
+
+1. Opening the URL on a phone and a desktop both render a usable overview without horizontal scroll.
+2. Every session in `ade-sandbox` appears within ~2s of load, and a newly created pod appears **without a page refresh** (watch, not polling).
+3. A user can open a working shell in `cmux-dev-0` from the browser.
+4. The Connect panel's cmux command, pasted on a Mac, connects.
+5. The config view flags the `4 CPU/16Gi` vs `500m/2Gi` drift from §1.2 as a diff, not as a mystery.
+6. An unauthenticated request to any page or API path cannot read a single pod name.
+7. The app's own `/metrics` is up in the cluster Prometheus, and its dashboards exist in the existing Grafana.
+8. `ade-sandbox-deploy`'s manual-step list (20 items) shrinks: the UI covers restart, key rotation, config read, and endpoint lookup without a terminal.
+
+## 7. Risks
+
+| Risk | Why it's real | Mitigation |
+|---|---|---|
+| **RBAC looks sufficient and quietly isn't** | `kubectl auth can-i --list` shows the build identity holding `*.* [*]` namespaced in `ade-sandbox` — which *is* enough to build the app. But `k8s/rbac.yaml` in the reference repo defines a deliberately narrow `cmux-dev` Role (read + `pods/exec` create), so the identity is over-provisioned relative to the design, and `ai-api-gateway` / `metallb-system` / `kube-system` are the three namespaces it cannot reach | the app gets **its own** ServiceAccount + Role + RoleBinding rather than borrowing the pod's identity: least privilege, separate blast radius, and the audit log can attribute actions to the manager instead of to a sandbox; see [deployment](deployment.md#rbac) |
+| **`pods/exec` is a write-equivalent permission** | exec runs arbitrary commands in a peer pod; a web terminal hands that to any authenticated user | role-gate the terminal; audit every exec; read-only role gets logs only |
+| **Secret exposure through the UI** | `ade-agent-keys` holds Anthropic/OpenAI/GitHub credentials; masking is easy to get wrong (logs, ETag, error pages) | never return secret *values* to the client — return key names + fingerprints; fetch a value only on explicit, audited reveal |
+| **Watch fan-out / API server load** | a naive per-pod poll loop on a namespace with many pods is the usual way these dashboards get slow | one shared informer per resource type, debounced push over WebSocket |
+| **Terminal over WebSocket on flaky mobile** | xterm.js + resize + binary frames over a lossy link is where these UIs usually break | v1 mobile = log viewer, not terminal; revisit with a tested resize protocol |
+| **Over-building before use** | a console for one pod can easily become a 6-month project | v1 is read-mostly and DB-free; the DB waits for v1.1 |
+| **Registry is plain HTTP + mutable `:latest`** | pulls can silently resolve to the wrong image; the repo already documents a lying-blob-cache failure | pin by digest in the app's own manifest; document the registry caveat |
+| **Single replica = the manager is a SPOF for itself** | if the manager is down you can't manage | acceptable at v1; note HA (2 replicas) as a v2 item |
+
+## 8. Open questions to settle before code
+
+| ID | Question | Leaning |
+|---|---|---|
+| **Q1** | Auth: local credentials, OIDC via freeidp, or both? | **Resolved → both.** freeidp's OIDC discovery is verified live (`issuer: https://10.10.111.140`, `response_types_supported: [code]`, `code_challenge_methods_supported: [S256]`), so OIDC is buildable now; local credentials stay as the floor for when freeidp is down. The catch to settle: the issuer string is the **LB IP**, not the in-cluster DNS name, and TLS is self-signed — see [architecture](architecture.md#auth). |
+| **Q2** | One image (Go embeds the SPA) or two (separate frontend image)? | **One** — `go:embed` the built assets; single artifact, single rollout, matches the house pattern. |
+| **Q3** | Does v1 write to the cluster, or read only? | **Read + a small allowlist of writes** (restart, scale, authorized-key patch). Everything else is v1.1. |
+| **Q4** | Scope: `ade-sandbox` only, or any labelled namespace? | `ade-sandbox` in v1, with the label selector designed so v2 can widen it. |
+| **Q5** | Ship the lease schema in v1 (design) or v1.1 (design+build)? | **Design in v1's docs, build in v1.1** — it changes the sandbox architecture and deserves its own RFC. See §5.2 for the observed field set. |
+| **Q6** | Frontend framework — React/Vite/TS or match a sibling exactly? | **Resolved → React 19.3 + TypeScript + Vite 8**, `web/` embedded via `go:embed` with `dist/` committed, `@visx` + `d3-scale` for charts, `react-router-dom` 7. This is exactly what `pgsql-insights` and `freeidp` both use. **Neither sibling uses Tailwind** — both ship hand-written CSS with design tokens (`web/src/styles/`, plus a `palette-check` CI gate in pgsql-insights), so the new app follows suit rather than introducing a framework. See [design](design.md). |
+
+## 9. Milestones
+
+| M | Deliverable | State |
+|---|---|---|
+| **M0** | This docs set: plan, architecture, data flow, UX, design system, observability, deployment, API + HTML mockups | **in progress (this commit)** |
+| **M1** | Review pass — settle Q1–Q6, approve look and feel from the mockups | blocked on you |
+| **M2** | Scaffold: repo skeleton, Go module, SPA scaffold, Dockerfile, CI, `k8s/` manifests | not started |
+| **M3** | Read path end-to-end: auth → list sessions → detail → logs, deployed to `ade-sandbox` behind TLS | not started |
+| **M4** | Terminal + metrics + drift view | not started |
+| **M5** | Write path (restart/scale/keys) + audit | not started |
+| **M6** | v1.1: leases, config editor, version surface | not started |
+
+**M1 is the gate.** Nothing in M2+ should start before the architecture and the mockups are
+approved, because Q1 (auth) and Q6 (framework) are both expensive to change later.
+
+---
+
+**Next:** [architecture](architecture.md) → [data-flow](data-flow.md) → [ux](ux.md) →
+[mockups](mockups/)

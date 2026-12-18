@@ -1,0 +1,827 @@
+# API reference
+
+Status: **draft for review** · Owner: cmux-manager-web · Last updated: 2026-12-17
+
+The contract the SPA is built against. Every rule is stated twice: once as the rule, once as the
+reason — the endpoints are constrained by things the HTTP surface hides, so the reasoning is the
+review surface. Stack: [architecture](architecture.md) · informers: [data-flow](data-flow.md) ·
+UI gating: [ux](ux.md) — none restated here. **`verified`** = observed on the cluster;
+**`assumed`** = proposed here, confirm at review.
+
+---
+
+## 1. Conventions
+
+### 1.1 Base path, JSON, versioning
+
+- All JSON endpoints live under `/api/v1`; WebSocket streams under `/api/v1/ws/*` (§13), covered
+  by the same spec. Bodies are JSON; file payloads are base64 inside a JSON envelope — one
+  content type, one error envelope.
+- The OpenAPI spec lives in `api/`, embedded via `api/embed.go`. **The spec is the source of
+  truth**: the CI gate **`openapi-check`** regenerates the SPA client from it and fails on
+  drift, so a handler and the spec cannot disagree at merge time. Handlers: `internal/api`,
+  DTOs: `internal/api/dto`.
+- **Versioning:** additive within v1 (new optional fields, endpoints, enum values); removal or
+  semantic change requires `/api/v2` as a new prefix, never a header.
+
+### 1.2 Time format
+
+All timestamps are **RFC 3339, UTC** (`2026-12-17T09:00:00Z`), including WebSocket frames.
+Durations are Go duration strings (`"12h"`). Resource quantities are Kubernetes quantity strings
+(`"4"`, `"500m"`, `"16Gi"`) compared with Kubernetes quantity semantics — the drift view (§4.5)
+compares `"500m"` against `"4"`, and float math gets that wrong.
+
+### 1.3 The error envelope
+
+One shape everywhere:
+
+```json
+{"error": {"code": "session_not_found",
+           "message": "no session named \"orca-dev-9\" in namespace ade-sandbox",
+           "requestId": "req_01JH2Z7C",
+           "details": {"sessionId": "orca-dev-9", "known": ["cmux-dev-0", "orca-dev-0"]}}}
+```
+
+`code` is stable and machine-readable (the SPA switches on it, never on `message`); `message`
+is human prose; `requestId` correlates with the audit log (§10) and app logs. `details` is
+per-code and **redacted server-side** — an error echoing a rejected PUT body must echo the
+fingerprint, not the value (§12.3).
+
+| code | HTTP | Meaning |
+|---|---|---|
+| `unauthenticated` | 401 | No/invalid credentials (§2.6) |
+| `forbidden` | 403 | Authenticated, insufficient role |
+| `not_found` / `session_not_found` | 404 | Unknown resource |
+| `validation_failed` | 422 | `details.issues[]` lists per-field errors |
+| `conflict` | 409 | `If-Match` failed, or `Idempotency-Key` reused with a different body |
+| `rate_limited` | 429 | §14 |
+| `dry_run_required` | 428 | Mutating call refused without explicit confirmation |
+| `metrics_unavailable` | 503 | Proxy itself broken — only `/api/v1/query*` (§11.3) |
+| `internal` | 500 | Catch-all |
+
+### 1.4 Pagination
+
+Cursor-based, never offset: the session list changes under the cursor as pods restart, and
+offset paging over a live list skips and repeats rows. `limit` defaults 50, max 200; responses
+carry `nextCursor` (null when exhausted) and `totalCount`. Pagination is the fallback path —
+the SPA's primary copy comes from the WS stream (§13.1) and never polls.
+
+### 1.5 ETag and `If-None-Match`
+
+Cacheable GETs return a weak `ETag` (informer generation + content hash); `If-None-Match`
+with a match yields a bare **304**. Writes take `If-Match` as optimistic concurrency: a config
+write racing `ade-sandbox-deploy` fails 409 instead of clobbering. ETags over Secret-bearing
+resources use the **redacted projection** (§12.3) — an ETag must not become a per-value oracle.
+
+### 1.6 `?watch=true`
+
+Read endpoints accept `?watch=true`, holding the response open and re-emitting on informer
+delta (max 2s debounce, matching the WS stream). It exists for scripts that have `curl` and no
+WebSocket client. The SPA never uses it.
+
+### 1.7 Idempotency and `dryRun`
+
+Mutating calls accept an **`Idempotency-Key`** header: the same key with the same body replays
+the original result (stored 24h); the same key with a different body is 409 — the UI's confirm
+dialog can be double-clicked on a flaky phone link. They also accept **`?dryRun=true`**: RBAC
+checks, validation, and diff are performed, then the response says what *would* change:
+
+```json
+{"dryRun": true, "action": "session.scale", "sessionId": "cmux-dev-0",
+ "before": {"replicas": 1}, "after": {"replicas": 0},
+ "sideEffects": ["pod deletion", "PVC retained", "~/.cmux/lease.json orphaned"],
+ "reversibility": "trivial — scale back to 1; ~/workspace intact"}
+```
+
+Dry-run responses set `X-DryRun: true` and are not audited as actions, but a refused-then-granted
+sequence (`428` → replay without the param) is. OQ-3: global or per-endpoint?
+
+### 1.8 v1 vs v1.1 marking
+
+v1 is **stateless**: everything except audit, config history, and leases is read live from the
+Kubernetes API through shared informers in `internal/kube`; Postgres (`internal/store`,
+CloudNativePG) arrives in v1.1. Endpoints are tagged **[v1]** / **[v1.1]** — "can this work on a
+cluster with no database yet" is the cut line.
+
+---
+
+## 2. Authentication & authorization
+
+Modeled on `pgsql-insights`' `internal/api/auth.go`: **a table of route groups**, not one global
+middleware. The failure mode is concrete: a global auth middleware plus an exclusion list is
+exactly how a gated `/healthz` happens — and a gated probe is a broken pod, because the image
+is distroless (no exec probes), liveness must be HTTP, and kubelet sends no `Authorization`
+header. Open paths here are the declared set, not the complement.
+
+### 2.1 The route-group table
+
+| Group | Paths | Gate | Flag |
+|---|---|---|---|
+| **open** | `/healthz`, `/readyz`, `/api/v1/healthz`, `/api/v1/readyz` | none | — |
+| **metrics** | `/metrics` | Prometheus scrapes with no token | `--auth-metrics` |
+| **app** | `/` (embedded SPA), `/assets/*`, `/api/v1/**` (except probe mirrors), `/api/v1/ws/**` | cookie session **or** Bearer token | `--auth` |
+
+`--auth` / `--auth-metrics` take `oidc` / `local` / `both` / `off`; unset or invalid is a
+**startup error** — the default must be a real mode, never silently open. The `/api/v1/*` probe
+mirrors exist so the SPA can read health before login and scripts have one base path; they
+serve the same handlers and are declared open in the table.
+
+### 2.2 Login: OIDC against freeidp (primary)
+
+Authorization-code flow with **PKCE S256** against freeidp (verified: issuer `https://10.10.111.140`,
+`/authorize`, `/token`, `/.well-known/jwks.json`, `/userinfo`; `response_types_supported: [code]`;
+scopes `openid profile email offline_access freeidp.admin freeidp.register`). Gated path → 302
+`/login` → server generates `state` + `code_verifier` → `/authorize` → callback at `/login/callback`
+exchanges the code server-side, validates `iss`/`aud`, maps claims to roles, sets the cookie.
+Three deliberate details:
+
+- **The SPA is a public client.** PKCE, no client secret in the browser; the token exchange is
+  server-side and the browser never holds an OIDC token — only the session cookie. A leaked SPA
+  bundle is then not a credential. Secret-bearing calls are server-side only.
+- **Issuer validation is against the IP form** `https://10.10.111.140`, not the in-cluster DNS
+  name — freeidp signs with the IP issuer, and validating `iss` against a name it never signs
+  with fails every login. TLS is self-signed, so the server trusts the freeidp CA via
+  `--oidc-ca` (mounted bundle), not `InsecureSkipVerify` — the CA pin is the entire trust
+  anchor; skipping it makes the issuer check decorative.
+- **Client registration** via RFC 7591 dynamic registration (`POST /register`, needs a bootstrap
+  client holding `freeidp.register`) **or** the CRD `oauthclients.freeidp.io`. The deploy path
+  prefers the CRD — reviewable in git; dynamic registration is the fallback. The `client_id` is
+  config (`--oidc-client-id`), not code.
+
+### 2.3 Login: local credentials (bootstrap/fallback)
+
+Secret `cmux-manager-web-credentials` (**assumed** name) holds local users with bcrypt hashes
+and roles — the always-working floor: freeidp down, wrong CA bundle, mid-`/register`, login
+still works. `POST /api/v1/login/local` with `{"username": "alice", "password": "…"}`; failed
+attempts are rate-limited per (username, IP) (§14). The two sources merge into one users table
+from v1.1; in v1 roles resolve per request from the Secret / freeidp group claim.
+
+### 2.4 API tokens (scripts)
+
+`Authorization: Bearer cmxweb_…` — 32 random bytes, stored **hashed**, with owner, role, and
+optional expiry. Managed like users (§9.2); each token gets **its own rate-limit bucket** (§14).
+A token authorizes identically to a cookie session; the difference is only how the subject is
+established, plus tokens skip the login redirect and the cookie CSRF check.
+
+### 2.5 Session cookie
+
+`cmxweb_session`, `HttpOnly`, `Secure`, `SameSite=Lax`, 12h idle / 7d absolute,
+refresh-on-use. `Lax` (not `Strict`) because the OIDC callback is a top-level navigation from
+freeidp; CSRF is covered by `X-Cmxweb: 1`, rejected server-side on cookie-authenticated writes.
+
+### 2.6 401 vs 403
+
+| Status | Meaning | SPA behavior |
+|---|---|---|
+| **401** | No credentials, expired cookie, bad Bearer | Redirect `/login`, remember intended path |
+| **403** | Authenticated, role insufficient | Read view + "insufficient permissions"; hide the action |
+
+Role checks are per route group and per verb: a read-only user POSTing `/sessions/{id}/restart`
+gets 403 with `details.requiredRole: "member"` — not a generic auth failure. WS connects (§13)
+carry the same precision: a failed role check closes with a defined code.
+
+---
+
+## 3. Endpoint index
+
+Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
+
+| # | Method | Path | Purpose | Role | Group | Ver |
+|---|---|---|---|---|---|---|
+| 1 | GET | `/healthz`, `/api/v1/healthz` | liveness + API mirror | — | open | v1 |
+| 2 | GET | `/readyz`, `/api/v1/readyz` | readiness (informers synced) | — | open | v1 |
+| 3 | GET | `/metrics` | own metrics, `cmxweb_*` | — | metrics | v1 |
+| 4 | GET | `/api/v1/version` | build version/commit (ldflags) | R | app | v1 |
+| 5 | GET | `/api/v1/sessions` | list (filter/sort/paginate) | R | app | v1 |
+| 6 | GET | `/api/v1/sessions/{id}` | detail | R | app | v1 |
+| 7 | GET | `/api/v1/sessions/{id}/events` | pod k8s events | R | app | v1 |
+| 8 | GET | `/api/v1/sessions/{id}/containers` | container status detail | R | app | v1 |
+| 9 | GET | `/api/v1/sessions/{id}/stats` | point-in-time usage | R | app | v1 |
+| 10 | GET | `/api/v1/sessions/{id}/metrics` | per-session Prometheus series | R | app | v1 |
+| 11 | GET | `/api/v1/sessions/{id}/connect` | ssh/DNS/WS endpoints | R | app | v1 |
+| 12 | GET | `/api/v1/sessions/{id}/drift` | live vs committed diff | R | app | v1 |
+| 13 | GET | `/api/v1/sessions/{id}/config` | per-session config projection | R | app | v1 |
+| 14 | GET | `/api/v1/sessions/{id}/logs` | bounded log read (REST tail) | R | app | v1 |
+| 15 | POST | `/api/v1/sessions/{id}/restart` | delete pod, STS recreates | M | app | v1 |
+| 16 | POST | `/api/v1/sessions/{id}/rollout` | rolling restart | M | app | v1 |
+| 17 | POST | `/api/v1/sessions/{id}/scale` | 0↔1 hibernate/wake | M | app | v1 |
+| 18 | GET | `/api/v1/sessions/{id}/keys` | authorized keys (fingerprints) | R | app | v1 |
+| 19 | PUT | `/api/v1/sessions/{id}/keys/authorized` | replace authorized key | M | app | v1 |
+| 20 | POST | `/api/v1/sessions/{id}/keys/host:regenerate` | regenerate host key pair | A | app | v1 |
+| 21 | GET | `/api/v1/config/env` | `ade-agent-env` values | R | app | v1 |
+| 22 | GET | `/api/v1/config/files` | `ade-agent-files` blobs + mounts | R | app | v1 |
+| 23 | GET | `/api/v1/config/history` | change history + diff | A | app | v1.1 |
+| 24 | PUT | `/api/v1/config/env/{key}` | write one env value | A | app | v1.1 |
+| 25 | PUT | `/api/v1/config/files/{name}` | write one file blob | A | app | v1.1 |
+| 26 | POST | `/api/v1/sessions/{id}/leases` | issue WS lease | A | app | v1.1 |
+| 27 | GET | `/api/v1/sessions/{id}/leases` | list leases | A | app | v1.1 |
+| 28 | POST | `/api/v1/leases/{leaseId}:revoke` | revoke | A | app | v1.1 |
+| 29 | POST | `/api/v1/leases/{leaseId}:rotate` | rotate token | A | app | v1.1 |
+| 30 | GET | `/api/v1/users` | list users | A | app | v1.1 |
+| 31 | PUT | `/api/v1/users/{id}/role` | set role | A | app | v1.1 |
+| 32 | GET/POST | `/api/v1/users/{id}/tokens…` | API token management | A | app | v1.1 |
+| 33 | GET | `/api/v1/audit` | audit log | A | app | v1.1 |
+| 34 | GET | `/api/v1/query`, `/api/v1/query_range` | Prometheus proxy | R | app | v1 |
+| 35 | POST | `/api/v1/sessions/{id}/secrets/{key}:reveal` | audited secret reveal | A | app | v1 |
+| 36 | WS | `/api/v1/ws/live` | live state stream | R | app | v1 |
+| 37 | WS | `/api/v1/ws/logs` | log stream | R | app | v1 |
+| 38 | WS | `/api/v1/ws/exec` | terminal (pods/exec bridge) | M | app | v1 |
+
+---
+
+## 4. Sessions & lifecycle
+
+### 4.1 `GET /api/v1/sessions` — list [v1]
+
+Params: `filter` (repeatable: `runtime=cmux`, `state=running`, `drift=true`), `sort`
+(`name|state|restarts|startedAt`, `-` prefix desc), `limit`, `cursor`.
+
+```json
+{"items": [{
+  "id": "cmux-dev-0", "runtime": "cmux", "state": "running", "ready": true,
+  "readyContainers": 1, "node": "k3s-node-1", "restarts": 2,
+  "startedAt": "2026-10-10T14:22:07Z",
+  "resources": {"requests": {"cpu": "4", "memory": "16Gi"},
+                 "limits":   {"cpu": "4", "memory": "16Gi"}},
+  "terminationGracePeriodSeconds": 30, "drift": true,
+  "connect": {"ssh": "cmux@10.10.111.139:2222", "ws": null},
+  "etag": "W/\"sess-cmux-dev-0-a91f\""},
+ {"id": "orca-dev-0", "…": "same shape; ssh null, ws http://orca-dev-0…svc.cluster.local:6768"}],
+ "nextCursor": null, "totalCount": 2}
+```
+
+`connect` is inlined in the list deliberately — the Connect panel on the list page costs zero
+extra requests. Full detail (conditions, volumes, full resources) is only on `/sessions/{id}`.
+
+### 4.2 `GET /api/v1/sessions/{id}` — detail [v1]
+
+Adds to the list projection: `podIP`, `conditions[]`, `volumes[]` (the 120Gi `iscsi-ext4` PVC
+at `~/workspace` appears here), `configMapRefs[]`, `secretRefs[]` (names + fingerprints only,
+§12), `ownerRefs[]`, `imageRef` (**tag and digest** — the registry is plain HTTP with mutable
+`:latest`, so the tag is a claim and the digest is evidence), and `persistence:
+{survives: ["~/workspace"], resets: "everything else in $HOME"}` as renderable metadata.
+
+### 4.3 `GET …/events`, `GET …/containers`, `GET …/stats` [v1]
+
+- **`/events`** — `?limit=50`, newest first, from the informer's event cache. K8s already
+  produces these events; the app must not invent an event log to say "OOMKilled at 03:14".
+- **`/containers`** — per-container image/digest, restart count with reason, state with exit
+  codes, probes, resource envelope: where the `4/16Gi` vs committed `500m/2Gi` numbers become
+  clickable.
+- **`/stats`** — point-in-time CPU/mem/net-disk from the metrics proxy (§11), kubelet-stats
+  fallback when Prometheus is down; degrades per §11.3 rather than 500-ing the page.
+
+### 4.4 `GET …/connect` [v1]
+
+```json
+{"sessionId": "cmux-dev-0",
+ "ssh": {"host": "10.10.111.139", "port": 2222, "user": "cmux",
+         "command": "cmux ssh -p 2222 cmux@10.10.111.139"},
+ "inCluster": {"dns": "cmux-dev-0.cmux-dev.ade-sandbox.svc.cluster.local", "sshPort": 2222, "wsPort": 7777},
+ "knownHosts": {"note": "host key changes on pod replacement unless restored",
+                "fix": "ssh-keygen -R '[10.10.111.139]:2222'"}}
+```
+
+For `orca-dev-0`, `ssh` is null; `inCluster` exposes `:6768` plus LB `10.10.111.138:6768`.
+In v1.1 it gains `"wsLease": {"active": true, "expiresAt": "…"}` when a lease (§8) exists. The
+`knownHosts.fix` string ships with the response because the `ssh-keygen -R` footgun should be
+delivered with the symptom.
+
+### 4.5 `GET …/drift` [v1]
+
+Live StatefulSet/pod spec vs the **committed** manifest, the committed side read from a pinned
+checkout of the `ade-sandbox` git repo shipped into the image (**assumed** — a GitHub API call
+per load adds a network dependency to a page that must render on a phone in a parking garage):
+
+```json
+{"sessionId": "cmux-dev-0", "drifted": true, "committedAt": "2026-08-02T11:20:00Z", "driftedFields": 3,
+ "fields": [
+  {"path": "spec.template.spec.containers[0].resources.requests.cpu", "committed": "500m", "live": "4"},
+  {"path": "spec.template.spec.containers[0].resources.limits.cpu",   "committed": "2",   "live": "4"},
+  {"path": "spec.template.spec.containers[0].resources.limits.memory","committed": "2Gi", "live": "16Gi"},
+  {"path": "spec.template.spec.terminationGracePeriodSeconds",        "committed": 30,    "live": 30}],
+ "ignored": ["metadata.generation", "status.*"]}
+```
+
+`ignored` makes the comparison **reviewable** — the drift view is trustworthy only if its
+noise-field allowlist is itself visible. All compared fields are reported (the grace period
+appears with equal values); the badge shows `driftedFields`. The secrets rule applies (§12.3):
+Secret comparisons are fingerprint-vs-fingerprint, never value-vs-value.
+
+### 4.6 `GET …/metrics` [v1]
+
+Named-query wrapper over the Prometheus proxy (§11): `?range=1h&step=60s` returns per-container
+CPU/memory series for the session detail page's sparklines. Same degrade semantics. The generic
+`/query` endpoints are for Grafana-style deep queries.
+
+### 4.7 Lifecycle actions [v1]
+
+Three mutations, one contract: all `POST`, role **M**+, all support `Idempotency-Key` and
+`?dryRun=true`, all **audited** (§10) and **confirmation-gated in the SPA** — a delete-adjacent
+action is one keystroke away on a phone. Pod delete is `restart`, StatefulSet patch `rollout`,
+replica change `scale`:
+
+- **`POST …/restart`** — deletes the pod; the StatefulSet recreates it with the same name and
+  identity. PVC untouched: `~/workspace` survives, everything else in `$HOME` resets.
+- **`POST …/rollout`** — patches the `kubectl.kubernetes.io/restartedAt` annotation. Same net
+  effect today (single replica); the audit trail says which one a human meant, and under v2
+  multi-replica they diverge genuinely: restart surgical, rollout declarative.
+- **`POST …/scale`** — `replicas` 0 or 1. This is **hibernate**: the PVC detaches and survives;
+  the session returns as the same pod:
+
+```json
+{"sessionId": "cmux-dev-0", "action": "session.scale",
+ "before": {"replicas": 1}, "after": {"replicas": 0},
+ "pvc": {"claim": "workspace", "phase": "Retained"},
+ "persistence": {"survives": ["~/workspace"], "resetsOnWake": ["$HOME dotfiles", "tools outside ~/workspace"]}}
+```
+
+**The `dryRun` contract** (§1.7) is what makes the UI confirmation honest: the dialog shows
+server-computed `before`/`after`/`sideEffects`, not the client's guess. Actions the operator
+flags delete-adjacent (`--confirm-required=…`; scale and host-key regeneration in v1) answer a
+bare `POST` with **428 `dry_run_required`** until the client replays with confirmation.
+
+### 4.8 `GET …/config` — per-session projection [v1]
+
+The config **as this session sees it**: `ade-agent-env`'s 6 keys (`ANTHROPIC_BASE_URL`,
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_MAX_CONTEXT_TOKENS`,
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW`, `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, `OPENAI_BASE_URL`), the
+three `ade-agent-files` blobs, and the Secret refs (`ade-agent-keys`, `cmux-ssh-key`) as
+**names + fingerprints only**. Global writes live in §7; this is the read the drift view and
+detail page share.
+
+---
+
+## 5. Logs (REST)
+
+`GET /api/v1/sessions/{id}/logs?tail=200&container=cmuxd&since=…&previous=false` [v1] — a
+bounded `pods/log` read for scripts and the initial paint before the WS stream (§13.2) takes
+over. Parameters mirror the WS stream exactly.
+
+```json
+{"sessionId": "cmux-dev-0", "container": "cmuxd", "truncated": true,
+ "lines": [{"ts": "2026-12-17T08:59:41Z", "stream": "stdout",
+            "text": "cmuxd-remote: serving on :2222"}]}
+```
+
+`truncated: true` means `tail` clipped older lines — the SPA renders "showing last 200" rather
+than pretending it is the whole log. Following is exclusively a WebSocket concern; a REST
+endpoint that long-polls would be a second mechanism with half the guarantees.
+
+---
+
+## 6. Keys
+
+Today, authorized-key rotation is a hand-run `kubectl create secret` and host keys are whatever
+was in the Secret when the image built. These endpoints formalize the procedure.
+
+### 6.1 `GET …/keys` — list [v1]
+
+Authorized public keys parsed from the `cmux-ssh-key` Secret (key `publicKey`):
+
+```json
+{"secret": "cmux-ssh-key",
+ "keys": [{"name": "authorized", "type": "ed25519", "comment": "cmux@macbook",
+           "fingerprint": "SHA256:2jmj7l5rSw0yVb/vlWAYkK/YBwk",
+           "addedAt": "2026-11-03T09:14:52Z", "addedBy": "alice"}]}
+```
+
+Public keys are public material — safe to return. What is *sensitive* is `ade-agent-keys` (§12).
+
+### 6.2 `PUT …/keys/authorized` — rotate the authorized key [v1]
+
+```http
+PUT /api/v1/sessions/cmux-dev-0/keys/authorized
+X-Cmxweb: 1
+If-Match: "W/\"keys-cmux-dev-0-77aa\""
+
+{"publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5…", "comment": "cmux@new-laptop", "restart": true}
+```
+
+Replaces `publicKey` in `cmux-ssh-key`. `restart: true` deletes the pod so sshd re-reads the
+key — **assumed** `cmuxd-remote`/sshd does not pick it up live; if it does, the default flips.
+The write goes through the app's own ServiceAccount (`cmux-manager-web` in `ade-sandbox`) with a
+namespaced Role: today's hand-run `kubectl create secret` becomes an audited API call with
+`If-Match` protection against the deploy script.
+
+### 6.3 `POST …/keys/host:regenerate` [v1, role A]
+
+Regenerates the host key pair in `cmux-ssh-host-key` (`host_ed25519_key`, `host_ed25519_key.pub`)
+and restarts the pod — the remediation for the class of failure where **every pod replacement
+rotates the host key** and every client is forced through `ssh-keygen -R '[ip]:port'`:
+
+```json
+{"regenerated": true, "fingerprint": "SHA256:x7Q2…",
+ "restart": {"performed": true},
+ "clientAction": "ssh-keygen -R '[10.10.111.139]:2222'"}
+```
+
+Role **A**: a host-key change invalidates every client's `known_hosts` at once — the most
+disruptive one-click operation after scale, and one that should require the 428 confirmation
+path. OQ-6: whether a *stable* host key sourced outside the pod should replace rotation
+entirely; v1 ships the operational fix.
+
+---
+
+## 7. Config
+
+### 7.1 Reads [v1]
+
+`GET /api/v1/config/env` returns `ade-agent-env` as `{"values": {KEY: value}}` plus ConfigMap
+name/resourceVersion metadata. `GET /api/v1/config/files` returns the three `ade-agent-files`
+blobs base64-wrapped, each with its **mount semantics** attached — not decoration; the response
+teaches the caller which edits persist:
+
+```json
+{"configMap": "ade-agent-files", "files": [
+  {"name": "codex-config.toml", "content": "…", "size": 1412,
+   "mount": {"path": "~/.codex/config.toml", "mechanism": "init-copy", "writableInPod": true, "persistsAcrossReplacement": false}},
+  {"name": "claude-settings.json", "content": "…",
+   "mount": {"path": "~/.claude/settings.json", "mechanism": "init-copy", "writableInPod": true, "persistsAcrossReplacement": false}},
+  {"name": "mcp.json", "content": "…",
+   "mount": {"path": "~/.mcp.json", "mechanism": "subPath-readonly", "writableInPod": false, "persistsAcrossReplacement": true}}]}
+```
+
+### 7.2 The `subPath` subtlety — why the write side differs per file
+
+The design center of config editing, encoded in the API:
+
+- `codex-config.toml` and `claude-settings.json` are **copied into a writable emptyDir by an
+  init container** at pod start. In-pod they are normal files: an edit takes effect
+  **in-session**, but **silently vanishes at pod replacement** — the emptyDir resets and the
+  init container re-copies the stale ConfigMap version.
+- `mcp.json` is mounted **readOnly via `subPath`** as `~/.mcp.json`. A subPath mount does not
+  pick up ConfigMap updates without a restart and is not writable in-pod. A ConfigMap rewrite
+  requires a **pod restart** to take effect — and then it persists, because the ConfigMap is
+  the durable source.
+
+The failure being designed against: a user edits `mcp.json` (applies after the app restarts the
+pod per §7.3), later edits `codex-config.toml` in the running pod, it applies, survives a
+weekend — and disappears after Monday's restart with no error anywhere. Hence:
+
+### 7.3 Writes [v1.1]
+
+- `PUT /api/v1/config/env/{key}` and `PUT /api/v1/config/files/{name}` — role **A**, body
+  `{"value": …}` / `{"content": "…base64…", "message": "…"}`, `If-Match` against the
+  ConfigMap's ETag. Validation: JSON parse for the two `.json` files, TOML for
+  `codex-config.toml`; failures are `validation_failed` with per-line details — enforced at the
+  API **and** at the ConfigMap-rewrite layer, because hand-run `kubectl` edits remain possible
+  around the app.
+- Every write stores before/after, actor, and message in the history table; the diff endpoints
+  below need two stored revisions, which is why they are v1.1.
+- **`restartRequired`**: a `mcp.json` write returns `"restartRequired": true` with the same
+  option as §6.2. Init-copy files return `"persistsAcrossReplacement": false` so the UI can
+  warn: *edits here live until the next pod replacement unless committed back to the
+  ConfigMap* — the editor's persisting path for all three files, and what stops the init-copy
+  files from resetting.
+- `GET /api/v1/config/history?file=mcp.json&from=…` returns revisions;
+  `GET /api/v1/config/history/{revId}/diff` the before/after diff.
+
+---
+
+## 8. Leases (v1.1)
+
+The missing `CMUX_WS_LEASE_FILE` contract: `cmuxd-remote serve --ws --auth-lease-file <path>`
+exists and works, the reference repo says the file is "backend-written" and stops. **This API is
+the backend**; `internal/lease` owns the schema.
+
+### 8.1 Lease schema
+
+```json
+{"v": 1, "leaseId": "lease_8f31c2d4", "sessionId": "cmux-dev-0",
+ "sessionUid": "b7a1c9e4-5d0f-4a2b-9c31-77e0f2a81d5c",
+ "token": "Vn7Rq2Zk0Pq8sLm1Xw9eT3hJ", "tokenHash": "sha256:1f0c9e…", "port": 7777,
+ "issuedAt": "2026-12-17T09:00:00Z", "expiresAt": "2026-12-17T21:00:00Z",
+ "previousTokenHash": null, "previousExpiresAt": null, "state": "active"}
+```
+
+- `token` is 24 bytes base64url; `tokenHash` its sha256. The **DB stores the hash**; the file
+  written into the pod carries the token so `cmuxd-remote` verifies locally. The hash lets the
+  server audit token use without being able to steal tokens from its own database.
+- `sessionUid` binds the lease to the **pod identity**, not the name: on replacement the UID
+  changes and the lease goes `orphaned` — name-binding would make a recycled UID look valid
+  and a renamed pod look revoked for no reason.
+- `port` (WS-PTY, `7777`) makes the file self-describing: the session runs
+
+```bash
+cmuxd-remote serve --ws --auth-lease-file ~/.cmux/lease.json
+```
+
+  with no arguments saying which port or token to use.
+
+### 8.2 Endpoints
+
+| Endpoint | Body | Returns |
+|---|---|---|
+| `POST /api/v1/sessions/{id}/leases` | `{"ttl": "12h"}` | lease object **including cleartext `token`** |
+| `GET /api/v1/sessions/{id}/leases` | — | list; `token` as hash + fingerprint |
+| `POST /api/v1/leases/{leaseId}:revoke` | `{"reason": "pod replaced"}` | lease with `state: "revoked"` |
+| `POST /api/v1/leases/{leaseId}:rotate` | `{"ttl": "24h"}` | new lease, cleartext token |
+
+**Issue and rotate return the cleartext token exactly once** — the one-shot pattern of an API
+token (§2.4); every later read shows the hash. The token's only consumer is the process inside
+the pod reading the file; a UI that could re-read it in cleartext is a token-export machine.
+
+**Write path:** the file lands at `~/.cmux/lease.json` inside the pod — the only durable,
+app-writable path by construction (§4.2) — written over the same `pods/exec` bridge the terminal
+uses (`sh -c 'cat > …'`). Under `~/workspace` it **survives pod replacement**: a woken session
+comes back with its lease intact until natural expiry. (Assumed feasible; a hostPath or sidecar
+writer fails the "no new cluster plumbing" constraint.)
+
+**TTL semantics:** default `12h`, max `7d`, no auto-renewal in v1.1 — renewal is a new issue.
+On rotation the previous token stays valid until `previousExpiresAt` = rotation +
+`--lease-rotation-grace` (default 15m), so a session mid-`serve` picks up the rotated file
+without a hard 401 window. Expiry sets `state: "expired"`; the WS-PTY handshake re-validates
+server-side, so a dead token fails the connect, never the handshake parse.
+
+---
+
+## 9. Users & roles (v1.1)
+
+### 9.1 Roles
+
+| Role | Can | Cannot |
+|---|---|---|
+| **read-only** | read everything; view logs; watch streams | act, exec terminal, write config, reveal secrets |
+| **member** | read-only + restart / roll / scale / authorized-key replace / terminal | config writes, user/token/lease/secret management, host-key regenerate |
+| **admin** | everything | — |
+
+Read-only having logs but not exec is the load-bearing split: `pods/exec` is a
+**write-equivalent permission** — it runs arbitrary commands in a peer pod — so the terminal sits
+on the member side of the line even though it *feels* read-only. On mobile in v1 the terminal is
+not offered (log view only), but enforcement is server-side regardless: a phone choosing not to
+type is a courtesy, not a control.
+
+### 9.2 Endpoints
+
+- `GET /api/v1/users` → `{"users": [{"id": "u_1", "username": "alice", "source": "freeidp",
+  "sub": "…", "groups": ["freeidp.admin"], "role": "admin", "tokenCount": 2,
+  "lastSeenAt": "2026-12-16T22:41:09Z"}]}`. `source` is `oidc|local|both`.
+- `PUT /api/v1/users/{id}/role` — `{"role": "member", "message": "…"}`; the message feeds the
+  audit entry. Role resolution: freeidp group claims (`freeidp.admin` → admin) propose a
+  default; the stored role overrides.
+- `GET/POST /api/v1/users/{id}/tokens`, `DELETE …/tokens/{tokenId}` — token CRUD; creation
+  returns the cleartext token once (§2.4).
+
+---
+
+## 10. Audit (v1.1)
+
+`GET /api/v1/audit` — filters: `actor`, `sessionId`, `action`, `from`, `to` (RFC 3339),
+`limit`/`cursor`.
+
+```json
+{"items": [{
+  "id": "10422", "at": "2026-12-17T09:14:31Z",
+  "actor": {"id": "u_1", "username": "alice", "via": "oidc"},
+  "action": "session.scale", "sessionId": "cmux-dev-0",
+  "before": {"replicas": 1}, "after": {"replicas": 0},
+  "idempotencyKey": "7d3e0a92-…", "requestId": "req_01JH2Z7C", "userAgent": "…"}],
+ "nextCursor": "…"}
+```
+
+Audited: every lifecycle action (§4.7), key op (§6), config write and role change (§7.3, §9.2),
+every lease op (§8), every **secret reveal** (§12.2), every **exec attach/detach** with session,
+actor, and duration. The audit table is the one v1.1 write where the alternative — losing the
+history — is silent; that is why the DB exists.
+
+---
+
+## 11. Metrics proxy
+
+### 11.1 Endpoints
+
+`GET /api/v1/query?query=…&time=…` and `GET /api/v1/query_range?query=…&start=…&end=…&step=…`
+— a pass-through to `prometheus-operated.monitoring.svc.cluster.local:9090` (verified
+reachable), reshaped for the SPA: series arrays plus a `degraded` block. The per-session
+`/metrics` (§4.6) are named queries against this.
+
+### 11.2 Allowlist, not a tunnel
+
+The proxy validates `query` against an **allowlist of named queries** plus a structural check
+(promql parse). A naive tunnel re-exposes Prometheus's own API — including its admin surface —
+behind a login form. Allowlisted queries are versioned in the spec; the Grafana deep link
+covers "I want my own query".
+
+### 11.3 Degrade behavior
+
+Prometheus being down **must not fail the page**:
+
+- If the proxy cannot reach Prometheus, `/api/v1/query*` return **200** with
+
+```json
+{"status": "degraded", "data": {"resultType": "matrix", "result": []},
+ "degraded": {"reason": "prometheus unreachable", "checkedAt": "2026-12-17T09:20:00Z"}}
+```
+
+- The SPA renders chart regions as "metrics unavailable" placeholders; sessions, logs, and
+  terminal — which never touch Prometheus — keep rendering.
+- 503 `metrics_unavailable` is reserved for the case where the **proxy itself** is broken. A
+  down *source* is a degraded 200: "the chart is missing" is a page state, "the app is broken"
+  is a status code. This asymmetry gets flipped by accident in implementation — stated here to
+  hold the code to it.
+
+---
+
+## 12. Secrets policy
+
+### 12.1 The rule
+
+**Secret values are never returned to the client** on any read path. `ade-agent-keys` holds
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`, `GH_TOKEN` — credentials for
+Anthropic, OpenAI, and a GitHub account with repo scope; handing them to a browser on an ordinary
+`GET /config` means every browser extension, proxy log, and screen-share can exfiltrate three
+vendors plus GitHub. Hence:
+
+- Default projections return **key name, fingerprint (`sha256` prefix), byte length, and
+  last-modified** — nothing else. Uniformly, across `/sessions/{id}/config` (§4.8), the session
+  detail's `secretRefs[]` (§4.2), and the users view.
+- Fingerprints are computed over the decoded value: they answer "did the value change since
+  Tuesday?" without the API ever returning the value.
+
+### 12.2 The reveal
+
+One narrow door:
+
+```http
+POST /api/v1/sessions/cmux-dev-0/secrets/anthropic_api_key:reveal
+X-Cmxweb: 1
+
+{"reason": "migrating to a new org, need to diff the key"}
+```
+
+```json
+{"revealed": true, "key": "ANTHROPIC_API_KEY", "value": "sk-ant-…",
+ "revealedAt": "2026-12-17T09:41:12Z", "expiresIn": "120s"}
+```
+
+Role **A**, `reason` required (min 8 chars, recorded in the audit entry), response
+`Cache-Control: no-store`, never inside an ETag'd projection. Each reveal writes an audit row
+(§10): actor, key name, reason — no value. The 120s framing is the SPA's contract: the dialog
+shows the value with a countdown and a copy button; the server treats every reveal as one-shot.
+
+### 12.3 Leak surfaces to close
+
+The rule is only as good as its worst leak path:
+
+| Surface | Failure | Rule |
+|---|---|---|
+| **Logs** | request logging echoes the body of a reveal or key write | logs record method/path/actor; bodies logged with redaction by DTO tag |
+| **ETags** | ETag over raw Secret data becomes a per-value equality oracle | ETags computed over the **redacted projection** (§1.5) |
+| **Error pages** | `validation_failed` echoes the rejected body | error `details` built from the DTO's redacted view — the fingerprint in the error, never the value |
+| **Drift view** | comparing live vs committed Secret values renders both | drift compares **fingerprint vs fingerprint**; it says "value changed", never shows values (§4.5) |
+
+The mechanism is a DTO-level tag, not handler-level scrubbing: redaction lives in
+`internal/api/dto` where the projection is defined, so new endpoints inherit it instead of
+having to remember it.
+
+---
+
+## 13. WebSocket endpoints
+
+Three streams, one handshake convention: GET-upgraded under `/api/v1/ws/`, authenticated by the
+same cookie/Bearer as REST (§2), speaking a JSON control plane — every frame is
+`{"v": 1, "type": "<name>", …}`. Text frames are JSON; the only binary frames are exec payloads
+(§13.3). Custom close codes: `4401` auth failed, `4402` resume token rejected, `4403` role
+denied, `4409` per-user stream limit hit (§14).
+
+### 13.1 `/api/v1/ws/live` — live state [v1]
+
+The SPA never polls the session list; this stream is why. One connection carries all subscribed
+resources (multiplexed — OQ-5); server side is the shared informer set from
+[data-flow](data-flow.md), debounced at 2s. Connect: `GET /api/v1/ws/live?resume=&since=`.
+
+1. Server sends `hello` first:
+   `{"v":1,"type":"hello","resumeToken":"rt_c81a…","serverTime":"2026-12-17T09:00:00Z","resources":["sessions","drift","audit"]}`
+2. Client sends `{"v":1,"type":"subscribe","resources":["sessions"]}` (omitted = all).
+3. Server replies with one `snapshot` per resource — the full list in the same shape as the
+   REST projection (§4.1) — then streams deltas:
+
+```json
+{"v": 1, "type": "delta", "resource": "sessions", "op": "update", "id": "cmux-dev-0", "item": {}, "seq": 48213}
+{"v": 1, "type": "delta", "resource": "sessions", "op": "delete", "id": "orca-dev-0", "seq": 48214}
+```
+
+4. **Heartbeat:** protocol-level ping every 30s; a client silent for 90s is dropped.
+
+**Resume:** `resumeToken` marks the client's last acknowledged `seq`. On reconnect with
+`?resume=rt_…&since=<ts>` the server replays deltas from a ring buffer (per resource: last 500
+frames or 5 minutes, whichever fills first); if the buffer no longer covers `since` it sends
+snapshots flagged `"resynced": true`. A malformed token closes `4402`; the SPA then reconnects
+without resume. The token persists per resource in `sessionStorage` — a phone that locks and
+unlocks reconnects mid-stream and loses nothing. Error frame (also the close path):
+
+```json
+{"v": 1, "type": "error", "code": "forbidden", "message": "role read-only cannot subscribe to resource audit"}
+```
+
+### 13.2 `/api/v1/ws/logs` — log stream [v1]
+
+Connect: `GET /api/v1/ws/logs?session=cmux-dev-0&container=cmuxd&tail=500&since=2026-12-17T08:00:00Z&previous=false`.
+The server opens `pods/log` (`follow=true`, `tailLines`, `sinceSeconds` derived from `since`,
+`previous` per param) and relays:
+
+```json
+{"v": 1, "type": "lines", "container": "cmuxd",
+ "lines": [{"ts": "2026-12-17T09:00:01Z", "stream": "stderr", "text": "…"}]}
+```
+
+Lines are **batched** (max 200 lines or 250ms, whichever first) — one frame per line is 4,000
+frames/minute for a chatty agent and a JSON-parse death spiral in the browser.
+
+- **Container switch mid-stream:** the client sends `{"v":1,"type":"switch","container":"agent"}`.
+  The server closes the current `pods/log` read, opens the new one, and answers
+  `{"v":1,"type":"switched","container":"agent","position":"tail","since":null}`. `position`
+  says whether the new stream starts at live tail or at a `since` boundary. The client connection
+  never re-dials — it is independent of the k8s read it bridges.
+- **Stream ends:** `{"v":1,"type":"end","reason":"pod_replaced|log_truncated|idle","container":"cmuxd"}`.
+  On `pod_replaced` the SPA auto-reconnects with `since=<last ts>` to bridge the gap across the
+  new pod.
+- **Errors:** `{"v":1,"type":"error","code":"previous_unavailable",…}` when `previous=true` but
+  the pod has no previous instance — the SPA falls back to current logs with a toast.
+
+### 13.3 `/api/v1/ws/exec` — terminal [v1]
+
+The design-heavy one: xterm.js over a WebSocket bridged to the Kubernetes `pods/exec` SPDY
+stream. Connect: `GET /api/v1/ws/exec?session=cmux-dev-0&container=cmuxd`.
+
+**Bridge mechanics.** On handshake the server calls `POST /api/v1/namespaces/ade-sandbox/pods/cmux-dev-0/exec?container=cmuxd&stdin=true&stdout=true&stderr=true&tty=true`
+over SPDY. The load-bearing parameter is **`tty=true`**: with a TTY the kubelet merges
+stdin/stdout/stderr into a **single stream** — exactly what xterm.js needs, since a PTY without
+a TTY has no resize and no job control, and separate SPDY streams would have to be
+re-multiplexed by the app into one. The bridge is therefore dumb by construction: binary frames
+in both directions are raw terminal bytes.
+
+**Frame protocol.** Two frame classes:
+
+| Direction | Binary frames | Text (JSON) frames |
+|---|---|---|
+| client → server | stdin bytes | `{"v":1,"type":"resize","cols":120,"rows":30}` |
+| server → client | terminal output (merged stdout+stderr) | `{"v":1,"type":"exec","pid":"…","startedAt":"…"}` once at attach; `{"v":1,"type":"exit","exitCode":0}` at shell exit |
+
+**Resize:** the SPA sends `resize` on xterm.js render settle and window resize; the server
+translates each into a window change on the exec SPDY stream's terminal-resize channel — no
+in-band escape sequences. Resizes arriving before the exec is established are queued and applied
+at attach; that race makes naive implementations start every session at 80x24 for one frame.
+
+**Lifecycle.** Detach closes the WebSocket; the server tears down the SPDY stream and the shell
+gets SIGHUP — no PTY state persists in v1 (recording/replay is a v2 item,
+[plan](plan.md#5-feature-inventory-and-phasing)). A denied `pods/exec` create closes `4403`
+before any SPDY call; the per-user concurrent limit (§14) closes `4409`. Every attach/detach
+writes the §10 audit row.
+
+**Mobile is read-only in v1**, enforced server-side: for a subject with read-only exec rights
+(OQ-1) the server **drops inbound stdin binary frames** and the UI hides the keyboard affordance.
+Server-side matters because "the mobile client doesn't type" is a convention any `websocat`
+bypasses — and with `tty=true` there is no read-only exec mode at the k8s level; the app's gate
+is the only place this can live.
+
+### 13.4 Spec coverage
+
+The `openapi-check` gate covers the handshake and frame schemas via asyncapi-style extensions
+in the `api/` spec (OQ-7), so terminal and log frame shapes are as reviewable as the REST DTOs.
+
+---
+
+## 14. Rate limiting & abuse
+
+Buckets are keyed by **subject** — the cookie session's user or the Bearer token — and each
+token gets its own buckets, so a script cannot drain a human's budget and neither can be
+drained to hide the other's abuse. Exceeding any limit is 429 `rate_limited` with
+`Retry-After` (§1.3).
+
+| Surface | Limit (default) | Why this limit |
+|---|---|---|
+| `/ws/exec` concurrent sessions per subject | 2 | Two terminals is generous for two humans; more means a leaked terminal is a leaked fleet |
+| `/ws/logs` concurrent streams per subject | 4 | Log pages open on phones too; generous but bounded |
+| Metrics proxy queries | 60/min per subject | The allowlist (§11.2) bounds *what*; this bounds *how often* |
+| Local login attempts | 5 per 15min per (username, IP) | Password brute force is the only online attack the local path admits; per-user lockout with audit so one IP cannot lock everyone |
+| Mutating API calls | 30/min per subject | Slows a stolen cookie doing config writes; lifecycle actions audit individually anyway |
+
+The two auth paths under limiting: the **Bearer path is script-shaped** (predictable patterns,
+no browser, no idle timeout), so its effective limit is the tighter of its own bucket and the
+owner's — a spiking token is throttled without dragging its human into the throttle; the
+**cookie path** gets the interactive budgets above. Both converge on the same audit actor, so
+abuse review (§10) does not care which door was used — the design intent behind "the same
+subject, a different door."
+
+---
+
+## 15. Open questions
+
+| ID | Question | Leaning / note |
+|---|---|---|
+| **OQ-1** | Does `pods/exec` need its own role (or a distinct `terminal` grant) rather than riding on member? | Member-and-above (§9.1) first; split only if audit shows read-only users need supervised shell |
+| **OQ-2** | Is `dryRun` global (every mutation accepts it) or per-endpoint opt-in? | Global is uniform and the DTO layer can offer it generically; per-endpoint avoids meaningless dry-runs on idempotent writes |
+| **OQ-3** | Which actions are delete-adjacent and therefore 428-confirm-gated (§4.7)? | Scale + host-key regeneration at minimum; restart/rollout exempted? |
+| **OQ-4** | Metrics proxy in the app process (`internal/collector`) or a separate deployment? | In-process for v1: one artifact, one auth surface; split only under query load |
+| **OQ-5** | WS live stream: one connection multiplexing all resources (§13.1) or one per resource type? | Multiplexed — fewer auth handshakes, one resume token; against: head-of-line blocking between a chatty audit feed and the session list |
+| **OQ-6** | Host keys: operational regeneration (§6.3) only, or a stable-host-key design so replacement stops rotating them? | Ship §6.3 in v1; the stable-key fix belongs in its own RFC, like the lease |
+| **OQ-7** | Does `openapi-check` cover WebSocket frames (asyncapi extension) or REST only? | Frames in the spec (§13.4) is the stated intent; confirm the gate tooling accepts it |
+| **OQ-8** | Lease rotation grace: fixed 15m or a per-lease `grace` parameter (§8.2)? | Fixed default in v1.1; a per-lease knob only if a real rotation workflow demands it |
+
+---
+
+*Endpoints, frames, and error codes defined here are normative for `internal/api`,
+`internal/api/dto`, and the generated SPA client. The prose around them is rationale. Where the
+two disagree, the spec wins — that is what `openapi-check` enforces.*

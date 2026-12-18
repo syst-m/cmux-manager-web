@@ -1,0 +1,1321 @@
+# Deployment
+
+Status: **draft for review** · Owner: cmux-manager-web · Last updated: 2026-12-17
+
+How `cmxweb` is built, published, and run on the `ade-sandbox` k3s cluster. Sibling docs:
+[plan](plan.md) (what the product is), [architecture](architecture.md) (the components),
+[data-flow](data-flow.md) (how a request becomes a Kubernetes call), [observability](observability.md)
+(metrics, scraping, alerts), [api](api.md) (the OpenAPI surface).
+
+Every cluster fact below is either **verified** by recon against the live cluster or marked
+**assumed** / **(recommended)**. Where a choice is a preference rather than a constraint, it is
+said so, because the failure mode of this workspace's docs is a runbook that reads like physics
+and hides a decision in the indicative.
+
+---
+
+## 1. Deployment shape
+
+### 1.1 Deployment, not StatefulSet
+
+Both existing `ade-sandbox` workloads are StatefulSets, and the obvious move is to be a third.
+The reason to be a Deployment instead is that **v1 has no persistent state at all**. The manager
+is stateless by design — [plan](plan.md#5-feature-inventory-and-phasing) sets the cut line at
+"v1 must be useful on the day it deploys and must not need a database" — so every read comes live
+from the Kubernetes API through shared informers and nothing is written to a volume. A
+StatefulSet's three guarantees (stable network identity, stable storage, ordered rollout) each buy
+something this app does not consume:
+
+| StatefulSet guarantee | Who needs it | Does the manager? |
+|---|---|---|
+| Stable per-pod DNS (`<sts>-<n>.<svc>`) | something reachable by a fixed peer name | No — it is behind a LoadBalancer, never dialled by name |
+| `volumeClaimTemplates` + per-pod PVC | `~/workspace`, the session's disk | No — `readOnlyRootFilesystem` + an `emptyDir` for `/tmp` is the whole filesystem |
+| Ordered, rolling `podManagementPolicy` | a runtime that must come up in order to hand out peer addresses | No — N replicas are interchangeable |
+
+The precedents in this cluster cut both ways and are worth reading side by side: `open-webui`
+is a StatefulSet because its chart ships one (upstream chart default, Helm chart `19.0.0`),
+while `link-manager` — hand-written manifests, two tiny Go services, no volume at all — is a
+**Deployment**. `cmux-manager-web` is much closer to `link-manager` than to `open-webui`: small
+resources, hand-written manifests, auth from a `secretKeyRef`, a dedicated ServiceAccount.
+
+**Revisit at v1.1**, when Postgres arrives via CloudNativePG. The database is *external* (a cnpg
+`Cluster` named `cmux-manager-pg`, exactly as `open-webui-pg` and `freeidp-pg` are), so the
+manager still owns no volume and the Deployment stays correct. The case that would flip the
+decision is local state: persisted terminal recordings ([plan](plan.md) 3.5) or a
+write-ahead lease journal kept on a PVC. If v1.1 puts a PVC under `~/workspace` for the manager
+itself, that is the moment to convert — and converting a Deployment to a StatefulSet is a
+manifest edit plus a `--force` recreate, not a migration.
+
+### 1.2 Replica count
+
+**One replica in v1.** The manager is a SPOF for itself — if it is down you cannot manage the
+sandboxes from the UI — and [plan](plan.md#7-risks) already records that as accepted. Two
+replicas buy availability against a failure (the pod dies) and not against the failure that
+matters here (a bad rollout, or the RBAC is wrong), which both replicas share. The lease service
+in v1.1 is the thing that will need a second replica, because two issuers writing one lease file
+is a correctness question rather than an availability one; it gets a `leaderElect` decision then,
+not now.
+
+`RollingUpdate` with `maxSurge: 1`, `maxUnavailable: 0` — no PVC means a surge pod can start
+immediately and the manager's state is rebuilt from informers in a second or two. This is the one
+rollout property a Deployment has that the two existing StatefulSets do not use.
+
+### 1.3 Where it runs
+
+Namespace `ade-sandbox`, alongside `cmux-dev` and `orca-dev`. Not `monitoring`, not a new
+namespace: the app's RBAC is namespaced to `ade-sandbox` (§6.3), and putting it in the namespace
+it manages means the `RoleBinding` is the only cross-namespace object in the whole deployment.
+No `nodeSelector` — the cluster's nodes are all x86_64 and the app is ~15 MB static. The
+`kaniko-builds` path (§9) pins a *build* pod to `cmux-dev-0`'s node when it builds from the RWO
+workspace PVC; that is a build constraint and must not leak into the runtime manifest.
+
+### 1.4 `automountServiceAccountToken`
+
+`open-webui` sets `automountServiceAccountToken: false` and `link-manager` does not. The manager
+**must** have an API token — informers, `pods/exec`, and StatefulSet patches all go through it —
+so the naive answer is `true` and the kubelet's default projected token at
+`/var/run/secrets/kubernetes.io/serviceaccount`.
+
+The tight answer, and the one this doc writes: **`automountServiceAccountToken: false` on the pod
+template, plus an explicit `projected` volume** carrying a `serviceAccountToken` with
+`expirationSeconds: 3600`. Three reasons:
+
+1. The kubelet-legacy path is a token the API server rotates but never *expires*, and it is
+   readable by anything that can `exec` into the pod. A 1-hour bound token limits the damage of
+   the one privilege the app holds that is genuinely dangerous — `pods/exec` into a peer pod.
+2. `expirationSeconds` and `audience` are only settable on a projected volume. Setting `audience`
+   narrows the token so a copy of it cannot be replayed against some other API.
+3. The token path becomes an explicit config value (`CMXW_KUBE_TOKEN_FILE`) instead of a
+   kubelet convention the app has to know about, and it is the same knob a `kubectl proxy` or
+   out-of-cluster developer uses.
+
+The cost is that client-go's `rest.InClusterConfig()` default no longer resolves, so the app must
+read `CMXW_KUBE_API` / `CMXW_KUBE_CA_FILE` / `CMXW_KUBE_TOKEN_FILE` (§8). That is one function in
+`internal/kube` and it is the reason the app can also run against a *remote* cluster in tests.
+
+---
+
+## 2. Repo layout
+
+Module `github.com/syst-m/cmux-manager-web`, binary `cmxweb`, mirroring the sibling
+`github.com/syst-m/pgsql-insights` / `pgsi` convention.
+
+```
+cmux-manager-web/
+├── cmd/cmxweb/main.go            flag parsing, config load, mux assembly; ~nothing else
+├── internal/
+│   ├── api/                      HTTP handlers: the route-group table + per-resource handlers
+│   │   └── dto/                  request/response structs; the JSON contract, kept out of api/
+│   ├── auth/                     OIDC against freeidp, local credentials, bearer tokens
+│   ├── kube/                     client-go config, shared informers, the patch helpers
+│   ├── collector/                informer → session model; the Prometheus-API client
+│   ├── lease/                    the v1.1 lease issuer: schema, issuance, rotation, revocation
+│   ├── store/                    v1: in-memory cache. v1.1: Postgres (cnpg) behind the same iface
+│   ├── logx/                     structured JSON logs + the audit-event writer
+│   ├── metrics/                  the cmxweb_* registry; one family per file
+│   └── version/                  Version/Commit, injected by ldflags; serves /api/v1/version
+├── api/
+│   ├── openapi.yaml              the committed OpenAPI document
+│   └── embed.go                  go:embed of openapi.yaml — makes api/ a Go package
+├── web/
+│   ├── src/{App.tsx,main.tsx,routes.ts}
+│   ├── src/{pages,components,lib,state,api,styles}/
+│   ├── dist/                     committed vite build — what go:embed actually ships
+│   ├── embed.go                  //go:embed all:dist, exposing Assets() + Index
+│   ├── index.html  vite.config.ts  tsconfig.json  package.json  package-lock.json
+├── deploy/
+│   ├── templates/                deploy/plain-yaml/*.yaml.tmpl — the source of truth
+│   ├── plain-yaml/               rendered manifests; committed; render-check gates them
+│   ├── grafana/                  the cmux-manager dashboard JSON
+│   └── kustomize/                optional overlay for the two profiles
+├── docs/                         this set
+├── scripts/                      gen-licenses.py, check-openapi.py, kaniko-build.sh, …
+├── test/                         build-tagged integration tests (real kube API server)
+├── .github/{workflows/ci.yml,workflows/release.yml,dependabot.yml,renovate.json}
+├── Dockerfile  Makefile  .golangci.yml  .dockerignore  .gitignore
+└── README.md  LICENSE (Apache-2.0)  CHANGELOG.md
+```
+
+The tree is the build's output shape; the visual system inside `web/src/styles/` — the hand-written
+design tokens, neither sibling repo ships Tailwind — is specified in [design](design.md), and the
+page inventory the `src/pages/` directory mirrors is in [ux](ux.md).
+
+`api/` and `web/` being **Go packages** is the load-bearing detail, and it is easy to miss from
+the tree: `api/embed.go` and `web/embed.go` are ordinary `.go` files. `go build ./...` walks them,
+`internal/api` imports `api/` for the OpenAPI bytes, and `internal/api`'s server imports `web/`
+for the SPA. Omit either directory from the image build and the *build* fails, not the runtime.
+`web/dist` is committed (with a `!/web/dist/` negation in `.gitignore`) precisely so that neither
+the Dockerfile nor the CI image job needs a Node toolchain — §5 explains the two halves of that
+loop.
+
+---
+
+## 3. Dockerfile
+
+```dockerfile
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+#
+# Multi-stage build for the single cmxweb binary.
+#
+# The build stage is pinned to --platform=$BUILDPLATFORM and Go itself cross-compiles to
+# $TARGETARCH, so no QEMU emulation is involved in either direction. That is what lets the
+# same `docker buildx build --platform linux/amd64,linux/arm64` publish from an arm64 dev
+# machine, and it is why the cluster's kaniko path (§9) can build amd64 on an x86_64 node
+# without a second builder: the cross-compile is the normal path here, not the fallback.
+#
+# Digest status — TODO(M2): all three digests below are the ones pgsql-insights pins today.
+# The golang and distroless images are the same images and the frontend is the same frontend,
+# so they are a valid starting point, but each must be re-resolved against this repo's build
+# date at M2 and then handed to Renovate (.github/renovate.json, pinDigests: true).
+# They are OCI *index* digests: each covers linux/amd64 and linux/arm64. A per-platform
+# digest would resolve on one target and 404 on the other.
+#
+#   syntax frontend   1.7                       shared with pgsql-insights
+#   build stage       golang:1.26-alpine        shared — same Go 1.26 pin
+#   runtime           distroless/static:nonroot shared — same base
+
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG VERSION=dev
+ARG COMMIT=unknown
+
+WORKDIR /src
+
+# Module files first, so the dependency layer caches independently of the source.
+COPY go.mod go.sum* ./
+RUN go mod download
+
+COPY cmd/ ./cmd/
+COPY internal/ ./internal/
+# api/ is a Go package, not only a spec directory: api/embed.go embeds openapi.yaml and
+# internal/api imports it. A host `go build ./...` cannot catch its absence — the host tree
+# always has api/ — so this COPY line is the only place the dependency can be broken, and
+# building an image is the only check that finds it.
+COPY api/ ./api/
+# Same for web/: web/embed.go declares `//go:embed all:dist`, and web/dist is committed.
+# Omitting this directory fails the build with "pattern all:dist: no matching files found".
+# No node toolchain is needed in this stage because the bundle is a committed artifact.
+COPY web/ ./web/
+
+# The ldflags-injected Version/Commit are the same values `make build` injects locally, and
+# they surface in cmxweb_build_info, /api/v1/version, and the OCI labels below. CGO off — the
+# binary must stay static so it runs on distroless with no libc.
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath \
+      -ldflags "-s -w -X github.com/syst-m/cmux-manager-web/internal/version.Version=${VERSION} -X github.com/syst-m/cmux-manager-web/internal/version.Commit=${COMMIT}" \
+      -o /out/cmxweb ./cmd/cmxweb
+
+# Distroless static: no shell, no package manager, no libc. The consequences are load-bearing
+# elsewhere in this repo and are stated so they are not rediscovered:
+#   - probes must be httpGet, never exec (§6.4) — there is no shell to run one;
+#   - the uid is a fixed 65532, so runAsNonRoot works and no fsGroup is needed;
+#   - a stray `sh -c` in a crash-loop gives you no diagnostics, which is why the entrypoint
+#     logs its config resolution at startup into the container log.
+FROM gcr.io/distroless/static:nonroot@sha256:aafe993665bf6200db38a02c11a9351e782a84b6a45e7f33b6695638c88e3931
+ARG TARGETARCH
+LABEL org.opencontainers.image.title="cmxweb" \
+      org.opencontainers.image.description="Management web UI for the ade-sandbox cmux/orca development sessions" \
+      org.opencontainers.image.source="https://github.com/syst-m/cmux-manager-web" \
+      org.opencontainers.image.revision="${COMMIT}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+COPY --from=build /out/cmxweb /usr/local/bin/cmxweb
+
+USER 65532:65532
+EXPOSE 8080 8443
+
+ENTRYPOINT ["/usr/local/bin/cmxweb"]
+CMD ["serve"]
+```
+
+Two deliberate omissions. `ARG TARGETPLATFORM` is not declared — `$BUILDPLATFORM` and `$TARGETARCH`
+are all the build uses, and an unused ARG is a hint that someone intended `--platform=$TARGETPLATFORM`.
+And there is no `HEALTHCHECK`: in Kubernetes that instruction is ignored by every runtime that
+matters here and would mislead a reader into thinking the image self-reports.
+
+---
+
+## 4. Makefile
+
+Every target is the local mirror of a step in `.github/workflows/ci.yml`; CI never runs a command
+the Makefile lacks. That rule is what makes a red CI run reproducible on a laptop.
+
+| Group | Target | Purpose |
+|---|---|---|
+| meta | `help` | list targets from their `## ` docblock lines |
+| meta | `all` | alias for `build` |
+| build | `build` | `CGO_ENABLED=0 go build` with the version ldflags into `bin/cmxweb` |
+| build | `image` | `docker buildx build --platform linux/amd64,linux/arm64 --push` (needs a daemon) |
+| build | `push-local` | publish to `10.10.111.134:5000` **from inside the sandbox**, via the kaniko Job (§9) |
+| build | `kaniko-job` | render + submit just the kaniko Job object; `push-local` calls it |
+| web | `web` | `npm ci` + `tsc --noEmit` + `vite build` into `web/dist` |
+| web | `typecheck` | `tsc --noEmit` over `web/src` and `vite.config.ts` |
+| web | `dist-check` | rebuild the SPA and fail if `web/dist` changed — the golden test on the bundle |
+| web | `palette-check` | validate the chart palettes in `web/src/styles/tokens.css`, light and dark |
+| web | `first-paint-check` | assert the built bundle's first-paint byte budget |
+| go | `vet` | `go vet ./...` |
+| go | `lint` | `vet` + the pinned golangci-lint + the doc/manifest gates below |
+| go | `test` | `go test ./... -count=1` |
+| go | `cover` | coverage report against the gate on `internal/...` |
+| go | `tidy-check` | fail if `go.mod` changes under `go mod tidy` |
+| go | `sha-check` | fail if any `scripts/*.sh` stamps with `git rev-parse --short` |
+| go | `licenses-check` | regenerate the license manifest from `go.mod` + `web/package-lock.json` |
+| api | `openapi` | regenerate `api/openapi.yaml` from its inputs |
+| api | `openapi-check` | validate the committed document: duplicate keys, dangling `$ref`s, missing `operationId`s |
+| deploy | `render` | `deploy/templates/*.yaml.tmpl` → `deploy/plain-yaml/*.yaml`, substituting version/digest |
+| deploy | `render-check` | `render`, then `git diff --exit-code deploy/plain-yaml` |
+| deploy | `rules-check` | `promtool check rules` over the rendered `PrometheusRule` ([observability](observability.md#7-alerting)) |
+| deploy | `kustomize` | `kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone` |
+| deploy | `deploy` | `kubectl apply -k deploy/kustomize -n ade-sandbox` |
+| release | `verify` | the end-of-pipeline gate: image digest recorded, `cmxweb_build_info` matches the tag, dashboard JSON parses |
+| clean | `clean` | remove `bin/`, `dist/`, rendered output |
+
+`render`/`render-check` are the interesting pair, because the manifests are hand-written rather
+than generated from a chart. There is no `chart/` here (§6), so the house golden-file pattern is
+transplanted onto a template step instead: `deploy/templates/` holds the authored manifests with
+three placeholders — `app.kubernetes.io/version`, the image tag, and the image digest — and
+`deploy/plain-yaml/` holds the rendered result. `render-check` then catches the exact defect the
+pattern exists to catch: a template edit committed without re-rendering, which would otherwise
+ship a Deployment pinned to last release's digest while `CHANGELOG.md` claims a new one. It also
+makes `app.kubernetes.io/version: "<tag>"` a *derived* label rather than a hand-maintained one,
+which is the only reason it is worth carrying at all.
+
+---
+
+## 5. CI
+
+### 5.1 `.github/workflows/ci.yml`
+
+Triggers: `push: [main]`, `pull_request: [main]`, `workflow_dispatch`. Pinned env block:
+`GO_VERSION: "1.26.0"`, `GOLANGCI_LINT_VERSION: "v1.64.8"`, `GO_LICENSES_VERSION`,
+`IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web`.
+
+| Job | Runs | Depends on |
+|---|---|---|
+| `build` | `make tidy-check`, `make build`, and an assert that `cmxweb version` reports `$GITHUB_SHA` | — |
+| `lint` | `gofmt -s`, `go vet`, `make openapi-check`, `make sha-check`, `make licenses-check`, `golangci-lint run` | — |
+| `test` | `go test ./... -count=1`, `make cover` | — |
+| `web` | `npm ci`, `npm run typecheck`, `vite build`, `make dist-check`, `make palette-check`, Vitest, commit-back of `web/dist` | — |
+| `manifests` | `make render-check`, `make rules-check`, `make kustomize` | — |
+| `image` | `docker buildx --platform linux/amd64,linux/arm64`; OCI tarball on PRs, push to the local registry on `main` | all five above |
+
+The golangci-lint pin deserves its own sentence, because it is the trap: **`v1.64.8` is a v1
+binary and `.golangci.yml` is written in the v1 schema.** golangci-lint v2 reads a
+`version: "2"` key in the config and v1 *rejects it*. Porting the sibling's `.golangci.yml`
+verbatim is correct only while the pin stays at v1.64.8; the moment Renovate bumps it past the v1
+boundary, the config needs a migration (`golangci-lint migrate`) in the same PR. The pin is a
+contract, not a version number.
+
+### 5.2 The web job and the Dockerfile
+
+`web/dist` is committed and the Dockerfile `COPY web/`s it with no Node anywhere in the image.
+Those two facts are one design, and the web job is the half that keeps them true:
+
+```yaml
+      - name: build the bundle and fail on drift
+        run: make dist-check          # builds; non-empty `git diff web/dist` → fail
+      - name: commit the bundle back
+        if: github.ref == 'refs/heads/main'
+        run: |
+          git config user.name  "cmxweb-ci"
+          git config user.email "cmxweb-ci@users.noreply.github.com"
+          git add web/dist
+          git diff --cached --quiet || git commit -m "chore(web): rebuild dist for ${GITHUB_SHA}"
+          git push
+```
+
+Read forward: the job rebuilds `web/dist`, commits it if it changed, and the `image` job then
+builds from whatever is committed — so the shipped bundle is provably the bundle this commit's
+`web/src` produces. Read backward: the Dockerfile needs no Node toolchain, no `npm ci` layer, and
+no `.node-version` file, which is why `golang:1.26-alpine` → `distroless/static` is the whole
+build graph.
+
+The cost of committing the bundle is that it must be reviewable, which is why `vite.config.ts`
+pins unhashed filenames (`dist/index.html`, `dist/assets/index.js`) rather than letting Vite emit
+content hashes. A hashed bundle makes every rebuild a rename of every file, and the diff becomes
+unreadable — the same reason the sibling repo carries the same pin and documents it in its
+`web/embed.go`.
+
+`dist-check` runs *before* the commit-back and is the gate; the commit-back only fires on `main`,
+so a PR that edited `web/src` without rebuilding fails loudly instead of silently shipping.
+
+### 5.3 `release.yml`, `dependabot.yml`, `renovate.json`
+
+`release.yml` is a separate file, not a job in `ci.yml`, for the reason the sibling repo states:
+`ci.yml` triggers on branch pushes and PRs, and **a tag push matches none of its triggers**. Adding
+`tags: ['v*']` to `ci.yml` would run every job on the tag and take the PR path (its
+`if: github.ref != 'refs/heads/main'` is true for a tag ref), building an OCI tarball and
+publishing nothing. `release.yml` publishes the `:vX.Y.Z` + `:latest` pair to
+`10.10.111.134:5000/ade-sandbox/cmux-manager-web` and attaches the committed license audit.
+
+Dependency policy is split so the two tools do not open duplicate PRs: **Dependabot** owns
+`gomod` (weekly, grouped minor/patch) and `github-actions`; **Renovate** owns Dockerfile digests
+(`pinDigests: true`, `allowedVersions: <2.0` on `golang`) and anything under `deploy/`. Renovate
+is the only thing that moves the three digests in the Dockerfile after M2.
+
+---
+
+## 6. Kubernetes manifests
+
+`deploy/plain-yaml/`, hand-written. Helm is overkill for one app with one profile; the
+`chart/` + `index.yaml` GitHub-Pages option the sibling repo uses is the later path, and it earns
+its cost only when there are profiles to lint. The link-manager precedent is the closer one:
+hand-written manifests, a dedicated SA, `secretKeyRef` auth, small resources.
+
+### 6.1 The house label set
+
+Every object carries:
+
+```yaml
+  labels:
+    app: cmux-manager-web                  # matches the existing `app: cmux-dev` / `app: orca-dev`
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.0"    # rendered from VERSION by `make render`
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: <web|rbac|config|auth|monitoring>
+```
+
+`part-of: ade-sandbox` matches the convention already in the namespace — the namespace object
+itself carries `app.kubernetes.io/part-of: ade-sandbox`, and the two session workloads carry the
+same value. Keeping `app: cmux-manager-web` alongside the three `app.kubernetes.io/*` keys is
+redundant by Kubernetes standards and deliberate: the ServiceMonitor selector (§6.7) and any
+`kubectl -l` someone writes by hand in this namespace will match `app`, and the existing objects
+already use it.
+
+### 6.2 ServiceAccount, Role, RoleBinding
+
+```yaml
+# ServiceAccount + Role + RoleBinding for the cmux-manager-web manager.
+#
+# The manager gets its OWN identity rather than borrowing serviceaccount/cmux-dev, which the
+# pod it would otherwise run beside already has. Three reasons, in the order they matter:
+#
+#   1. Least privilege. cmux-dev's Role today is namespaced *.* [*] in ade-sandbox PLUS
+#      cluster-level clusterroles, clusterrolebindings and clusterissuers.cert-manager.io on
+#      [get list watch create update patch]. The manager needs none of that cluster surface.
+#      Borrowing the identity means the manager's compromise inherits cert-manager and
+#      ClusterRoleBinding *write* — the difference between "can patch a StatefulSet" and
+#      "can escalate to cluster-admin by rebinding a ClusterRole".
+#   2. Separate blast radius. Two identities means either can be tightened independently.
+#      When the manager grows an RBAC need the v1.1 wizard will create (it will want
+#      *services*, *endpoints*, possibly *events.k8s.io*), the edit lands on a Role that
+#      exists only for the manager and does not quietly widen the sandbox pod's.
+#   3. Attribution. Every audit record for a restart, a scale, a key rotation or an exec
+#      carries the acting user. With a borrowed identity the manager and cmuxd-remote share
+#      one `user`, and the audit log cannot tell "the operator restarted the sandbox" apart
+#      from "the manager restarted the sandbox". Its own SA makes `user.username` say which.
+#
+# automountServiceAccountToken is false on the Deployment (§1.4); the token arrives through the
+# explicit projected volume there describes, so it is a 1-hour bound token, not the kubelet
+# default.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels: &labels
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/part-of: ade-sandbox
+---
+# Role for the cmux-manager-web manager, namespaced to ade-sandbox.
+#
+# Read verbs cover the inventory, health, config-drift and log views. The write verbs are the
+# small allowlist plan.md Q3 settles:
+#
+#   pods/log (get)          the live-log viewer and the terminal's history pane
+#   pods/exec (create)      the browser terminal. THE dangerous one — exec runs arbitrary
+#                           commands in a peer pod, so it is role-gated in the app and every
+#                           use is audited ([observability](observability.md#6-telemetry-beyond-metrics))
+#   pods (delete)           restart. Under a StatefulSet there is nothing meaningful to patch
+#                           on the pod itself; the controller recreates whatever you delete.
+#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys
+#   statefulsets (patch)    the roll action — rewrite the image and the annotations
+#   statefulsets/scale      hibernate / wake, replicas 1 -> 0 -> 1. A separate rule because
+#                           the scale subresource is not covered by `statefulsets: patch`.
+#
+# Deliberately absent: `deployments`, `daemonsets`, `jobs`, `nodes`, `namespaces`,
+# `clusterroles`, `clusterrolebindings`, `certificates`. The manager does not create the
+# Certificate (cert-manager does, from §6.5) and it does not list nodes in v1 — `kubectl get
+# nodes` is Forbidden for the current identity today and nothing in v1 needs it; the node
+# name comes from pod spec.nodeName. v2 widens this by namespace opt-in label, not by going
+# cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels: *labels
+  # app.kubernetes.io/component: rbac  (added by hand in the rendered file)
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "events", "persistentvolumeclaims",
+                "configmaps", "secrets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels: *labels
+roleRef:
+  apiGroup: rbac.authorization.k8s.io/v1
+  kind: Role
+  name: cmux-manager-web
+subjects:
+  - kind: ServiceAccount
+    name: cmux-manager-web
+    namespace: ade-sandbox
+```
+
+**Secret exposure.** The read set includes `secrets`, which is what makes the config-drift view
+possible: `ade-agent-keys` holds `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`
+and `GH_TOKEN`, and a UI that cannot read it cannot tell you it drifted. `get secrets` is also
+the single most abused verb in a namespace like this. The mitigation is a rule the API layer
+enforces rather than a convention the handlers remember:
+
+- The config view returns **key names and fingerprints only** — `sha256:<12 hex>` of the decoded
+  value, plus the byte length. Never the value.
+- `secrets`-backed env entries in the session-detail DTO are rendered as
+  `{"name": "GH_TOKEN", "source": "secret:ade-agent-keys", "key": "GH_TOKEN", "fingerprint": "…"}`
+  and nothing else. No `valueFrom` echo.
+- Reveal is an **explicit, audited** `POST /api/v1/sessions/{session}/secrets/{name}/reveal`,
+  gated by the admin role, and it emits `cmxweb_actions_total{action="secret_reveal"}` plus an
+  audit event. Nothing in the informer cache stores plaintext after the first decode; the reveal
+  path fetches the object and discards it.
+- Error shapes are checked for the leak the sibling repo names: a Kubernetes `Secret` object
+  echoed back by an API-server error (`secrets "x" is forbidden`, or a 422 body containing the
+  object) must be *sanitised by the handler*, not trusted to the JSON encoder's field set.
+
+### 6.3 ConfigMap and Secret
+
+```yaml
+# cmux-manager-web-config — the app's config file.
+#
+# Mounted as a FILE, never envFrom'd. That is a lesson taken from this namespace: ade-sandbox
+# puts file-bearing keys (`codex-config.toml`, `claude-settings.json`, `mcp.json`) into
+# ConfigMaps and exports them with envFrom, and the kubelet then warns InvalidVariableNames on
+# every key it cannot turn into an environment variable name. A file-bearing key must be
+# mounted; a `config.yaml` key is exactly such a key.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cmux-manager-web-config
+  namespace: ade-sandbox
+  labels: *labels
+data:
+  config.yaml: |
+    listen:
+      http:  ":8080"
+      https: ":8443"
+      tls:
+        dir:  /etc/cmxweb/tls
+        cert: tls.crt
+        key:  tls.key
+
+    kube:
+      namespace: ade-sandbox
+      resync:    30s
+
+    auth:
+      # Precedence: CLI flag > CMXW_* env > this file > built-in default.
+      mode:            oidc        # oidc | local | token
+      local_enabled:   true        # bootstrap floor: works when freeidp is down
+      oidc:
+        issuer:        https://10.10.111.140
+        redirect_base: https://cmux-manager-web.ade-sandbox.svc
+        scopes:        ["openid", "profile", "email"]
+        # freeidp's discovery document reports issuer https://10.10.111.140 even when fetched
+        # over in-cluster DNS, so the expected issuer MUST be the IP form. Validating the
+        # in-cluster hostname form fails every login.
+        ca_file:       /etc/cmxweb/freeidp/freeidp-ca.pem
+        client_id:     cmux-manager-web
+        client_secret_file: /etc/cmxweb/auth/oidc-client-secret
+
+    prometheus:
+      base_url: http://prometheus-operated.monitoring.svc.cluster.local:9090
+      timeout:  5s
+      cache:    30s
+
+    log:
+      level:  info      # debug | info | warn | error
+      format: json
+      audit:  true
+
+    lease:
+      dir:  /var/lib/cmxweb/leases     # v1.1
+      ttl:  12h
+---
+# cmux-manager-web-auth — the auth Secret.
+#
+# Key names follow the link-manager precedent (management-auth uses MGMT_USERNAME /
+# MGMT_PASSWORD) rather than inventing a third convention. `admin-token` is optional and empty
+# until someone creates it; the bearer path is disabled while it is empty, so the app never
+# accepts `Authorization: Bearer ` against a zero-length token.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cmux-manager-web-auth
+  namespace: ade-sandbox
+  labels: *labels
+type: Opaque
+stringData:
+  admin-username:      "admin"
+  admin-password:      "REPLACE-ME"          # rotate: §11.3
+  oidc-client-secret:  "REPLACE-ME"          # rotate: §11.4
+  admin-token:         ""                    # optional bearer token for scripts
+```
+
+The freeidp CA is mounted separately from the freeidp repo or a ConfigMap seeded from
+`freeidp-ca.pem`; it is **not** part of this Secret, because it is public material and mixing it
+in makes the Secret's rotation story ("three keys, two of which are secrets") needless.
+
+### 6.4 Deployment
+
+```yaml
+# The cmux-manager-web manager: one pod, no volume, own ServiceAccount, own RBAC.
+#
+# Deployment rather than StatefulSet — see §1.1. The only persistent path is readOnlyRootFilesystem
+# plus an emptyDir for /tmp, and v1.1's Postgres is external (cnpg), so there is nothing here
+# that wants per-pod identity or per-pod storage.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels: *labels
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels:
+      app: cmux-manager-web
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false   # token arrives via the projected volume below
+      serviceAccountName: cmux-manager-web
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: cmxweb
+          # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:__IMAGE_DIGEST__
+          args: ["serve", "--config", "/etc/cmxweb/config/config.yaml"]
+          ports:
+            - {name: http,    containerPort: 8080, protocol: TCP}
+            - {name: https,   containerPort: 8443, protocol: TCP}
+          env:
+            # Explicit rather than the kubelet default, because automount is off (§1.4).
+            - name: CMXW_KUBE_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: CMXW_KUBE_API
+              value: https://kubernetes.default.svc
+            - name: CMXW_KUBE_TOKEN_FILE
+              value: /var/run/cmxweb/kube/token
+            - name: CMXW_KUBE_CA_FILE
+              value: /var/run/cmxweb/kube/ca.crt
+          volumeMounts:
+            - {name: config, mountPath: /etc/cmxweb/config,  readOnly: true}
+            - {name: auth,   mountPath: /etc/cmxweb/auth,    readOnly: true}
+            - {name: tls,    mountPath: /etc/cmxweb/tls,     readOnly: true}
+            - {name: freeidp-ca, mountPath: /etc/cmxweb/freeidp, readOnly: true}
+            - {name: kube-api,   mountPath: /var/run/cmxweb/kube, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits:   {cpu: "1",  memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          # httpGet, never exec: the image is distroless and has no shell (§3). These two
+          # paths are always open regardless of --auth, because the kubelet sends no
+          # Authorization header and a gated probe is a broken pod.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            # /readyz is not Ready until the informers have listed at least once, so a slow
+            # first sync keeps the pod out of the Service rather than serving an empty page.
+            failureThreshold: 6
+          startupProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 24
+      volumes:
+        - name: config
+          configMap: {name: cmux-manager-web-config, items: [{key: config.yaml, path: config.yaml}]}
+        - name: auth
+          secret:
+            secretName: cmux-manager-web-auth
+            defaultMode: 0400
+        - name: tls
+          secret: {secretName: cmux-manager-web-tls, defaultMode: 0400}
+        - name: freeidp-ca
+          configMap: {name: freeidp-ca, items: [{key: freeidp-ca.pem, path: freeidp-ca.pem}]}
+        - name: kube-api
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: api
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+        - name: tmp
+          emptyDir: {}
+```
+
+Two probes plus a startup probe is the deliberate difference from `open-webui`, which ships **no
+probes at all** and pays for it: its pod is Ready the instant the container starts, so a slow
+Redis connect or a failed DB handshake is invisible to the Service. `open-webui` gets away with
+it because nothing depends on its endpoints for routing decisions that matter. `cmxweb` does —
+`/readyz` gates on the first informer list, so the LB never advertises a pod that would render an
+empty session list.
+
+`resources` are `(recommended)`, not observed. `link-manager` runs at `50m/64Mi → 100m/128Mi`,
+which is right for a service that serves one page. The manager runs informers, streams logs over
+WebSocket, and proxies `pods/exec`, so the requests floor is set above link-manager's and the
+limit is set above `open-webui`'s `500m/2Gi`. Expect the limit to be the binding constraint on
+the first heavy log tail; adjust from measured `container_memory_working_set_bytes`, not by feel.
+
+### 6.5 Services and the Certificate
+
+```yaml
+# Two Services, on purpose.
+#
+#   cmux-manager-web          type LoadBalancer — the front door. Publishes 443 (TLS) and
+#                             80 (redirect). MetalLB pulls 10.10.111.128/25 from pool serv-net.
+#   cmux-manager-web-metrics  type ClusterIP — the scrape target for Prometheus.
+#
+# Splitting them is what makes --auth-metrics=none safe. A single LoadBalancer publishing both
+# 8080 and 8443 would put the unauthenticated metrics surface on the LAN at 10.10.111.1xx, and
+# the metrics are exactly what an attacker wants for recon: session names, pod names, action
+# counts, auth-failure counts. The scrape does NOT need the LB — Prometheus resolves the
+# ClusterIP and kube-proxy routes to the pod IP:8080 either way. So the LB carries the browser
+# and the ClusterIP carries the scraper, and no token is held on either side.
+#
+# Neither Service pins spec.externalIPs. The reference repo does exactly that
+# (ORCA_PAIRING_ADDRESS: 10.10.111.138 as a literal in the StatefulSet) and it is the known
+# wart: an IP in a manifest survives neither a pool change nor a renumber. The manager
+# DISCOVERS its own address from /status/loadBalancer/ingress at startup and renders any
+# pairing address it writes into a session from that value instead of a literal.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels: *labels
+  annotations:
+    metallb.io/ip-allocated-from-pool: "serv-net"
+spec:
+  type: LoadBalancer
+  selector: {app: cmux-manager-web}
+  ports:
+    - {name: http,  port: 80,  targetPort: http,  protocol: TCP}
+    - {name: https, port: 443, targetPort: https, protocol: TCP}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cmux-manager-web-metrics
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: metrics
+spec:
+  type: ClusterIP
+  selector: {app: cmux-manager-web}
+  ports:
+    - {name: metrics, port: 8080, targetPort: http, protocol: TCP}
+---
+# Certificate for the manager, signed by the cluster's only ClusterIssuer.
+#
+# freeidp-selfsigned is the ONLY ClusterIssuer in the cluster — spec: {selfSigned: {}},
+# Ready=True. There is no ACME resolver and no external CA, so this certificate is
+# self-signed and every browser will say so (§7).
+#
+# The IP SAN is what makes it work at the address people actually type. The DNS SANs make it
+# work in-cluster. cert-manager renews before expiry; the app watches the mounted files and
+# reloads its TLS listener (§7.3) — a listener that loads the cert once at boot serves a stale
+# certificate for up to a full renewal period after every renewal.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: cmux-manager-web-tls
+  namespace: ade-sandbox
+  labels: *labels
+spec:
+  secretName: cmux-manager-web-tls
+  issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: freeidp-selfsigned}
+  privateKey: {algorithm: ECDSA, size: 384, rotationPolicy: Always}
+  dnsNames:
+    - cmux-manager-web.ade-sandbox.svc
+    - cmux-manager-web.ade-sandbox.svc.cluster.local
+    - cmux-manager-web.ade-sandbox
+  ipAddresses:
+    - 10.10.111.139        # placeholder: replaced with the LB IP once assigned (§10.3)
+```
+
+The `ipAddresses` entry cannot be known at authoring time — the IP is assigned by MetalLB after
+the Service exists. The template carries a placeholder and `scripts/render-manifests.py` takes
+`CMXW_LB_IP` as an input, filled from the previous release's `kubectl get svc` output. A missing
+IP SAN is the failure worth naming: the browser warns on the IP even when everything else is
+right, and the warning looks like a cert problem rather than a manifest problem.
+
+---
+
+## 7. TLS
+
+### 7.1 The self-signed reality
+
+There is exactly one ClusterIssuer, `freeidp-selfsigned`, `spec: {selfSigned: {}}`, Ready=True.
+**No ACME, no Let's Encrypt, no external CA.** Namespaced `certificates` are readable; the
+`clusterissuer` resource is readable cluster-wide. So TLS on the manager means: a self-signed
+certificate, renewed by cert-manager, trusted by whatever is told to trust it.
+
+The app therefore serves **two listeners**: `:8080` HTTP and `:8443` HTTPS from the mounted
+`cmux-manager-web-tls` Secret. Port `:8080` answers `/healthz`, `/readyz` and `/metrics`
+directly and 308-redirects everything else to `https://`.
+
+The redirect target has one subtlety worth writing down, because the two ingress paths reach the
+container on the *same* port. The LoadBalancer maps `80 → 8080`; the metrics ClusterIP maps
+`8080 → 8080`; kubelet probes hit `8080` too. The container cannot tell them apart by its own
+listen port. So the redirect is derived from the **`Host` header**: take the hostname, strip any
+port, and emit `https://<hostname>/` with no port. On the LB path that is correct because the LB
+publishes 443; on the in-cluster path it is correct because the Service the browser would use is
+`cmux-manager-web.ade-sandbox.svc` on 443. The rule that would *not* work is "append `:8443` when
+the request arrived on 8080" — the container has no such signal.
+
+The three always-open paths are the same three that make the probes work (§6.4) — the redirect must
+not fire on them, or the kubelet's probe follows it and the pod never goes Ready.
+
+### 7.2 Trusting it
+
+| Audience | What happens | Fix |
+|---|---|---|
+| A person on the LAN, first visit | Browser interstitial (`NET::ERR_CERT_AUTHORITY_INVALID`) | Click through once per host, per profile. It recurs on cert renewal only if the profile caches the exception |
+| A person who wants it clean | Install the CA once | The **freeidp repo ships `freeidp-ca.pem` at its root**; import it into the OS/browser trust store. This is the "trust the freeidp CA once" option and it covers freeidp *and* the manager with one import |
+| The app itself talking to freeidp | `oidc.ca_file` → `/etc/cmxweb/freeidp/freeidp-ca.pem` | Already wired in §6.3. Go's default `https://10.10.111.140` would fail the chain, so the CA file is not optional |
+| Prometheus scraping `:8080` | Plain HTTP on the ClusterIP | No TLS involved on the scrape path at all |
+
+The self-signed cert is the right answer here rather than a wart to apologise for, because the
+alternative — a real CA — needs either an ACME resolver against a public domain the cluster does
+not have, or an internal CA nobody has stood up. Both are cluster-level projects, not app-level
+ones.
+
+### 7.3 The v2 alternative
+
+Put the manager behind the cluster's **rev-proxy** (already in the registry as `rev-proxy` and
+`rev-proxy-importer`, with jobs `ai-api-gateway/rev-proxy-direct` and `rev-proxy-service` in
+Prometheus) or a real ingress hostname, the way `link-manager` does it: an Ingress
+`link-manager-ingress`, class `<none>`, host `links.company.com`, port 80, sitting *beside* its
+LoadBalancer. Under a hostname with a real certificate, the redirect is clean, the browser warning
+disappears, and the IP-SAN question in §6.5 stops mattering. Record it as the v2 exposure option;
+do not build it now, because there is no usable Gateway in any listable namespace today.
+
+---
+
+## 8. Config & secrets wiring
+
+### 8.1 Precedence
+
+**CLI flags > `CMXW_*` environment > `config.yaml` > built-in defaults.** This is the documented
+convention carried over from the sibling (`R11.8`), and each level earns its place: flags for a
+one-off `kubectl run` override, env for the manifest, the file for everything an operator edits
+without rebuilding, defaults for the thing nobody set.
+
+Env names are `CMXW_` + the upper-snake path of the key, with `_` replacing `.`:
+
+| Key in `config.yaml` | Env var |
+|---|---|
+| `listen.http` | `CMXW_LISTEN_HTTP` |
+| `auth.mode` | `CMXW_AUTH_MODE` |
+| `auth.oidc.issuer` | `CMXW_AUTH_OIDC_ISSUER` |
+| `kube.namespace` | `CMXW_KUBE_NAMESPACE` |
+| `prometheus.base_url` | `CMXW_PROMETHEUS_BASE_URL` |
+| `log.level` | `CMXW_LOG_LEVEL` |
+| `lease.ttl` | `CMXW_LEASE_TTL` |
+
+### 8.2 Which key lives where
+
+| Key | Home | Why there |
+|---|---|---|
+| `listen.*`, `log.level`, `log.format`, `prometheus.*`, `lease.ttl` | ConfigMap `cmux-manager-web-config` | Operator-editable, not sensitive, benefits from `kubectl edit` |
+| `auth.oidc.issuer`, `auth.oidc.client_id`, `auth.oidc.scopes`, `auth.local_enabled` | ConfigMap | Public configuration. The issuer must be the IP form `https://10.10.111.140` |
+| `auth.oidc.client_secret_file` | ConfigMap (a *path*) | The path is config; the value is a Secret |
+| `admin-username`, `admin-password`, `oidc-client-secret`, `admin-token` | Secret `cmux-manager-web-auth` | Credentials |
+| `freeidp-ca.pem` | ConfigMap `freeidp-ca` | Public material; shared with anything else that talks to freeidp |
+| `kube.token`, `kube.ca.crt` | Projected volume | Per-pod, 1-hour bound (§1.4) |
+
+Rules that keep the two from blurring:
+
+- **The ConfigMap is never `envFrom`'d.** It has exactly one key, `config.yaml`, and it is mounted
+  with an explicit `items:` entry. `envFrom` on a file-bearing key is what produces the kubelet's
+  `InvalidVariableNames` warning, and this namespace already has the exhibit: `ade-agent-files`
+  carries `codex-config.toml`, `claude-settings.json` and `mcp.json` as ConfigMap keys.
+- **Secrets are referenced by path, never by env.** Every credential is a `secret:` volume mount
+  read with `defaultMode: 0400`, and the config file names the path. An env-borne password is
+  visible in `kubectl describe pod`, in `/proc/<pid>/environ` to anything with `SYS_PTRACE`, and
+  in every crash-dump tool that reads the pod spec. A file at mode `0400` owned by uid 65532 is
+  readable only by the process.
+- **An empty Secret key disables its feature.** `admin-token: ""` means the bearer path is off.
+  The alternative — omit the key — makes the app's behaviour depend on which keys happen to exist,
+  and `secretKeyRef` with `optional: false` would block the pod instead of degrading.
+
+---
+
+## 9. Build & publish from inside the sandbox
+
+### 9.1 There is no build tooling in the pod
+
+Verified by absence: `docker`, `podman`, `buildah`, `kaniko`, `buildctl`, `nerdctl`, `crane`,
+`skopeo`, `oras` are **all** absent from `cmux-dev-0`. `/usr/local/bin` holds only `bun`, `cmux`,
+`cmux-entrypoint.sh`, `cmuxd-remote`, `gh`, `helm`, `kubectl`. Go 1.26.8 is present.
+
+So the build path is the **`kaniko-builds` skill**: a Job created through the Kubernetes API,
+running `gcr.io/kaniko-project/executor:v1.24.0` (pinned), which reads the Dockerfile, executes
+the stages in a userspace container, and pushes straight to the registry. `scripts/kaniko-build.sh`
+renders the Job and `kubectl apply`s it:
+
+```bash
+#!/usr/bin/env bash
+# scripts/kaniko-build.sh — build and push cmxweb from inside the sandbox.
+#
+# Why a Job and not a CLI: nothing in the pod can build an image (§9.1), and kaniko is the only
+# build tool in this cluster that needs neither a daemon nor a privileged node agent. The Job
+# talks to 10.10.111.134:5000 directly over plain HTTP.
+#
+# --snapshot-mode=redo is required when the build context comes off the RWO workspace PVC: the
+# default `fs` mode reads the whole tree into memory, and the workspace is tens of gigabytes.
+#
+# The pod is pinned to cmux-dev-0's node because the context lives on a ReadWriteOnce PVC that
+# is only attached there. That pin is a BUILD constraint; it must not appear in the runtime
+# Deployment (§6.4 has no nodeSelector).
+set -euo pipefail
+
+NODE="${NODE:-um760-1}"
+REGISTRY="${REGISTRY:-10.10.111.134:5000}"
+REPO="${REPO:-ade-sandbox/cmux-manager-web}"
+TAG="${TAG:-dev}"
+VERSION="${VERSION:-$(git describe --tags --always --dirty)}"
+COMMIT="${COMMIT:-$(git rev-parse HEAD)}"          # full SHA, never --short (sha-check)
+KANIKO_IMAGE="${KANIKO_IMAGE:-gcr.io/kaniko-project/executor:v1.24.0}"
+
+cat <<YAML | kubectl apply -f -
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cmxweb-kaniko-${TAG}
+  namespace: ade-sandbox
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: Never
+      nodeName: ${NODE}
+      containers:
+        - name: executor
+          image: ${KANIKO_IMAGE}
+          args:
+            - "--dockerfile=Dockerfile"
+            - "--context=dir:///workspace/src"
+            - "--destination=${REGISTRY}/${REPO}:${TAG}"
+            - "--label=org.opencontainers.image.revision=${COMMIT}"
+            - "--label=org.opencontainers.image.version=${VERSION}"
+            - "--snapshot-mode=redo"
+            - "--single-snapshot"
+          env:
+            - {name: TARGETOS,   value: linux}
+            - {name: TARGETARCH, value: amd64}
+            - {name: VERSION,    value: "${VERSION}"}
+            - {name: COMMIT,     value: "${COMMIT}"}
+          volumeMounts:
+            - {name: src, mountPath: /workspace/src, readOnly: true}
+            # kaniko writes its cache and layers here; the default /cache is a volume it
+            # creates itself, which needs a dynamic PV. Point it at the workspace instead.
+            - {name: cache, mountPath: /cache}
+      volumes:
+        - name: src
+          persistentVolumeClaim: {claimName: workspace-cmux-dev-0}
+        - name: cache
+          persistentVolumeClaim: {claimName: workspace-cmux-dev-0, subPath: kaniko-cache}
+YAML
+```
+
+`--single-snapshot` matters for reproducibility: without it the tree can change mid-build and the
+pushed layers are a blend of two states. `--compression-level` defaults to best; the resulting
+static binary plus an embedded SPA lands the image in the low tens of megabytes either way.
+
+### 9.2 The registry lies about blobs it has lost
+
+**Documented failure mode, verified.** The registry at `10.10.111.134:5000` runs
+`storage.cache.blobdescriptor: inmemory`. If blob *data* is removed underneath it — a
+`garbage-collect`, or a push that died on a full disk — then:
+
+```
+HEAD /v2/<repo>/blobs/sha256:<digest>   →  200 OK, Content-Length: <the original size>
+```
+
+…for a blob that is gone. `buildx` trusts the `200`, skips the upload (it believes the blob is
+already mounted), pushes the manifest, and **exits 0 having published nothing recoverable**. The
+manifest points at a missing blob. Pulls then fail with:
+
+```
+short read: expected 4194304 bytes but got 0
+```
+
+The trap is that the *push* looks successful. The only signal is the pull.
+
+### 9.3 The `ReadWriteOnce` restart deadlock
+
+The registry's backing PVC is `ReadWriteOnce`. If you try the obvious recovery —
+`kubectl -n <registry-ns> rollout restart deploy/local-registry` — the new pod is scheduled
+alongside the old one, both want the same RWO volume, and the rollout **deadlocks**: the old pod
+never terminates (it holds the volume, and a `RollingUpdate` will not remove it until the new one
+is Ready), the new pod sits in `Pending`. You must delete the old pod explicitly:
+
+```bash
+REG_NS=<registry-namespace>            # the ns holding deploy/local-registry
+kubectl -n "$REG_NS" get deploy local-registry -o jsonpath='{.spec.template.spec.volumes[*].persistentVolumeClaim.claimName}{"\n"}'
+kubectl -n "$REG_NS" delete pod -l app=local-registry --wait=true   # NOT rollout restart
+kubectl -n "$REG_NS" wait --for=condition=Ready pod -l app=local-registry --timeout=180s
+```
+
+The same shape applies to any RWO-backed pod in this cluster with `strategy: RollingUpdate` and
+`maxSurge > 0`; it is not specific to the registry, but the registry is where it bites.
+
+### 9.4 Verifying a published blob
+
+Before believing a push, check the blob the *way a pull does* — a ranged read, not a `HEAD`:
+
+```bash
+REPO=ade-sandbox/cmux-manager-web
+REG=10.10.111.134:5000
+ACCEPT='Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+
+# 1. Manifest: does it resolve, and what digests does it name?
+curl -sfL "http://$REG/v2/$REPO/manifests/dev" -H "$ACCEPT" -o /tmp/manifest.json
+
+# 2. Config blob + every layer blob, read for real rather than asked about.
+#    `size_download` is what the registry actually sent; head_len is what it claimed.
+python3 - <<'PY' > /tmp/digests.txt
+import json
+m = json.load(open('/tmp/manifest.json'))
+print(m['config']['digest'])
+for l in m.get('layers', []):
+    print(l['digest'])
+PY
+
+while read -r d; do
+  head_len=$(curl -sI  "http://$REG/v2/$REPO/blobs/$d" \
+             | tr -d '\r' | awk 'tolower($1) ~ /^content-length/ {gsub("\r",""); print $2}')
+  got=$(curl -sL -o /dev/null -w '%{size_download}' "http://$REG/v2/$REPO/blobs/$d")
+  [ "$head_len" = "$got" ] && verdict=ok || verdict="MISMATCH (claimed $head_len, got $got)"
+  printf '%s  %s\n' "$d" "$verdict"
+done < /tmp/digests.txt
+```
+
+No `crane`, `skopeo` or `oras` in the pod, so the manifest comes from `curl` (step 1) or from
+whatever the kaniko Job left in the workspace. A full `GET` returning `0` bytes while `HEAD` claims
+a size **is** the lying-cache signature: delete the registry pod per §9.3, let it come back clean,
+re-push, and re-run this loop — the loop is the only thing that distinguishes a real push from a
+successful-looking one. Clearing the blob-descriptor cache is
+**not repo-scoped** — the `inmemory` cache is per-registry-process, so every image in the catalog
+loses its cache entries at once and the first push of each of them after the restart re-uploads.
+
+---
+
+## 10. Apply order
+
+Ordering constraints and the failure each one prevents.
+
+| # | Object | Prevents |
+|---|---|---|
+| 1 | `ServiceAccount cmux-manager-web` | The Deployment referencing a ServiceAccount that does not exist. The pod stays in `CreateContainerConfigError` with `serviceaccount "cmux-manager-web" not found` and no container is ever created |
+| 2 | `Role cmux-manager-web` | The RoleBinding's `roleRef` dangling. `kubectl apply` accepts it; the pod starts and every API call 403s, which reads as an app bug rather than a missing Role |
+| 3 | `RoleBinding cmux-manager-web` | The inverse of #2: an identity with no permissions. Same symptom as #1 — 403s that look like an RBAC-proxy or informer bug |
+| 4 | `ConfigMap cmux-manager-web-config` | The `configMap` volume missing → `MountVolume.SetUp failed`, pod `Pending`, and `args: --config /etc/cmxweb/config/config.yaml` pointing at nothing |
+| 5 | `Secret cmux-manager-web-auth` | Same `MountVolume` failure for the auth mount; the app cannot start in either mode |
+| 6 | `ConfigMap freeidp-ca` | The TLS/OIDC CA mount missing. `FailedMount`, and OIDC discovery fails the chain in a way that looks like a freeidp outage |
+| 7 | **`Certificate cmux-manager-web-tls`** — and wait for `status.ready=True` | The `tls` volume references `cmux-manager-web-tls`, which **cert-manager creates**, not `kubectl apply`. Applied together with the Deployment, the first pod mounts a Secret that does not exist yet. It self-heals in seconds, but you get a `Pending` pod and a confusing event as the record of it |
+| 8 | **`Service cmux-manager-web`** — before the workload | See below |
+| 9 | `Service cmux-manager-web-metrics` | Prometheus has no target until it does; harmless either way, so it can go before or after #8 |
+| 10 | `Deployment cmux-manager-web` | — |
+
+**Why the Service precedes the workload.** The reference repo's Orca advertises its pairing
+address at startup and needs the LoadBalancer IP already assigned when it does; the StatefulSet
+hardcodes `ORCA_PAIRING_ADDRESS: 10.10.111.138` to paper over exactly that ordering problem, and
+it is the wart §6.5 names. Apply the Service first, MetalLB assigns the IP, and by the time any
+pod starts the address exists and can be *discovered* rather than guessed. A LoadBalancer with no
+endpoints is a fine state — MetalLB announces it, connections refuse rather than black-hole. The
+same reasoning is what lets the manager render its own address instead of hardcoding one, which is
+the difference between this manifest and the one it is fixing.
+
+**Why #7 comes before #10 and #8 is allowed after it.** #7 is a hard dependency (a volume that
+cannot be set up blocks container creation). #8 is a soft one (an endpoint-less Service does not
+block anything). Where they conflict, #7 wins — so the sequence applies the Certificate, waits for
+Ready, then applies both Services and the Deployment.
+
+```bash
+kubectl apply -f deploy/plain-yaml/00-rbac.yaml          # SA, Role, RoleBinding
+kubectl apply -f deploy/plain-yaml/10-config.yaml        # both ConfigMaps + the auth Secret
+kubectl -n ade-sandbox wait --for=condition=Ready \
+  certificate/cmux-manager-web-tls --timeout=120s         # cert-manager sets this
+kubectl apply -f deploy/plain-yaml/20-service.yaml       # LB first: the IP must exist
+kubectl -n ade-sandbox get svc cmux-manager-web \
+  -o jsonpath='{.status.loadBalancer.ingress[0].ip}{"\n"}'   # record it; feeds §6.5's IP SAN
+kubectl apply -f deploy/plain-yaml/30-deployment.yaml
+```
+
+---
+
+## 11. Runbook
+
+### 11.1 Roll the manager
+
+```bash
+kubectl -n ade-sandbox rollout restart deploy/cmxweb           # same digest, fresh pods
+kubectl -n ade-sandbox rollout status deploy/cmxweb --timeout=120s
+```
+
+Or move the version — the normal path, because the Deployment pins a **digest**, not a tag
+(§3's rationale: the registry has a mutable tag space and a documented lying-cache failure, so a
+tag in a manifest is a promise the registry can break):
+
+```bash
+make push-local TAG=v0.1.1                                      # §9.1
+# The pushed digest comes out of the kaniko Job's own log; kaniko writes one line per stage and
+# names the manifest it pushed. (When the image is built on the dev machine instead — `make
+# image` — the equivalent is `docker buildx imagetools inspect <repo>:v0.1.1`.)
+DIGEST=$(kubectl -n ade-sandbox logs "job/cmxweb-kaniko-v0.1.1" \
+         | sed -n 's/.*[[:space:]]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1)
+test ${#DIGEST} -eq 71 || { echo "no digest parsed from the kaniko log"; exit 1; }
+
+make render CMXW_IMAGE=10.10.111.134:5000/ade-sandbox/cmux-manager-web@$DIGEST
+kubectl apply -f deploy/plain-yaml/30-deployment.yaml
+kubectl -n ade-sandbox rollout status deploy/cmxweb
+```
+
+The digest is committed back into `deploy/plain-yaml/`, which is why `render-check` exists: a
+roll done by hand without re-rendering leaves the *manifest* on the old digest while
+`CHANGELOG.md` claims the new one.
+
+### 11.2 Pin to a digest
+
+`30-deployment.yaml.tmpl` carries `image: __IMAGE__`. Pin once, by digest, and thereafter the
+tag is documentation:
+
+```bash
+kubectl -n ade-sandbox patch deploy cmxweb --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:<digest>"}]'
+```
+
+Verify what is actually running — the binary reports its own stamped commit, and `cmxweb_build_info`
+exposes the same pair to Prometheus ([observability](observability.md#1-the-self-metrics-surface)):
+
+```bash
+kubectl -n ade-sandbox exec deploy/cmxweb -- /usr/local/bin/cmxweb version
+# (distroless: no shell, so use the binary directly — kubectl exec needs no shell)
+```
+
+### 11.3 Rotate the admin credential
+
+```bash
+# Read the current value FIRST. This is not reconnaissance: it becomes the `before` field of the
+# audit event ([observability §6.2](observability.md#62-audit-events)), and the audit record is
+# the only copy of the old password that exists after the patch. Nothing else backs up Secret.
+kubectl -n ade-sandbox get secret cmux-manager-web-auth -o jsonpath='{.data.admin-password}' | base64 -d
+PW=$(openssl rand -base64 33)
+kubectl -n ade-sandbox patch secret cmux-manager-web-auth --type=merge \
+  -p "$(printf '{"stringData":{"admin-password":"%s"}}' "$PW")"
+kubectl -n ade-sandbox rollout restart deploy/cmxweb
+```
+
+The first step prints a live credential to the terminal *and into your shell history*, which is
+the whole cost of a recoverable `before` field — worth paying once per rotation, not worth
+avoiding by writing the old value to a file. The restart is not cosmetic. A `secretKeyRef`- or file-mounted secret *does* update on disk
+(eventually, on the kubelet's sync period), but the app reads it once at startup into memory and
+`local_enabled` credentials are verified against that in-memory copy. Without the restart, the old
+password keeps working for up to the sync period and the two answers differ depending on which pod
+you hit — the classic split-brain credential rotation. Same procedure for `oidc-client-secret`.
+
+### 11.4 Rotate the OIDC client secret
+
+Two routes, both valid against this freeidp:
+
+```bash
+# Route 1: the CRD. Authoritative, survives a freeidp restart.
+kubectl -n freeidp get oauthclients.freeidp.io cmux-manager-web -o yaml
+kubectl -n freeidp edit oauthclients.freeidp.io cmux-manager-web     # client_secret
+```
+
+```bash
+# Route 2: RFC 7591 dynamic registration. POST /register needs scope freeidp.register,
+# and TLS is self-signed, so this needs the CA.
+curl -sSk --cacert freeidp-ca.pem \
+  -H 'Content-Type: application/json' \
+  -d '{"client_name":"cmux-manager-web","redirect_uris":["https://10.10.111.143/oidc/callback"],
+       "token_endpoint_auth_method":"client_secret_post","grant_types":["authorization_code","refresh_token"],
+       "response_types":["code"]}' \
+  https://10.10.111.140/register
+```
+
+Then write the new secret into `cmux-manager-web-auth` and restart per §11.3. Register a
+*second* client, cut over, and delete the old one if you want zero downtime — freeidp's
+`response_types_supported: [code]` and `code_challenge_methods_supported: [S256]` mean the cutover
+is a redirect-URI change plus a secret change, and nothing in the PKCE flow depends on which
+client issued it.
+
+### 11.5 Scale to 0 — what survives and what resets
+
+```bash
+kubectl -n ade-sandbox scale statefulset cmux-dev --replicas=0
+```
+
+| Survives | Resets |
+|---|---|
+| `workspace-cmux-dev-0`, the 120Gi `iscsi-ext4` PVC — **not deleted**, and nothing deletes it on STS scale-down | `$HOME` outside the workspace mount: any package installed into `/usr/local`, any `~/.bashrc` edit outside a mounted ConfigMap |
+| The StatefulSet object and its spec | Running `cmuxd-remote` / `orca` processes; the LoadBalancer keeps its IP but has no endpoints |
+| Every Secret and ConfigMap in `ade-sandbox` | In-pod tmp state, `/tmp`, and any lease file written under a non-PVC path (v1.1) |
+| `cmux-dev`'s ServiceAccount token | The `kubectl exec` session and any open xterm.js terminal |
+
+Scale-to-0 **keeps the PVC**; deleting the StatefulSet **does not delete the PVC either** —
+`persistentVolumeClaimRetentionPolicy` defaults to `Retain`/`Retain` for both `whenDeleted` and
+`whenScaled` when unset. Which is precisely why §12's hazard is not symmetric with intuition: the
+PVC usually outlives everything that references it, and only its *own* deletion triggers
+`reclaimPolicy: Delete`.
+
+Wake it with `--replicas=1`. Expect the pod to land on a different node than before —
+`cmux-dev-0` was on `um760-1`, `orca-dev-0` on `k8s-ctrl`, and an RWO iscsi volume re-attaches
+wherever the scheduler puts the pod.
+
+### 11.6 `ssh-keygen -R` after a sandbox pod replacement
+
+The reference repo's manual step list includes removing the stale host key after a rollout, and
+the entry is written in the bracketed-port form:
+
+```bash
+ssh-keygen -R '[10.10.111.139]:2222'
+```
+
+**Both halves of that syntax are load-bearing.** `ssh-keygen` keys `known_hosts` entries by
+`[hostname]:port`, so dropping the brackets (`ssh-keygen -R 10.10.111.139:2222`) matches nothing
+and `known_hosts` still holds the old key — the next connection fails with
+`REMOTE HOST IDENTIFICATION HAS CHANGED`. And the brackets **must be quoted**: unquoted, the shell
+treats `[...]` as a pathname-expansion character class, and depending on the shell and the
+directory it either expands to something else entirely or errors. Single quotes, always. When the
+manager runs this for the user after a roll, it must build the argument as
+`ssh-keygen -R '[<ip>]:<port>'` with the quotes intact — a naive `exec` with a slice array drops
+them and reproduces the original bug through the UI.
+
+---
+
+## 12. Teardown
+
+### 12.1 What is safe to delete
+
+| Object | Safe? | Note |
+|---|---|---|
+| `deploy/cmxweb`, `svc/cmxweb`, `svc/cmxweb-metrics` | Yes | The manager owns no volume. `kubectl delete -f deploy/plain-yaml/` removes all of it |
+| `Role` / `RoleBinding` / `ServiceAccount cmux-manager-web` | Yes | Nothing else references them |
+| ConfigMap + Secret `cmux-manager-web-*` | Yes | Owned entirely by this project |
+| `Certificate cmux-manager-web-tls` + Secret of the same name | Yes | Deleting the Certificate deletes the Secret; cert-manager recreates both on re-apply |
+| `deploy/grafana/` dashboard, the `ServiceMonitor` | Yes | Both are additive |
+
+### 12.2 What is not
+
+| Object | Why |
+|---|---|
+| **`pvc/workspace-cmux-dev-0`** | `reclaimPolicy: Delete`, 120Gi, `~/workspace` — **a careless `kubectl delete pvc` wipes a developer's entire workspace, immediately and irreversibly.** `allowVolumeExpansion: true` says nothing about safety |
+| `pvc/workspace-orca-dev-0` | Same, 120Gi |
+| `secret/ade-agent-keys`, `cmux-ssh-key`, `cmux-ssh-host-key` | Not the manager's, but the manager *patches* `cmux-ssh-key` (§6.2), so a teardown that deletes the manager and the keys together takes out the sandboxes' access too |
+| `configmap/ade-agent-env`, `ade-agent-files`, `claude-*` | Mounted into the session pods by the reference repo |
+| `svc/cmux` (`10.10.111.139`), `svc/orca` (`10.10.111.138`) | The pairing endpoints. Deleting them releases two MetalLB addresses back to `serv-net` |
+| `statefulset/cmux-dev`, `statefulset/orca-dev` | The sandboxes themselves. Deleting them leaves the PVCs orphaned-but-intact |
+
+### 12.3 The design consequence
+
+A management UI that can delete things is the reason the teardown hazard above is *new* rather
+than merely long-standing. Two rules follow, and they are requirements on the app rather than
+notes for an operator:
+
+1. **The manager must have no path to `delete pvc` at all.** Not gated by role — absent. The RBAC
+   Role in §6.2 grants `persistentvolumeclaims: [get list watch]` and no `delete`, which is why
+   the app *cannot* do it even if the handler is written by accident. The destructive verbs it
+   holds are `pods/exec create`, `pods delete`, `statefulsets patch/update`,
+   `statefulsets/scale`, `secrets patch/update`. Note that `pods delete` and
+   `secrets patch/update` are each individually dangerous — a `pods delete` on a *wrong*
+   namespace is recoverable (the StatefulSet recreates it) and a `secrets patch` on
+   `ade-agent-keys` is not obviously so — so the Role is namespaced to `ade-sandbox` and no
+   cluster-wide grant exists to widen it by mistake.
+2. **The UI must name the resource it is about to destroy.** Restart and roll are reversible by
+   definition. `scale 0` and `secret patch` are reversible only if you know what the value was.
+   So the confirmation step shows the session name, the runtime, the PVC name and size, the
+   current spec digest, and requires the resource name typed back for the non-reversible verbs —
+   the same affordance the `kubectl`-adjacent tools converge on, and the one [ux](ux.md) should
+   specify per-verb rather than per-dialog. And the audit event (§12 of
+   [observability](observability.md#6-telemetry-beyond-metrics)) records the *pre-change* value,
+   not just the fact of the change, so a bad rotation is recoverable from the log rather than
+   from backup.
+
+The corollary worth writing down: `reclaimPolicy: Delete` is correct for the sandboxes — you want
+the volume gone when the sandbox is deliberately removed — and it is *dangerous* exactly when
+someone removes the sandbox by accident. The policy is right and the UI is the guard rail. Do not
+"fix" it by switching the StorageClass to `Retain`; switch the UI's expectations.
+
+---
+
+## Open items
+
+| Item | State |
+|---|---|
+| Pin the three Dockerfile digests against this repo's build date | TODO(M2); Renovate owns it after |
+| `CMXW_LB_IP` for the Certificate's `ipAddresses` SAN | Unknown until the Service exists; filled from the prior release's `kubectl get svc` (§10.3) |
+| `freeidp-ca` ConfigMap — seed from the freeidp repo root or from a Secret | Seeding path undecided; content is fixed |
+| Resource requests/limits in §6.4 | `(recommended)` — tune from measured `container_memory_working_set_bytes` after the first heavy log tail |
+| `chart/` + `index.yaml` GitHub-Pages packaging | Deferred; the sibling repo's path, worth it only when profiles exist |
+| Rev-proxy / real ingress hostname as the v2 exposure | Recorded in §7.3, not built |
+| HA (2 replicas) and the leader-election question for the lease issuer | v1.1 |
+| `statefulsetpvcretentionPolicy` on the session StatefulSets | Currently unset (defaults to `Retain`/`Retain`); a deliberate `Delete` policy is a sandbox-lifecycle decision the reference repo owns, not this one |

@@ -1,0 +1,37 @@
+# Go
+/bin/
+/dist/
+*.test
+*.out
+coverage.txt
+vendor/
+
+# Node — but NOT web/dist: that is a committed artifact so the Dockerfile and the
+# CI image job need no Node toolchain (docs/deployment.md §2, §5.2). The negation
+# below must stay ahead of any future `dist/` rule.
+node_modules/
+npm-debug.log*
+.yarn/
+.pnpm-store/
+.vite/
+!.gitignore
+
+# web/dist is committed on purpose; keep it visible if a future rule ever hides it.
+!web/dist/
+!web/dist/**
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Local env — never commit credentials; the local-credential fallback comes from a
+# Secret in-cluster (docs/architecture.md §5), not from a file in the repo.
+.env
+.env.*
+!.env.example
+
+# Local-only Claude settings
+.claude/settings.local.json

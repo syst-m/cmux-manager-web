@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Overview (mobile, dark)</title>
+<link rel="stylesheet" href="mockups.css">
+</head>
+<body>
+<div class="phone-stage">
+
+  <div class="phone">
+    <div class="notch"></div>
+    <div class="phone-screen">
+
+      <div class="m-topbar">
+        <div class="brand">
+          <div class="mark">cm</div>
+          <div class="brand-name">cmux</div>
+        </div>
+        <a class="icon-btn" href="#">⋯</a>
+      </div>
+
+      <div class="m-body">
+        <div class="m-title">Overview</div>
+
+        <div class="m-statgrid">
+          <div class="stat">
+            <div class="label">All</div>
+            <div class="value">4</div>
+          </div>
+          <div class="stat">
+            <div class="label">Running</div>
+            <div class="value">3</div>
+          </div>
+          <div class="stat tone-warning">
+            <div class="label">Attention</div>
+            <div class="value">1</div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:var(--s-3) var(--s-4)">
+          <div class="card-head" style="margin-bottom:0">
+            <span class="chip chip-drift">⚠ 2 drifts</span>
+            <span class="link">Review →</span>
+          </div>
+        </div>
+
+        <div class="card" style="padding:var(--s-3) var(--s-4)">
+          <div class="card-head">
+            <h3>Needs attention</h3>
+            <span class="link">All 4 →</span>
+          </div>
+          <div class="inbox-row" style="border:0;padding:var(--s-2) 0;border-radius:0">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="who">orca-dev-0</span>
+            <span class="when">idle 2h</span>
+          </div>
+          <div class="inbox-row" style="border:0;padding:var(--s-2) 0;border-radius:0;border-top:1px solid var(--border)">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="who">brave-otter-0</span>
+            <span class="when">14:02</span>
+          </div>
+        </div>
+
+        <div class="m-tabs" style="padding:0">
+          <a href="overview-mobile.html" aria-current="page">Machines</a>
+          <a href="overview-mobile.html">Groups</a>
+          <a href="overview-mobile.html">Archived</a>
+        </div>
+
+        <article class="mcard">
+          <div class="mcard-top">
+            <span class="dot dot-running"><span class="glyph"></span></span>
+            <span class="name">cmux-dev-0</span>
+            <span class="more">›</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">cmux</span><span class="ver">v0.65.2.2</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter ok"><i style="width:31%"></i></span><span class="v">12m / 4</span></div>
+            <div class="row"><span>Mem</span><span class="meter ok"><i style="width:31%"></i></span><span class="v">4.9/16Gi</span></div>
+          </div>
+        </article>
+
+        <article class="mcard">
+          <div class="mcard-top">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="name">orca-dev-0</span>
+            <span class="more">›</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">orca</span><span class="ver">v1.4.1</span>
+            <span class="chip chip-drift">⚠ 1</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter warn"><i style="width:62%"></i></span><span class="v">2.5 / 4</span></div>
+            <div class="row"><span>Mem</span><span class="meter warn"><i style="width:71%"></i></span><span class="v">5.7/8Gi</span></div>
+          </div>
+        </article>
+
+        <article class="mcard is-paused">
+          <div class="mcard-top">
+            <span class="dot dot-paused"><span class="glyph"></span></span>
+            <span class="name">brave-otter-1</span>
+            <span class="more">›</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">cmux</span><span class="ver">v0.65.2.2</span>
+            <span>· Paused</span>
+          </div>
+        </article>
+
+      </div>
+
+      <nav class="tabbar">
+        <a href="overview-mobile.html" aria-current="page"><span class="ico">◧</span>Overview</a>
+        <a href="overview-mobile.html"><span class="ico">▤</span>Machines</a>
+        <a href="attention-mobile.html"><span class="ico">⚠<span class="badge">2</span></span>Attention</a>
+        <a href="overview-mobile.html"><span class="ico">◐</span>You</a>
+      </nav>
+
+    </div>
+  </div>
+
+  <div class="mockup-note inline">mockup · Overview · 390px · dark<button class="theme-toggle">Light</button></div>
+</div>
+<script src="mockups.js"></script>
+</body>
+</html>
