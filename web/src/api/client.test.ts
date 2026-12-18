@@ -139,8 +139,8 @@ const EXPECT: Expectation[] = [
   // consumed by the redirect chain — neither is fetchable from the SPA.
   { method: 'loginUrl', verb: 'GET', specPath: '/login', path: '/login', ts: 'string', idem: false, dry: false, noFetch: true },
   { method: 'loginLocal', verb: 'POST', specPath: '/api/v1/login/local', path: '/api/v1/login/local', ts: 'LoginResult', idem: false, dry: false, noCsrf: true },
-  // B1: the spec has no whoami path. The row asserts that absence, so adding
-  // `GET /api/v1/me` to openapi.yaml turns this into a normal row.
+  // §2.7, index row 39: whoami. WP8 added `GET /api/v1/me` to openapi.yaml,
+  // so the B1 tripwire this row used to assert is gone and the row is normal.
   { method: 'me', verb: 'GET', specPath: '/api/v1/me', path: '/api/v1/me', ts: 'User', idem: false, dry: false },
   // §3 row 4.
   { method: 'version', verb: 'GET', specPath: '/api/v1/version', path: '/api/v1/version', ts: 'VersionInfo', idem: false, dry: false },
@@ -262,12 +262,6 @@ describe('api/client.ts against api/openapi.yaml', () => {
 
   it('every row is a real operation, with the response type the spec names', () => {
     for (const e of EXPECT) {
-      // B1: /api/v1/me is the one URL the spec does not have yet. Assert the
-      // absence so the row flips to a normal one when M3 adds it.
-      if (e.specPath === '/api/v1/me') {
-        expect(spec.paths['/api/v1/me'], `${e.method}: the spec gained /api/v1/me — update this row`).toBeUndefined();
-        continue;
-      }
       const declared = specSchema(e.specPath, e.verb);
       expect(declared, `${e.verb} ${e.specPath} → ${e.ts}`).not.toBe('MISSING-OPERATION');
       expect(declared, `${e.verb} ${e.specPath} → ${e.ts}`).not.toBe('MISSING-RESPONSE');

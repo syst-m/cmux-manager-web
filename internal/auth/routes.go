@@ -52,7 +52,7 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: every path in api/openapi.yaml's 45, plus the two SPA routes the
+// Default returns the v1 table: every path in api/openapi.yaml's 46, plus the two SPA routes the
 // spec does not describe (`/` and `/assets/*` serve the embedded bundle, not JSON).
 //
 // The group assignment follows api.md §2.1's table with one documented addition: /login and
@@ -88,6 +88,9 @@ func Default() Table {
 		// --- app: auth ---------------------------------------------------------------------
 		// POST /api/v1/login/local establishes the credential, so it cannot require one.
 		{Method: http.MethodPost, Path: "/api/v1/login/local", Group: GroupApp},
+		// GET /api/v1/me is the whoami read (api.md §2.7, index row 39): every authenticated
+		// role passes — a credential always resolves to at least read-only.
+		{Method: http.MethodGet, Path: "/api/v1/me", Group: GroupApp, Role: RoleReadOnly},
 		{Method: http.MethodGet, Path: "/api/v1/version", Group: GroupApp, Role: RoleReadOnly},
 
 		// --- app: sessions -----------------------------------------------------------------

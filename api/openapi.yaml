@@ -1664,6 +1664,34 @@ paths:
           description: Concurrent terminal limit (default 2/subject) — or close code 4409.
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
 
+  # ── identity (row 39) — whoami (§2.7) ─────────────────────────────────────
+
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: Whoami — the caller's own user.
+      description: >-
+        §2.7. The authenticated subject — cookie session or Bearer token —
+        projected onto components.schemas.User: the same schema UserListResponse's
+        items name, not a second, whoami-only user type. The SPA's identity read
+        before first render. Index row 39, appended at the end of the index
+        rather than beside the auth rows: the insertion did not renumber §3's
+        table or the 48 x-index-row back-pointers (WP8).
+      x-index-row: 39
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Auth]
+      responses:
+        "200":
+          description: The caller's User.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        "401": {description: No/invalid credentials (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
 # --- Components ------------------------------------------------------------------
 
 components:

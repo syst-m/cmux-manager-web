@@ -23,7 +23,7 @@
 //	sessions.go    the 17 session paths (api.md §4)
 //	config.go      the namespace config surface (api.md §4.9-4.11)
 //	leases.go      the v1.1 lease endpoints (api.md §8.2)
-//	users.go       users and API tokens (api.md §9)
+//	users.go       users and API tokens (api.md §9), and §2.7's whoami
 //	audit.go       the audit log (api.md §10)
 //	query.go       the Prometheus proxy (api.md §11)
 //	ws.go          the three WebSocket streams (api.md §13)
@@ -156,7 +156,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.Handler
 // already wrapped with its group's auth gate and its metrics.
 //
 // Register validates this map against the table at startup, so the two cannot drift in either
-// direction — which is the property that makes "all 45 routes exist" checkable rather than
+// direction — which is the property that makes "all 46 routes exist" checkable rather than
 // aspirational.
 func (r *Router) handlers() map[string]http.Handler {
 	raw := r.rawHandlers()
@@ -178,7 +178,7 @@ func (r *Router) handlers() map[string]http.Handler {
 // the body in the file named after the row's resource group.
 //
 // Adding an endpoint to the spec means adding a row to auth.Default() and a line here — and
-// NewRouter fails at startup if either is missing, which is what makes "all 45 routes exist" a
+// NewRouter fails at startup if either is missing, which is what makes "all 46 routes exist" a
 // checkable property rather than an aspiration.
 func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
@@ -251,7 +251,8 @@ func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 		// verb the mux captured with the id.
 		"POST /api/v1/leases/{leaseId}": r.handleLeaseAction,
 
-		// users.go — api.md §9 (v1.1)
+		// users.go — api.md §9 (v1.1), plus §2.7's whoami (index row 39)
+		"GET /api/v1/me":                             r.handleMe,
 		"GET /api/v1/users":                          r.handleUsers,
 		"PUT /api/v1/users/{id}/role":                r.handleUserRole,
 		"GET /api/v1/users/{id}/tokens":              r.handleUserTokensList,
