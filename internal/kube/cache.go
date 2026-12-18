@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
@@ -23,12 +23,10 @@ import (
 var ErrNotFound = errors.New("kube: not found")
 
 // IsNotFound reports whether err is a cache miss. It also recognises the apierrors "not found" the
-// typed clients return on the write path, so a handler has one predicate for reads and writes.
+// typed clients return on the write path, so a handler has one predicate for reads and writes
+// instead of string-matching two different error families.
 func IsNotFound(err error) bool {
-	if errors.Is(err, ErrNotFound) {
-		return true
-	}
-	return err != nil && strings.Contains(err.Error(), "not found")
+	return errors.Is(err, ErrNotFound) || apierrors.IsNotFound(err)
 }
 
 // sortList is the shared tail of every list method: propagate the lister error, then sort by name so
