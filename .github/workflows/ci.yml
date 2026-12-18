@@ -84,6 +84,15 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # PyYAML decides which layer of scripts/check-openapi.py runs. With it the parse
+      # layer is the verdict; without it the scan gates alone on a documented degraded
+      # subset (its own words: "a degraded subset, never a no-op"). The ubuntu runner
+      # happens to ship PyYAML today, but "happens to" is not a contract — and the two
+      # layers disagree, so an image change would silently swap the gate. Installing it
+      # here makes CI run the same exact check `make openapi-check` runs on a laptop.
+      - name: install PyYAML
+        run: python3 -m pip install --quiet --disable-pip-version-check 'PyYAML>=6.0,<7'
+
       - name: openapi document
         run: python3 scripts/check-openapi.py
 

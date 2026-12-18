@@ -19,15 +19,21 @@ hand-authored document actually produces:
 
 Two layers, because the runner's Python is not guaranteed to have PyYAML:
 
-  * the line scan (stdlib, always runs) — duplicate keys at any level, every
-    `paths:` entry declaring at least one HTTP method, every `$ref` target
-    resolved against the declared components children and path keys;
-  * the parse (PyYAML, when importable) — the real load, which catches what the
-    scan cannot: a mapping written where a scalar belongs, a tab inside a nested
-    block, plus the deep operationId and $ref checks over the loaded document.
+  * the parse (PyYAML, when importable) — the real load, and the authoritative
+    layer: duplicate keys from a StrictLoader, every `$ref` resolved against the
+    loaded tree, every `paths:` entry's methods and operationIds read from the
+    parsed mappings, plus what the scan structurally cannot see (a mapping written
+    where a scalar belongs, a tab inside a nested block);
+  * the line scan (stdlib) — the same three checks by indent walk, for the case
+    where PyYAML is not importable.
 
-When PyYAML is absent the parse layer reports itself skipped and the scan still
-gates — a degraded subset, never a no-op.
+The scan runs always, but its findings only *gate* when the parse layer is absent.
+When the document loads, the parse layer's findings are the verdict and the scan's
+are dropped: every check it makes has an exact version in check_document, and
+adding an approximation to an exact answer manufactures failures the document does
+not have. The scan's own bug history is the argument — see KEY_LINE's comment and
+check_file's. When PyYAML is absent the parse layer reports itself skipped and the
+scan gates alone — a degraded subset, never a no-op.
 
 api/openapi.yaml is owned by the apicontract package (WP4) this wave; an absent
 document is a loud FAIL naming the owner, not an exit 0.
@@ -52,8 +58,32 @@ COMPONENT_FAMILIES = (
     "headers", "securitySchemes", "links", "callbacks",
 )
 
-# A block-mapping key line: `key:` optionally quoted, possibly path-shaped.
-KEY_LINE = re.compile(r"""^("(?:[^"\\]|\\.)*"?)|('[^']*')|([A-Za-z0-9_.{}~/-]+|/[^\s:]*):(\s|$)""")
+# A mapping-key line, with the key and its inline value both captured.
+#
+# The rule is YAML's own: a plain (unquoted) scalar key ends at the first colon that
+# is followed by a space or by end-of-line. Every other colon belongs to the scalar.
+# That one clause covers every shape in api/openapi.yaml —
+#
+#   openapi: 3.1.0                        → key `openapi`,   value ` 3.1.0`
+#   /api/v1/sessions:                     → key `/api/v1/sessions`, no value
+#   /api/v1/leases/{leaseId}:revoke:      → key `/api/v1/leases/{leaseId}:revoke`
+#   MetricsStep: {name: step, in: query}  → key `MetricsStep`, value ` {…}`
+#   "x-index-row": 16                     → key `x-index-row` (quotes stripped)
+#
+# Two earlier forms got this wrong in opposite directions. A character-class key with
+# a `(?=\s|$)` lookahead refused the `:revoke` paths outright — four real path keys
+# reported "malformed", their `post:` children then compared against the previous
+# path's `post` and reported as duplicate keys — and the fix before this one, which
+# allowed colons in the key, truncated `/api/v1/leases/{leaseId}:revoke` to
+# `/api/v1/leases/{leaseId}` and so reported a real duplicate between the `:revoke`
+# and `:rotate` siblings. A missed key is not cosmetic: it never enters
+# facts["paths"], so every $ref into it reads as dangling.
+KEY_LINE = re.compile(r"""^(?P<key>.+?):(?P<value>\s.*|)$""")
+# A key whose value is a block scalar (`description: >-`, `script: |`, `x: |2`).
+# Everything indented deeper than that key is literal text — no keys, no $refs, no
+# tab rule. Missing it costs two false "malformed mapping key" findings on this
+# repo's own spec, both of them prose lines that happen to end in a colon.
+BLOCK_SCALAR = re.compile(r"^[|>][-+]?[0-9]*$")
 REF_RE = re.compile(r"\$ref:\s*['\"]?([^'\"\s]+)['\"]?\s*$")
 
 
@@ -96,80 +126,180 @@ def parse(text: str):
 # ---------------------------------------------------------------------------
 
 
+def flow_delta(stripped: str, inside_flow: bool) -> int:
+    """Bracket-balance change from one line: `{`/`[` open, `}`/`]` close.
+
+    Counted only where brackets are syntax. Inside an open flow collection every
+    bracket counts; outside one, only a value that *opens* a flow (`Foo: {`,
+    `Foo: {a: 1}`, `- {a: 1}`) contributes — a brace inside a plain scalar value is
+    text, and counting it would open a flow that never closes.
+
+    This is what lets the scan tell a flow collection's members apart from the
+    parent mapping's keys. `in: query,` on its own line belongs to the `{` opened
+    above it, not to the enclosing mapping, so counting it as a sibling of the
+    previous mapping's `in` invents a duplicate that isn't there.
+    """
+    if inside_flow:
+        body = stripped
+    elif stripped.startswith("- "):
+        body = stripped[2:]
+    else:
+        m = KEY_LINE.match(stripped)
+        if m is None:
+            return 0
+        body = (m.group("value") or "").strip()
+        if not body.startswith(("{", "[")):
+            return 0
+    return body.count("{") + body.count("[") - body.count("}") - body.count("]")
+
+
 def scan(text: str) -> tuple[list[str], dict]:
     """Indent walk of the raw text. Returns (findings, facts).
 
-    `facts` carries the declared components children and path keys (so refs can
-    be resolved without a parser), the paths entries with their methods, and
-    every `$ref` target. Duplicate-key detection walks a stack of mapping
-    levels: a key whose level reopens at the same indent was seen before.
+    `facts` carries what check_scan needs to work without a parser: the declared
+    components children and path keys (so `$ref`s resolve), each path's methods with
+    their operationIds, and every `$ref` target. The findings are the line-accurate
+    structural ones — duplicate keys, unparseable keys, tabs in indentation, paths
+    with no method, missing and duplicate operationIds.
+
+    Three contexts have to be told apart, and this function is mostly the code that
+    tells them apart: a *block scalar's* content (prose — no keys), a *flow
+    collection's* members (`{a: 1}` — keys, but not the enclosing mapping's), and a
+    plain *block mapping* (keys at this level). Getting any of the three wrong is how
+    a line-based YAML checker earns a reputation for false positives; KEY_LINE,
+    BLOCK_SCALAR and flow_delta each exist because a real document in this repo
+    tripped it, and check_file explains what happens when the scan is consulted
+    anyway.
     """
     findings: list[str] = []
-    facts: dict = {"paths": {}, "components_children": {}, "refs": []}
+    facts: dict = {
+        "paths": {}, "components_children": {}, "refs": [], "operation_ids": {},
+    }
     stack: list[list] = []  # entries: [indent, set-of-keys-seen-at-this-level]
     in_paths = False
     current_path: "str | None" = None
     current_family: "str | None" = None
+    current_method: "str | None" = None
+    block_at: "int | None" = None  # indent of the key whose block scalar is still open
+    flow_depth = 0                 # nesting depth of open `{`/`[` collections
 
     for no, raw in enumerate(text.split("\n"), start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        indent = len(raw) - len(raw.lstrip(" "))
-        if "\t" in raw[:indent]:
+        # Both space and tab count as indentation, so a tab is *found* rather than
+        # skipped past: `lstrip(" ")` alone leaves ` \tversion: x` looking like a
+        # one-space indent with no tab in it, which is how a tab the spec forbids
+        # passed the scan unflagged.
+        indent = len(raw) - len(raw.lstrip(" \t"))
+
+        # Inside a block scalar every deeper line is literal text: no keys, no $refs,
+        # and no tab rule (a tab is legal inside a scalar's content). Without this the
+        # scan reads a folded `description:` paragraph as a stack of mapping keys and
+        # reports the ones ending in a colon as malformed.
+        if block_at is not None:
+            if indent > block_at:
+                continue
+            block_at = None
+
+        inside_flow = flow_depth > 0
+        if not inside_flow and "\t" in raw[:indent]:
             findings.append(f"{no}: tab in the indentation (YAML forbids tabs)")
 
-        key: "str | None" = None
-        if stripped.endswith(":") and not stripped.startswith("-"):
-            m = KEY_LINE.match(stripped)
-            if m:
-                raw_key = m.group(1) or m.group(2) or m.group(3)
-                key = raw_key.strip("\"'")
-            else:
-                findings.append(f"{no}: malformed mapping key {stripped!r}")
+        # The key's own column, which for a sequence item is *not* the line's indent:
+        # on `        - name: resume` the indent is 8 and `name` sits at column 10.
+        # Every structural question below — "which mapping does this key belong to?",
+        # "is this a `parameters:` child or a path?" — is asked in terms of the key's
+        # column, so using the line's indent answers them one level off for every
+        # line inside a sequence, which is most of a document like this one.
+        is_item = stripped.startswith("-")
+        body = stripped[1:].lstrip(" ") if is_item else stripped
+        body_col = len(raw) - len(body)
+        m = KEY_LINE.match(body) if body else None
+        key: "str | None" = None if m is None else m.group("key").strip("\"'")
+        value = "" if m is None else (m.group("value") or "").strip()
 
-        if key is not None:
-            while stack and stack[-1][0] > indent:
+        if key is None and not is_item and stripped.endswith(":"):
+            # Ends with a colon but is not a parseable key: a plain-scalar continuation
+            # the block-scalar tracking above could not attribute to a parent. Legal
+            # YAML, and the scan's only remaining false-positive class — which is why
+            # check_file drops scan findings whenever the parse layer is available.
+            findings.append(f"{no}: malformed mapping key {stripped!r}")
+
+        if key is not None and not inside_flow:
+            if is_item:
+                # A sequence item opens a NEW mapping, so the previous item's key set
+                # at this column has to be discarded first. Without this, two sibling
+                # `- name: resume` / `- name: since` items read as one mapping with
+                # `name` defined twice — the single biggest false-positive class in an
+                # indent-walking YAML checker, and 20-some findings on this document.
+                while stack and stack[-1][0] >= body_col:
+                    stack.pop()
+            while stack and stack[-1][0] > body_col:
                 stack.pop()
-            if not stack or stack[-1][0] < indent:
-                stack.append([indent, set()])
+            if not stack or stack[-1][0] < body_col:
+                stack.append([body_col, set()])
             level = stack[-1]
             if key in level[1]:
-                findings.append(f"{no}: duplicate key {key!r} at indent {indent}")
+                findings.append(f"{no}: duplicate key {key!r} at indent {body_col}")
             level[1].add(key)
+            if BLOCK_SCALAR.match(value):
+                block_at = indent
 
         # ---- structural tracking -----------------------------------------
-        if key is not None and indent == 0:
+        if key is None:
+            pass
+        elif body_col == 0:
             in_paths = key == "paths"
-            current_path = None
-            if key == "components":
-                current_family = None
-        elif key is not None and indent == 2:
-            if in_paths and key.startswith("/"):
-                current_path, current_family = key, None
-                facts["paths"].setdefault(current_path, {"methods": [], "line": no})
-            else:
-                current_path = None
-                if key in COMPONENT_FAMILIES:
-                    current_family = key
-                    facts["components_children"].setdefault(key, set())
-                else:
-                    current_family = None
-        if key is not None and indent == 4:
-            if current_path is not None and key in METHODS:
-                facts["paths"][current_path]["methods"].append(key)
-            if current_family is not None:
-                facts["components_children"].setdefault(current_family, set()).add(key)
+            current_path, current_family, current_method = None, None, None
+        elif body_col == 2 and in_paths and key.startswith("/"):
+            current_path, current_family, current_method = key, None, None
+            facts["paths"].setdefault(current_path, {"methods": [], "line": no})
+        elif body_col == 2:
+            current_path, current_method = None, None
+            current_family = key if key in COMPONENT_FAMILIES else None
+            if current_family:
+                facts["components_children"].setdefault(current_family, set())
+        elif body_col == 4 and current_path is not None and key in METHODS:
+            current_method = key
+            facts["paths"][current_path]["methods"].append(
+                {"method": key, "line": no, "operationId": None}
+            )
+        elif body_col == 4 and current_family is not None:
+            facts["components_children"].setdefault(current_family, set()).add(key)
 
-        m = REF_RE.search(stripped)
-        if m:
-            facts["refs"].append((m.group(1), no))
+        if (
+            current_path is not None and current_method is not None
+            and body_col == 6 and key == "operationId" and value
+        ):
+            if value in facts["operation_ids"]:
+                findings.append(
+                    f"{no}: duplicate operationId {value!r} "
+                    f"(first at {facts['operation_ids'][value]})"
+                )
+            else:
+                facts["operation_ids"][value] = f"{current_path} {current_method}"
+            for meth in facts["paths"][current_path]["methods"]:
+                if meth["method"] == current_method:
+                    meth["operationId"] = value
+
+        ref = REF_RE.search(stripped)
+        if ref:
+            facts["refs"].append((ref.group(1), no))
+
+        new_depth = max(0, flow_depth + flow_delta(stripped, inside_flow))
+        flow_depth = new_depth
 
     for path, entry in facts["paths"].items():
         if not entry["methods"]:
             findings.append(
                 f'{path} (line {entry["line"]}): path item declares no HTTP method'
             )
+        for meth in entry["methods"]:
+            if meth["operationId"] is None:
+                findings.append(
+                    f"{meth['line']}: {path} {meth['method']}: missing operationId"
+                )
     return findings, facts
 
 
@@ -206,6 +336,31 @@ def check_scan(facts: dict) -> list[str]:
     return findings
 
 
+def ref_ok_doc(ref: str, doc: dict) -> tuple[bool, str]:
+    """Resolve a local $ref against the loaded document.
+
+    Same contract as ref_ok, but the answer comes from the parsed tree instead of
+    the scan's regex-derived component list. That matters because the scan can only
+    recognise a component child on a line that *looks* like a block key at indent 4;
+    a parameter written inline (`MetricsStep: {name: step, in: query, …}`) is a real
+    schema the scan never saw, and every $ref into it read as dangling. The parse
+    layer is exact here, so check_document uses this and leaves ref_ok to the
+    stdlib-only path.
+    """
+    if not ref.startswith("#"):
+        return False, f"external ref {ref!r} (no $id mapping in this document)"
+    parts = [_unescape(p) for p in ref[1:].split("/") if p]
+    if not parts:
+        return False, "empty local ref '#'"
+    node = doc
+    for p in parts:
+        if isinstance(node, dict) and p in node:
+            node = node[p]
+        else:
+            return False, "/".join(parts)
+    return True, "/".join(parts)
+
+
 # ---------------------------------------------------------------------------
 # Parse layer (PyYAML)
 # ---------------------------------------------------------------------------
@@ -226,7 +381,14 @@ def walk_refs(node) -> list[str]:
     return out
 
 
-def check_document(doc, facts: dict) -> list[str]:
+def check_document(doc) -> list[str]:
+    """Every check that needs the loaded document, run once over it.
+
+    Takes no `facts`: the scan's regex-derived view of the document is an
+    approximation of exactly this tree, and where the two disagree this one is
+    right. That is why check_file drops the scan's findings when the parse layer
+    succeeds instead of adding the two verdicts together.
+    """
     findings: list[str] = []
 
     # --- operationIds: present once per operation, unique document-wide ---
@@ -235,6 +397,12 @@ def check_document(doc, facts: dict) -> list[str]:
         if not isinstance(item, dict):
             findings.append(f"{path}: path item is not a mapping")
             continue
+        # The scan's "declares no HTTP method" check, moved here so it survives the
+        # scan's findings being dropped. A path the spec advertises but that answers
+        # 405 on every verb is a route-table entry with no handler behind it, and
+        # the typed client will still generate a call for it.
+        if not any(m in item for m in METHODS):
+            findings.append(f"{path}: path item declares no HTTP method")
         for method in METHODS:
             op = item.get(method)
             if op is None:
@@ -255,7 +423,7 @@ def check_document(doc, facts: dict) -> list[str]:
 
     # --- dangling $refs -----------------------------------------------------
     for ref in walk_refs(doc):
-        ok, what = ref_ok(ref, facts)
+        ok, what = ref_ok_doc(ref, doc)
         if not ok:
             findings.append(f"dangling $ref {ref!r} — nothing named {what}")
 
@@ -280,17 +448,29 @@ def check_file(path: str) -> tuple[list[str], bool]:
 
     findings, facts = scan(text)
     if yaml is None:
-        # The scan's own ref walk is the only ref check on this path; with the
-        # parse layer below, walk_refs over the loaded document subsumes it and
-        # is run instead — once, not twice.
+        # Degraded path: the scan is the only layer running, so its findings gate as
+        # best it can and the skip is announced rather than silently widening the gate.
         return findings + check_scan(facts) + ["# parse layer SKIPPED (PyYAML absent) — scan only"], True
 
     doc, err = parse(text)
     if err is not None:
+        # The document will not load, so the parse layer has no tree to check. Keep
+        # the scan's line-level findings — they are the only structural evidence
+        # available when there is no document — alongside the load error.
         return findings + [f"parse: YAML load failed: {err}"], False
     if doc is None:
         return findings + ["parse: document is empty"], False
-    return findings + ["parse: " + f for f in check_document(doc, facts)], False
+
+    # The parse succeeded, so the scan's findings are dropped rather than added.
+    # Every check the scan makes has an exact version here: duplicate keys come from
+    # the strict loader instead of an indent walk, $refs resolve against the real
+    # tree via ref_ok_doc instead of a regex's idea of which components exist, and
+    # the path/method inventory comes from the parsed mappings. Summing both layers
+    # makes the gate fail on the *approximation*'s mistakes — which is how a document
+    # two independent validators accept produced 50 findings, 48 of them artifacts of
+    # the scanner (flow-style components it never registered, prose lines that happen
+    # to end in a colon).
+    return ["parse: " + f for f in check_document(doc)], False
 
 
 def main() -> int:
