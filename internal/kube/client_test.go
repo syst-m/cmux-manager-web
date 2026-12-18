@@ -361,9 +361,14 @@ func TestStartIsIdempotent(t *testing.T) {
 func TestGenerationCountsDeltas(t *testing.T) {
 	client, cs := startedTestClient(t, Config{}, podWith(DefaultNamespace, "sess-one", nil))
 
-	if gen := client.Generation(); gen == 0 {
-		t.Error("Generation() is 0 after Start synced one object; the initial LIST must be counted")
-	}
+	// The initial LIST's deltas are counted like any other, but they are counted asynchronously:
+	// client-go closes the informer's synced channel when DeltaFIFO.Pop has taken the first batch
+	// off the queue — before that batch has been distributed to the handler goroutines — so Start
+	// can return, HasSynced can be true, and Generation() can still read 0 for one more moment.
+	// Poll for the first delta rather than asserting it at the instant Start returns.
+	await(t, "the initial LIST's deltas to be counted", func() bool {
+		return client.Generation() > 0
+	})
 
 	// The counter is sampled before the write and then polled: watch delivery is asynchronous, so
 	// the delta lands after the API call returns rather than inside it.
@@ -395,6 +400,21 @@ func TestGenerationCountsDeltas(t *testing.T) {
 // 304 off a validator that moves on every read is worse than no validator at all.
 func TestETagIsTheGenerationAndResourceVersion(t *testing.T) {
 	client, _ := startedTestClient(t, Config{}, podWith(DefaultNamespace, "sess-one", nil))
+
+	// The counter can still be moving when Start returns (see TestGenerationCountsDeltas), and a
+	// delta landing between the sample below and ETag()'s own read would move the validator
+	// between the two reads this test compares. Nothing writes to the cluster after the initial
+	// LIST, so waiting for the counter to hold steady across polls makes every later read agree.
+	settled := client.Generation()
+	steady := 0
+	await(t, "the generation counter to settle after the initial LIST", func() bool {
+		if now := client.Generation(); now == settled {
+			steady++
+		} else {
+			settled, steady = now, 0
+		}
+		return steady >= 5
+	})
 
 	pod, err := client.GetPod("sess-one")
 	if err != nil {
