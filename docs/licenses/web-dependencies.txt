@@ -3,7 +3,7 @@
 #
 # 138 packages, 0 without a license field.
 # The Go audit alone would miss every transitive npm dep — this is the
-# larger surface: 138 packages against 0 Go modules.
+# larger surface: 138 packages against 59 Go modules.
 #
 # <package> <version> <license>
 @exodus/bytes 1.16.0 MIT
