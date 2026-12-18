@@ -1,0 +1,2577 @@
+# cmux-manager-web — OpenAPI 3.1 wire contract.
+#
+# Source of truth: docs/api.md (draft for review, 2026-12-17). This file is the
+# transcription; where the two disagree, api.md wins. Embedded via api/embed.go
+# (api.OpenAPIYAML) and checked by the openapi-check CI gate, which regenerates
+# the SPA client from this document (api.md §1.1).
+#
+# Conventions encoded here:
+#   §1.2  timestamps are RFC 3339 UTC strings; quantities are Kubernetes quantity strings.
+#   §1.3  one error envelope — components.schemas.Error, x-error-codes at root.
+#   §1.4  cursor pagination — components.parameters.Limit / Cursor.
+#   §1.5  weak ETag + If-None-Match/304 on cacheable GETs; If-Match on ETag'd writes.
+#   §1.6  ?watch=true — components.parameters.Watch, on app-group read endpoints.
+#   §1.7  Idempotency-Key + ?dryRun=true on write operations (OQ-2: global, uniform).
+#   §1.8  x-version: "v1" | "v1.1" on every operation.
+#   §2.1  route groups — x-route-groups at root, x-auth-group on every operation.
+#   §3    x-index-row: the row number in the §3 endpoint index table.
+#   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
+openapi: 3.1.0
+
+info:
+  title: cmux-manager-web API
+  version: 1.1.0-draft
+  summary: Wire contract the SPA is built against.
+  description: >-
+    Stateless v1 is everything except audit, config history, and leases; those
+    arrive in v1.1 with Postgres. All JSON bodies are application/json — file
+    payloads are base64 inside the JSON envelope (§1.1). Versioning is additive
+    within v1; removal or semantic change requires /api/v2. WebSocket streams
+    live under /api/v1/ws/* and their frame shapes are carried as asyncapi-style
+    extensions (§13.4). Endpoints, frames, and error codes defined in docs/api.md
+    are normative; the prose around them is rationale.
+  x-source-doc: docs/api.md
+  x-contact-owner: cmux-manager-web
+
+servers:
+  - url: /
+    description: Same origin as the embedded SPA — one binary, one port.
+
+# --- Root-level contract metadata (x- extensions) ------------------------------
+
+x-route-groups:
+  description: >-
+    §2.1 — a table of route groups, not one global middleware. The /api/v1/*
+    probe mirrors exist so the SPA can read health before login and scripts have
+    one base path; they serve the same handlers and are declared open here.
+    --auth / --auth-metrics take oidc | local | both | off; unset or invalid is a
+    startup error.
+  groups:
+    - name: open
+      paths: ["/healthz", "/readyz", "/api/v1/healthz", "/api/v1/readyz"]
+      gate: none
+      flag: null
+      note: distroless image has no shell — probes carry no Authorization header.
+    - name: metrics
+      paths: ["/metrics"]
+      gate: Prometheus scrapes with no token unless gated
+      flag: "--auth-metrics"
+    - name: app
+      paths: ["/", "/assets/*", "/api/v1/** (except probe mirrors)", "/api/v1/ws/**"]
+      gate: cookie session (cmxweb_session) or Bearer token (cmxweb_…)
+      flag: "--auth"
+
+x-error-codes:
+  description: §1.3 — code is stable and machine-readable; the SPA switches on it, never on message.
+  codes:
+    unauthenticated: {http: 401, meaning: "No/invalid credentials (§2.6)"}
+    forbidden: {http: 403, meaning: "Authenticated, insufficient role"}
+    not_found: {http: 404, meaning: "Unknown resource"}
+    session_not_found: {http: 404, meaning: "Unknown session"}
+    validation_failed: {http: 422, meaning: "details.issues[] lists per-field errors"}
+    conflict: {http: 409, meaning: "If-Match failed, or Idempotency-Key reused with a different body"}
+    rate_limited: {http: 429, meaning: "§14 — Retry-After header present"}
+    dry_run_required: {http: 428, meaning: "Mutating call refused without explicit confirmation"}
+    metrics_unavailable: {http: 503, meaning: "Proxy itself broken — only /api/v1/query* (§11.3)"}
+    internal: {http: 500, meaning: "Catch-all"}
+
+x-asyncapi-conventions:
+  description: >-
+    §13 — GET-upgraded under /api/v1/ws/, authenticated by the same
+    cookie/Bearer as REST. Text frames are JSON, every frame is
+    {"v": 1, "type": "<name>", …}. The only binary frames are exec payloads
+    (raw terminal bytes in both directions).
+  closeCodes:
+    4401: auth failed
+    4402: resume token rejected
+    4403: role denied
+    4409: per-user stream limit hit (§14)
+
+# --- Paths ----------------------------------------------------------------------
+
+paths:
+
+  # ── open group (probes) ────────────────────────────────────────────────────
+
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Liveness.
+      description: §3 row 1. Unconditional — kubelet sends no Authorization header.
+      x-index-row: 1
+      x-auth-group: open
+      x-role: none
+      x-version: v1
+      x-paired-path: /api/v1/healthz
+      tags: [Probes]
+      responses:
+        "200": {description: Alive., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+        "500": {description: Not alive., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/healthz:
+    get:
+      operationId: healthzMirror
+      summary: Liveness — API mirror of /healthz.
+      description: §3 row 1. Same handler as /healthz; the mirror lets the SPA read health before login.
+      x-index-row: 1
+      x-auth-group: open
+      x-role: none
+      x-version: v1
+      x-paired-path: /healthz
+      tags: [Probes]
+      responses:
+        "200": {description: Alive., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+        "500": {description: Not alive., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /readyz:
+    get:
+      operationId: readyz
+      summary: Readiness — shared informers synced.
+      description: §3 row 2. Unconditional; a gated readyz answers 401 to the kubelet and the pod never becomes Ready.
+      x-index-row: 2
+      x-auth-group: open
+      x-role: none
+      x-version: v1
+      x-paired-path: /api/v1/readyz
+      tags: [Probes]
+      responses:
+        "200": {description: Ready (informers synced)., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+        "503": {description: Not ready yet., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+
+  /api/v1/readyz:
+    get:
+      operationId: readyzMirror
+      summary: Readiness — API mirror of /readyz.
+      description: §3 row 2. Same handler as /readyz.
+      x-index-row: 2
+      x-auth-group: open
+      x-role: none
+      x-version: v1
+      x-paired-path: /readyz
+      tags: [Probes]
+      responses:
+        "200": {description: Ready (informers synced)., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+        "503": {description: Not ready yet., content: {application/json: {schema: {$ref: "#/components/schemas/HealthResponse"}}}}
+
+  # ── metrics group ──────────────────────────────────────────────────────────
+
+  /metrics:
+    get:
+      operationId: metrics
+      summary: Own metrics, cmxweb_* families.
+      description: §3 row 3. Prometheus exposition format. Gated by --auth-metrics; scrapes carry no token by default.
+      x-index-row: 3
+      x-auth-group: metrics
+      x-role: none
+      x-version: v1
+      tags: [Metrics]
+      security: []
+      responses:
+        "200":
+          description: Prometheus text exposition.
+          content:
+            text/plain:
+              schema: {type: string}
+        "401":
+          description: Unauthorized when --auth-metrics is on and no bearer token is presented.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  # ── auth (pre-login; not in the §3 index) ────────────────────────────────
+
+  /login:
+    get:
+      operationId: login
+      summary: Begin login — OIDC against freeidp (primary).
+      description: >-
+        §2.2. 302 to freeidp /authorize with server-generated state + PKCE
+        S256 code_verifier; the browser never holds an OIDC token. Not in the
+        §3 endpoint index; included so the auth flow is part of the contract.
+      x-index-row: null
+      x-source: "docs/api.md §2.2"
+      x-auth-group: app
+      x-version: v1
+      tags: [Auth]
+      security: []
+      parameters: []
+      responses:
+        "302":
+          description: Redirect to /authorize.
+          headers:
+            Location: {schema: {type: string}}
+
+  /login/callback:
+    get:
+      operationId: loginCallback
+      summary: OIDC callback — code exchange, role mapping, session cookie.
+      description: >-
+        §2.2. Exchanges the code server-side (token exchange never reaches the
+        browser), validates iss/aud against the IP-form issuer, maps claims to
+        roles, sets cmxweb_session. Not in the §3 endpoint index.
+      x-index-row: null
+      x-source: "docs/api.md §2.2"
+      x-auth-group: app
+      x-version: v1
+      tags: [Auth]
+      security: []
+      parameters:
+        - {name: code, in: query, required: true, schema: {type: string}}
+        - {name: state, in: query, required: true, schema: {type: string}}
+      responses:
+        "302":
+          description: Redirect back to the intended path.
+          headers:
+            Location: {schema: {type: string}}
+            Set-Cookie: {schema: {type: string}, description: "cmxweb_session — HttpOnly, Secure, SameSite=Lax."}
+        "401":
+          description: Failed exchange or state validation.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  /api/v1/login/local:
+    post:
+      operationId: loginLocal
+      summary: Login with local credentials (bootstrap/fallback).
+      description: >-
+        §2.3. bcrypt against Secret cmux-manager-web-credentials (assumed name) —
+        the always-working floor when freeidp is down. Failed attempts are
+        rate-limited per (username, IP). Not in the §3 endpoint index; the only
+        JSON auth endpoint defined in the doc.
+      x-index-row: null
+      x-source: "docs/api.md §2.3"
+      x-auth-group: app
+      x-version: v1
+      tags: [Auth]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LoginLocalRequest"}
+      responses:
+        "200":
+          description: Authenticated; session cookie set.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LoginResult"}
+        "401":
+          description: Bad credentials.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "429":
+          description: Rate limited per (username, IP) — §14.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  # ── app group: meta ───────────────────────────────────────────────────────
+
+  /api/v1/version:
+    get:
+      operationId: getVersion
+      summary: Build version/commit (ldflags-injected).
+      x-index-row: 4
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Meta]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Version.
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Version"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── sessions & lifecycle (§4) ─────────────────────────────────────────────
+
+  /api/v1/sessions:
+    get:
+      operationId: listSessions
+      summary: List sessions (filter/sort/paginate).
+      description: >-
+        §4.1. connect is inlined in the list deliberately — the Connect panel on
+        the list page costs zero extra requests. Pagination is the fallback path;
+        the SPA's primary copy comes from /api/v1/ws/live (§13.1) and never polls.
+      x-index-row: 5
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionFilter"
+        - $ref: "#/components/parameters/SessionSort"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Watch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Paginated session summaries.
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionList"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}:
+    get:
+      operationId: getSession
+      summary: Session detail.
+      description: >-
+        §4.2. Adds to the list projection: podIP, conditions, volumes,
+        configMapRefs, secretRefs (names + fingerprints only), ownerRefs,
+        imageRef (tag and digest — the tag is a claim, the digest is evidence),
+        and renderable persistence metadata.
+      x-index-row: 6
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/Watch"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Full session detail.
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionDetail"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/events:
+    get:
+      operationId: listSessionEvents
+      summary: Pod Kubernetes events.
+      description: >-
+        §4.3. ?limit=50, newest first, from the informer's event cache — k8s
+        already produces these events; the app must not invent an event log.
+      x-index-row: 7
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Watch"
+      responses:
+        "200":
+          description: Events, newest first (§4.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/EventList"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/containers:
+    get:
+      operationId: getSessionContainers
+      summary: Container status detail.
+      description: >-
+        §4.3. Per-container image/digest, restart count with reason, state with
+        exit codes, probes, resource envelope.
+      x-index-row: 8
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/Watch"
+      responses:
+        "200":
+          description: Per-container status detail (§4.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ContainerStatusResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/stats:
+    get:
+      operationId: getSessionStats
+      summary: Point-in-time usage.
+      description: >-
+        §4.3. CPU/mem/net-disk from the metrics proxy (§11), kubelet-stats
+        fallback when Prometheus is down — degrades per §11.3 rather than
+        500-ing the page.
+      x-index-row: 9
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Point-in-time usage (§4.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionStats"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/metrics:
+    get:
+      operationId: getSessionMetrics
+      summary: Per-session Prometheus series.
+      description: >-
+        §4.6. Named-query wrapper over the Prometheus proxy (§11): returns
+        per-container CPU/memory series for the detail page's sparklines.
+        Same degrade semantics as /api/v1/query*.
+      x-index-row: 10
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions, Metrics]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/MetricsRange"
+        - $ref: "#/components/parameters/MetricsStep"
+      responses:
+        "200":
+          description: Per-session CPU/memory series (§4.6).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionMetricsResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503": {description: Proxy itself broken., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/connect:
+    get:
+      operationId: getSessionConnect
+      summary: ssh/DNS/WS endpoints.
+      description: >-
+        §4.4. For ssh-less sessions ssh is null and inCluster exposes the WS
+        port plus the LB address. In v1.1 it gains wsLease when a lease (§8)
+        exists. knownHosts.fix ships with the response — the ssh-keygen -R
+        footgun delivered with the symptom.
+      x-index-row: 11
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Connect endpoints (§4.4).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConnectResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/drift:
+    get:
+      operationId: getSessionDrift
+      summary: Live vs committed diff.
+      description: >-
+        §4.5. Live StatefulSet/pod spec vs the committed manifest (pinned
+        checkout shipped into the image). ignored makes the comparison
+        reviewable. Secret comparisons are fingerprint-vs-fingerprint (§12.3).
+      x-index-row: 12
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: Live vs committed diff (§4.5).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DriftResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/config:
+    get:
+      operationId: getSessionConfig
+      summary: Per-session config projection.
+      description: >-
+        §4.8. The config as this session sees it: ade-agent-env values, the
+        three ade-agent-files blobs, and the Secret refs as names + fingerprints
+        only. The read the drift view and detail page share.
+      x-index-row: 13
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions, Config]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/Watch"
+      responses:
+        "200":
+          description: Per-session config projection (§4.8).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SessionConfig"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/logs:
+    get:
+      operationId: getSessionLogs
+      summary: Bounded log read (REST tail).
+      description: >-
+        §5. A bounded pods/log read for scripts and the initial paint before the
+        WS stream takes over. Parameters mirror the WS stream exactly.
+        Following is exclusively a WebSocket concern.
+      x-index-row: 14
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions, Logs]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/LogContainer"
+        - $ref: "#/components/parameters/LogTail"
+        - $ref: "#/components/parameters/LogSince"
+        - $ref: "#/components/parameters/LogPrevious"
+        - $ref: "#/components/parameters/Watch"
+      responses:
+        "200":
+          description: Bounded log read (§5).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LogsResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/restart:
+    post:
+      operationId: restartSession
+      summary: Delete pod; the StatefulSet recreates it.
+      description: >-
+        §4.7. PVC untouched: ~/workspace survives, everything else in $HOME
+        resets. Audited and confirmation-gated in the SPA. Delete-adjacent per
+        OQ-3 (at minimum scale + host-key regenerate; operator-flagged set —
+        a bare POST may answer 428).
+      x-index-row: 15
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Lifecycle]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "200":
+          description: Action result — or the dry-run diff when ?dryRun=true.
+          headers:
+            X-DryRun: {schema: {type: string}, description: "true when this response is a dry run (§1.7)."}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/SessionActionResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Idempotency-Key reused with a different body., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/rollout:
+    post:
+      operationId: rolloutSession
+      summary: Rolling restart — patch kubectl.kubernetes.io/restartedAt.
+      description: >-
+        §4.7. Same net effect today (single replica); the audit trail says which
+        one a human meant. Under v2 multi-replica they diverge genuinely:
+        restart surgical, rollout declarative.
+      x-index-row: 16
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Lifecycle]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "200":
+          description: Action result — or the dry-run diff when ?dryRun=true.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/SessionActionResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Idempotency-Key reused with a different body., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/scale:
+    post:
+      operationId: scaleSession
+      summary: 0↔1 hibernate/wake.
+      description: >-
+        §4.7. replicas is 0 or 1 — hibernate: the PVC detaches and survives; the
+        session returns as the same pod. Delete-adjacent: a bare POST answers
+        428 dry_run_required until the client replays with confirmation.
+      x-index-row: 17
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Lifecycle]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ScaleRequest"}
+      responses:
+        "200":
+          description: Action result — or the dry-run diff when ?dryRun=true.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/SessionActionResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Idempotency-Key reused with a different body., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: replicas not 0 or 1., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── keys (§6) ─────────────────────────────────────────────────────────────
+
+  /api/v1/sessions/{id}/keys:
+    get:
+      operationId: listSessionKeys
+      summary: Authorized keys (fingerprints).
+      description: §6.1. Public keys parsed from the cmux-ssh-key Secret (key publicKey) — public material, safe to return. What is sensitive is ade-agent-keys (§12).
+      x-index-row: 18
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Keys]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Authorized keys — public material with fingerprints (§6.1).
+          headers:
+            ETag: {schema: {type: string}, description: "ETag over the redacted projection (§12.3)."}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/KeysResponse"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/keys/authorized:
+    put:
+      operationId: putAuthorizedKey
+      summary: Replace the authorized key.
+      description: >-
+        §6.2. Replaces publicKey in cmux-ssh-key. restart: true deletes the pod
+        so sshd re-reads the key. If-Match against the Secret's ETag protects
+        against the deploy script racing the write.
+      x-index-row: 19
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Keys]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AuthorizedKeyRequest"}
+      responses:
+        "200":
+          description: Result of the key replacement.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/AuthorizedKeyResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: If-Match failed or Idempotency-Key conflict., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (bad public key material)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/sessions/{id}/keys/host:regenerate:
+    post:
+      operationId: regenerateHostKey
+      summary: Regenerate host key pair.
+      description: >-
+        §6.3. Regenerates the host key pair in cmux-ssh-host-key and restarts
+        the pod — the remediation when every pod replacement rotates the host
+        key. Role A; delete-adjacent, 428-confirmation gated.
+      x-index-row: 20
+      x-auth-group: app
+      x-role: admin
+      x-version: v1
+      tags: [Keys]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "200":
+          description: New host-key fingerprint and the client fix it implies.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/HostKeyRegenerateResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requires admin., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── global config (§7) ────────────────────────────────────────────────────
+
+  /api/v1/config/env:
+    get:
+      operationId: getConfigEnv
+      summary: ade-agent-env values.
+      description: §7.1. The six config keys plus ConfigMap name/resourceVersion metadata.
+      x-index-row: 21
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Config]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: Ade-agent-env values with ConfigMap metadata (§7.1).
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigEnvResponse"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/config/files:
+    get:
+      operationId: getConfigFiles
+      summary: ade-agent-files blobs + mount semantics.
+      description: >-
+        §7.1. The three blobs base64-wrapped, each with its mount semantics
+        attached — not decoration; the response teaches the caller which edits
+        persist.
+      x-index-row: 22
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Config]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The three blobs base64-wrapped, with mount semantics (§7.1).
+          headers:
+            ETag: {schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigFilesResponse"}
+        "304": {description: Unchanged.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/config/history:
+    get:
+      operationId: getConfigHistory
+      summary: Change history + diff.
+      description: >-
+        §7.3. Revisions of config writes, newest first. Needs two stored
+        revisions, which is why it is v1.1 (Postgres history table).
+      x-index-row: 23
+      x-source: "docs/api.md §7.3"
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Config]
+      parameters:
+        - name: file
+          in: query
+          required: false
+          schema: {type: string}
+          description: Filter by file name (e.g. mcp.json).
+        - name: from
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+          description: RFC 3339 lower bound.
+        - name: to
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+          description: RFC 3339 upper bound.
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Revisions, newest first (§7.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigHistoryResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/config/history/{revId}/diff:
+    get:
+      operationId: getConfigHistoryDiff
+      summary: Before/after diff of one stored revision.
+      description: §7.3. The per-revision diff the history list links to.
+      x-index-row: null
+      x-source: "docs/api.md §7.3"
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Config]
+      parameters:
+        - {name: revId, in: path, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Before/after diff of one stored revision (§7.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ConfigDiffResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/config/env/{key}:
+    put:
+      operationId: putConfigEnv
+      summary: Write one env value.
+      description: >-
+        §7.3. Role A. If-Match against the ConfigMap's ETag. The write stores
+        before/after, actor, and message in the history table. Error details are
+        built from the DTO's redacted view (§12.3).
+      x-index-row: 24
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Config]
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: {type: string}
+          description: Env key within ade-agent-env.
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: {type: string, description: The new value.}
+                message: {type: string, description: Commit message for the history entry.}
+      responses:
+        "200":
+          description: Write result for one env value.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/ConfigWriteResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: If-Match failed or Idempotency-Key conflict., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed with per-field details., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/config/files/{name}:
+    put:
+      operationId: putConfigFile
+      summary: Write one file blob.
+      description: >-
+        §7.3. Role A. Content is base64 (§1.1). Validation: JSON parse for the
+        two .json files, TOML for codex-config.toml — failures are
+        validation_failed with per-line details. An mcp.json write returns
+        restartRequired: true (subPath mount does not pick up ConfigMap updates
+        without a restart).
+      x-index-row: 25
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Config]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema: {type: string}
+          description: Blob name (codex-config.toml | claude-settings.json | mcp.json).
+        - $ref: "#/components/parameters/IfMatch"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [content]
+              properties:
+                content: {type: string, description: Base64-encoded file content.}
+                message: {type: string, description: Commit message for the history entry.}
+      responses:
+        "200":
+          description: Write result for one file blob.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/ConfigWriteResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: If-Match failed or Idempotency-Key conflict., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed with per-line details., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── leases (§8, v1.1) ─────────────────────────────────────────────────────
+
+  /api/v1/sessions/{id}/leases:
+    post:
+      operationId: issueSessionLease
+      summary: Issue WS lease.
+      description: >-
+        §8.2. Returns the lease object including the cleartext token — exactly
+        once; every later read shows the hash. The file lands at ~/.cmux/lease.json
+        inside the pod, written over the pods/exec bridge. TTL default 12h, max 7d.
+      x-index-row: 26
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Leases]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LeaseTTLRequest"}
+      responses:
+        "200":
+          description: Lease + cleartext token, shown exactly once (§8.2).
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/LeaseWithToken"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: ttl outside 0..7d., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    get:
+      operationId: listSessionLeases
+      summary: List leases.
+      description: §8.2. Token shown as hash + fingerprint — never cleartext after issue/rotate.
+      x-index-row: 27
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Leases]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Leases — hashes only, never cleartext after issue/rotate (§8.2).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LeaseListResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/leases/{leaseId}:revoke:
+    post:
+      operationId: revokeLease
+      summary: Revoke a lease.
+      description: '§8.2. Returns the lease with state: "revoked". Audited.'
+      x-index-row: 28
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Leases]
+      parameters:
+        - $ref: "#/components/parameters/LeaseID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, description: Why — feeds the audit entry (e.g. "pod replaced").}
+      responses:
+        "200":
+          description: The lease with state revoked (§8.2).
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/Lease"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/leases/{leaseId}:rotate:
+    post:
+      operationId: rotateLease
+      summary: Rotate the lease token.
+      description: >-
+        §8.2. Returns the new lease with a cleartext token — exactly once. The
+        previous token stays valid until previousExpiresAt = rotation +
+        --lease-rotation-grace (default 15m, fixed in v1.1 per OQ-8), so a
+        session mid-serve picks up the rotated file without a hard 401 window.
+      x-index-row: 29
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Leases]
+      parameters:
+        - $ref: "#/components/parameters/LeaseID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/LeaseTTLRequest"}
+      responses:
+        "200":
+          description: New lease + cleartext token, shown exactly once (§8.2).
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/LeaseWithToken"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── users & roles (§9, v1.1) ──────────────────────────────────────────────
+
+  /api/v1/users:
+    get:
+      operationId: listUsers
+      summary: List users.
+      description: >-
+        §9.2. Merged table from v1.1: OIDC users and local credentials.
+        In v1 roles resolve per request from the Secret / freeidp group claim.
+      x-index-row: 30
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Merged OIDC + local user table (§9.2).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UserListResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/users/{id}/role:
+    put:
+      operationId: putUserRole
+      summary: Set role.
+      description: >-
+        §9.2. The message feeds the audit entry. freeidp group claims
+        (freeidp.admin → admin) propose a default; the stored role overrides.
+      x-index-row: 31
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RoleChangeRequest"}
+      responses:
+        "200":
+          description: The user with the new role.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/User"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/users/{id}/tokens:
+    get:
+      operationId: listUserTokens
+      summary: API token management — list.
+      description: >-
+        §9.2. Tokens are 32 random bytes, stored hashed, each with its own
+        rate-limit bucket (§2.4, §14). Every token read shows metadata only.
+      x-index-row: 32
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Token metadata only — never cleartext (§2.4).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TokenListResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    post:
+      operationId: createUserToken
+      summary: API token management — create.
+      description: >-
+        §9.2 / §2.4. Creation returns the cleartext token exactly once — the
+        one-shot pattern of an API token. Authorizes identically to a cookie
+        session; skips the login redirect and the cookie CSRF check.
+      x-index-row: 32
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TokenCreateRequest"}
+      responses:
+        "200":
+          description: Token metadata + cleartext, shown exactly once (§2.4).
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/TokenCreateResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/users/{id}/tokens/{tokenId}:
+    delete:
+      operationId: deleteUserToken
+      summary: API token management — delete.
+      description: §9.2. Token CRUD; deletion feeds the audit entry.
+      x-index-row: 32
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/TokenID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "204": {description: Deleted.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── audit (§10, v1.1) ─────────────────────────────────────────────────────
+
+  /api/v1/audit:
+    get:
+      operationId: listAudit
+      summary: Audit log.
+      description: >-
+        §10. Every lifecycle action, key op, config write, role change, lease
+        op, secret reveal, and exec attach/detach lands here. requestId correlates
+        with the error envelope (§1.3) and app logs.
+      x-index-row: 33
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Audit]
+      parameters:
+        - name: actor
+          in: query
+          required: false
+          schema: {type: string}
+        - $ref: "#/components/parameters/SessionIDQuery"
+        - name: action
+          in: query
+          required: false
+          schema: {type: string}
+          description: Action name (e.g. session.scale).
+        - name: from
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+        - name: to
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Audit entries, newest first (§10).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AuditListResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── metrics proxy (§11) ───────────────────────────────────────────────────
+
+  /api/v1/query:
+    get:
+      operationId: promQuery
+      summary: Prometheus proxy — instant query.
+      description: >-
+        §11.1/§11.2. Pass-through to prometheus-operated.monitoring.svc, reshaped
+        for the SPA. query is validated against an allowlist of named queries
+        plus a promql parse — not a tunnel. Prometheus being down returns a
+        degraded 200, not a 503 (§11.3); 503 is only for a broken proxy.
+      x-index-row: 34
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Metrics]
+      parameters:
+        - $ref: "#/components/parameters/QueryString"
+        - name: time
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+          description: Evaluation timestamp (RFC 3339). Defaults to now.
+      responses:
+        "200":
+          description: Prometheus pass-through; degraded 200 when the source is down (§11.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QueryResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: Query not on the allowlist / failed promql parse., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: 60/min per subject (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503": {description: metrics_unavailable — the proxy itself is broken., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/query_range:
+    get:
+      operationId: promQueryRange
+      summary: Prometheus proxy — range query.
+      description: §11.1. Same allowlist and degrade semantics as /api/v1/query.
+      x-index-row: 34
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Metrics]
+      parameters:
+        - $ref: "#/components/parameters/QueryString"
+        - name: start
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+        - name: end
+          in: query
+          required: true
+          schema: {type: string, format: date-time}
+        - $ref: "#/components/parameters/MetricsStep"
+      responses:
+        "200":
+          description: Prometheus pass-through; degraded 200 when the source is down (§11.3).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/QueryResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "503": {description: metrics_unavailable (§11.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── secrets (§12) ─────────────────────────────────────────────────────────
+
+  /api/v1/sessions/{id}/secrets/{key}:reveal:
+    post:
+      operationId: revealSecret
+      summary: Audited secret reveal.
+      description: >-
+        §12.2. The one narrow door. Role A, reason required (min 8 chars,
+        recorded in the audit entry — no value). Response is Cache-Control:
+        no-store and never inside an ETag'd projection. The 120s framing is the
+        SPA's contract; the server treats every reveal as one-shot.
+      x-index-row: 35
+      x-auth-group: app
+      x-role: admin
+      x-version: v1
+      tags: [Secrets]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - name: key
+          in: path
+          required: true
+          schema: {type: string}
+          description: Secret key within ade-agent-keys (e.g. anthropic_api_key).
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SecretRevealRequest"}
+      responses:
+        "200":
+          description: The revealed value.
+          headers:
+            Cache-Control: {schema: {type: string}, example: no-store}
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/SecretRevealResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requires admin., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed — reason shorter than 8 chars., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── WebSocket streams (§13) — x-asyncapi per §13.4/OQ-7 ─────────────────
+
+  /api/v1/ws/live:
+    get:
+      operationId: wsLive
+      summary: Live state stream.
+      description: >-
+        §13.1. The SPA never polls the session list; this stream is why.
+        Multiplexed (OQ-5 leaning): one connection carries all subscribed
+        resources, debounced at 2s. Server sends hello first, then one snapshot
+        per resource, then deltas. Heartbeat: protocol ping every 30s; a client
+        silent for 90s is dropped. Resume via resumeToken + since from the ring
+        buffer (last 500 frames or 5 minutes); stale buffer → snapshots flagged
+        resynced: true. Malformed token closes 4402.
+      x-index-row: 36
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [WebSocket]
+      x-asyncapi:
+        channel: /api/v1/ws/live
+        serverFrames:
+          hello: {schema: "#/components/schemas/WsHelloFrame"}
+          snapshot: {schema: "#/components/schemas/WsSnapshotFrame"}
+          delta: {schema: "#/components/schemas/WsDeltaFrame"}
+          error: {schema: "#/components/schemas/WsErrorFrame"}
+        clientFrames:
+          subscribe: {schema: "#/components/schemas/WsSubscribeFrame"}
+        closeCodes: [4401, 4402, 4403, 4409]
+      parameters:
+        - name: resume
+          in: query
+          required: false
+          schema: {type: string}
+          description: Resume token from hello (rt_…); the client's last acknowledged seq.
+        - name: since
+          in: query
+          required: false
+          schema: {type: string, format: date-time}
+          description: RFC 3339 replay boundary.
+      responses:
+        "101": {description: Switching protocols to WebSocket.}
+        "401":
+          description: No/invalid credentials — or close code 4401 after upgrade.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "403":
+          description: Role denied — or close code 4403 after upgrade.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "429":
+          description: Per-user stream limit hit — or close code 4409.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  /api/v1/ws/logs:
+    get:
+      operationId: wsLogs
+      summary: Log stream.
+      description: >-
+        §13.2. Bridges pods/log (follow=true) to the socket. Lines are batched
+        (max 200 lines or 250ms). Container switch mid-stream via the switch
+        control frame — the client connection never re-dials. Stream end carries
+        a reason; on pod_replaced the SPA reconnects with since=<last ts>.
+      x-index-row: 37
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [WebSocket, Logs]
+      x-asyncapi:
+        channel: /api/v1/ws/logs
+        serverFrames:
+          lines: {schema: "#/components/schemas/WsLinesFrame"}
+          switched: {schema: "#/components/schemas/WsSwitchedFrame"}
+          end: {schema: "#/components/schemas/WsEndFrame"}
+          error: {schema: "#/components/schemas/WsErrorFrame"}
+        clientFrames:
+          switch: {schema: "#/components/schemas/WsSwitchFrame"}
+        closeCodes: [4401, 4403, 4409]
+      parameters:
+        - $ref: "#/components/parameters/WsSession"
+        - $ref: "#/components/parameters/LogContainer"
+        - $ref: "#/components/parameters/LogTail"
+        - $ref: "#/components/parameters/LogSince"
+        - $ref: "#/components/parameters/LogPrevious"
+      responses:
+        "101": {description: Switching protocols to WebSocket.}
+        "401":
+          description: No/invalid credentials — or close code 4401.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "403":
+          description: Role denied — or close code 4403.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "422":
+          description: validation_failed (bad params).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "429":
+          description: Stream limit hit — or close code 4409.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+  /api/v1/ws/exec:
+    get:
+      operationId: wsExec
+      summary: Terminal — pods/exec bridge.
+      description: >-
+        §13.3. xterm.js over a WebSocket bridged to the Kubernetes pods/exec
+        SPDY stream with tty=true (single merged stream — the load-bearing
+        parameter). Binary frames are raw terminal bytes in both directions.
+        Resizes queue until attach if they race it. Detach closes the WebSocket;
+        the shell gets SIGHUP. Read-only subjects: inbound stdin binary frames
+        are dropped server-side (OQ-1). pods/exec is a write-equivalent
+        permission (§9.1); every attach/detach writes an audit row.
+      x-index-row: 38
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [WebSocket]
+      x-asyncapi:
+        channel: /api/v1/ws/exec
+        serverFrames:
+          exec: {schema: "#/components/schemas/WsExecFrame"}
+          exit: {schema: "#/components/schemas/WsExitFrame"}
+          error: {schema: "#/components/schemas/WsErrorFrame"}
+          output:
+            mediaType: application/octet-stream
+            description: Raw terminal bytes (merged stdout+stderr).
+        clientFrames:
+          resize: {schema: "#/components/schemas/WsResizeFrame"}
+          stdin:
+            mediaType: application/octet-stream
+            description: Raw terminal bytes (dropped for read-only subjects).
+        closeCodes: [4401, 4403, 4409]
+      parameters:
+        - $ref: "#/components/parameters/WsSession"
+        - $ref: "#/components/parameters/LogContainer"
+      responses:
+        "101": {description: Switching protocols to WebSocket.}
+        "401":
+          description: No/invalid credentials — or close code 4401.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "403":
+          description: Role denied (exec is write-equivalent) — or close code 4403.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "404":
+          description: Not found (§1.3).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "429":
+          description: Concurrent terminal limit (default 2/subject) — or close code 4409.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+
+# --- Components ------------------------------------------------------------------
+
+components:
+
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: cmxweb_session
+      description: >-
+        §2.5 — HttpOnly, Secure, SameSite=Lax, 12h idle / 7d absolute,
+        refresh-on-use. CSRF on cookie-authenticated writes via X-Cmxweb: 1.
+    bearerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: "cmxweb_<32 random bytes>"
+      description: >-
+        §2.4 — API token, stored hashed, with owner, role, optional expiry.
+        Authorizes identically to a cookie session; own rate-limit buckets.
+
+  parameters:
+
+    # path params
+    SessionID: {name: id, in: path, required: true, schema: {type: string}, description: Session name (e.g. cmux-dev-0).}
+    UserID: {name: id, in: path, required: true, schema: {type: string}, description: User id (e.g. u_1).}
+    LeaseID: {name: leaseId, in: path, required: true, schema: {type: string}, description: Lease id (lease_…).}
+    TokenID: {name: tokenId, in: path, required: true, schema: {type: string}}
+
+    # §1.4 pagination — reusable, on every list endpoint
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: {type: integer, minimum: 1, maximum: 200, default: 50}
+      description: "§1.4 — page size; default 50, max 200."
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: {type: string}
+      description: Opaque cursor from the previous page's nextCursor; omit for the first page.
+
+    # §1.6 — app-group read endpoints
+    Watch:
+      name: watch
+      in: query
+      required: false
+      schema: {type: boolean, default: false}
+      description: Hold the response open and re-emit on informer delta (max 2s debounce). For scripts with curl and no WS client; the SPA never uses it.
+
+    # §1.5 — cacheable GETs
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      required: false
+      schema: {type: string}
+      description: Weak ETag from a prior GET; a match yields a bare 304.
+
+    # §1.5 / §7.3 — optimistic concurrency on ETag'd writes
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      schema: {type: string}
+      description: Resource ETag; a failed match fails 409 instead of clobbering.
+
+    # §1.7 — idempotency and dry-run, on write operations
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema: {type: string}
+      description: Same key + same body replays the original result (stored 24h); same key + different body is 409.
+    DryRun:
+      name: dryRun
+      in: query
+      required: false
+      schema: {type: boolean, default: false}
+      description: Perform RBAC, validation, and diff; respond with what would change (§1.7). Global per OQ-2's uniform leaning.
+    XCmxweb:
+      name: X-Cmxweb
+      in: header
+      required: false
+      schema: {type: string, enum: ["1"]}
+      description: CSRF marker — required server-side on cookie-authenticated writes (§2.5); skipped for Bearer-authenticated calls.
+
+    # §5 / §13.2 — params mirror the WS stream exactly
+    LogContainer: {name: container, in: query, required: false, schema: {type: string}, description: "Container name (default: the pod's primary container)."}
+    LogTail: {name: tail, in: query, required: false, schema: {type: integer, default: 200}, description: Number of trailing lines.}
+    LogSince: {name: since, in: query, required: false, schema: {type: string, format: date-time}, description: RFC 3339 lower time bound.}
+    LogPrevious: {name: previous, in: query, required: false, schema: {type: boolean, default: false}, description: Read the previous container instance.}
+    WsSession: {name: session, in: query, required: true, schema: {type: string}, description: Session name (e.g. cmux-dev-0).}
+    SessionIDQuery: {name: session, in: query, required: false, schema: {type: string}, description: Filter by session name (e.g. cmux-dev-0).}
+
+    # §4.1 session list
+    SessionFilter:
+      name: filter
+      in: query
+      required: false
+      style: form
+      explode: true
+      schema: {type: array, items: {type: string}}
+      description: Repeatable key=value filters — runtime=cmux, state=running, drift=true.
+    SessionSort:
+      name: sort
+      in: query
+      required: false
+      schema: {type: string, enum: [name, state, restarts, startedAt, "-name", "-state", "-restarts", "-startedAt"]}
+      description: Sort key; "-" prefix is descending.
+
+    # §11 / §4.6 metrics
+    QueryString: {name: query, in: query, required: true, schema: {type: string}, description: PromQL against the allowlist of named queries (§11.2).}
+    MetricsRange: {name: range, in: query, required: false, schema: {type: string, default: 1h}, description: Go duration string (e.g. 1h).}
+    MetricsStep: {name: step, in: query, required: false, schema: {type: string, default: 60s}, description: Go duration string (e.g. 60s).}
+
+  schemas:
+
+    # — conventions §1.2 —
+    Timestamp:
+      type: string
+      format: date-time
+      description: RFC 3339, UTC — 2026-12-17T09:00:00Z.
+    Quantity:
+      type: string
+      description: Kubernetes quantity string ("4", "500m", "16Gi") with Kubernetes quantity semantics.
+    Duration:
+      type: string
+      pattern: '^[0-9]+(ms|s|m|h)$'
+      description: Go duration string ("12h").
+
+    # — §1.3 —
+    Error:
+      type: object
+      description: >-
+        One shape everywhere. details is per-code and redacted server-side — an
+        error echoing a rejected PUT body echoes the fingerprint, not the value.
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string, description: Stable, machine-readable — the SPA switches on it.}
+            message: {type: string, description: Human prose.}
+            requestId: {type: string, description: Correlates with the audit log (§10) and app logs.}
+            details: {type: object, description: Per-code, redacted server-side.}
+            additionalProperties: true
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status: {type: string, description: '"ok" when live/ready; /readyz only 200s when informers are synced.'}
+
+    Version:
+      type: object
+      required: [version, commit]
+      properties:
+        version: {type: string}
+        commit: {type: string, description: ldflags-injected build commit.}
+
+    # — sessions §4 —
+    ResourceUsage:
+      type: object
+      properties:
+        cpu: {$ref: "#/components/schemas/Quantity"}
+        memory: {$ref: "#/components/schemas/Quantity"}
+    Resources:
+      type: object
+      properties:
+        requests: {$ref: "#/components/schemas/ResourceUsage"}
+        limits: {$ref: "#/components/schemas/ResourceUsage"}
+
+    SessionListConnect:
+      type: object
+      description: Inlined in the list deliberately (§4.1) — ssh is null for orca sessions, ws is null for cmux sessions.
+      properties:
+        ssh: {type: ["string", "null"], example: "cmux@10.10.111.139:2222"}
+        ws: {type: ["string", "null"], example: "http://orca-dev-0.orca-dev.ade-sandbox.svc.cluster.local:6768"}
+
+    SessionSummary:
+      type: object
+      required: [id, runtime, state, ready, restarts, drift]
+      properties:
+        id: {type: string}
+        runtime: {type: string, description: "Session runtime — cmux or orca."}
+        state: {type: string, description: Pod state (running, pending, terminated, …).}
+        ready: {type: boolean}
+        readyContainers: {type: integer}
+        node: {type: ["string", "null"]}
+        restarts: {type: integer}
+        startedAt: {$ref: "#/components/schemas/Timestamp"}
+        resources: {$ref: "#/components/schemas/Resources"}
+        terminationGracePeriodSeconds: {type: integer}
+        drift: {type: boolean}
+        connect: {$ref: "#/components/schemas/SessionListConnect"}
+        etag: {type: string, example: 'W/"sess-cmux-dev-0-a91f"'}
+    SessionList:
+      type: object
+      required: [items, nextCursor, totalCount]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/SessionSummary"}}
+        nextCursor: {type: ["string", "null"], description: Null when exhausted (§1.4).}
+        totalCount: {type: integer}
+
+    SessionCondition:
+      type: object
+      properties:
+        type: {type: string}
+        status: {type: string, enum: ["True", "False", "Unknown"]}
+        reason: {type: ["string", "null"]}
+        message: {type: ["string", "null"]}
+        lastTransitionTime: {$ref: "#/components/schemas/Timestamp"}
+    SessionVolume:
+      type: object
+      properties:
+        name: {type: string}
+        claim: {type: ["string", "null"], description: PVC claim name.}
+        size: {$ref: "#/components/schemas/Quantity"}
+        mountPath: {type: ["string", "null"]}
+    SecretRef:
+      type: object
+      description: Names + fingerprints only (§12.1) — never the value.
+      required: [name, fingerprint]
+      properties:
+        name: {type: string}
+        fingerprint: {type: string, description: sha256 prefix over the decoded value.}
+        byteLength: {type: ["integer", "null"]}
+        lastModified: {$ref: "#/components/schemas/Timestamp"}
+    OwnerRef:
+      type: object
+      properties:
+        kind: {type: string}
+        name: {type: string}
+        uid: {type: ["string", "null"]}
+    ImageRef:
+      type: object
+      description: The tag is a claim (plain-HTTP registry, mutable :latest); the digest is evidence.
+      properties:
+        tag: {type: string}
+        digest: {type: string}
+    SessionPersistence:
+      type: object
+      properties:
+        survives: {type: array, items: {type: string}, example: ["~/workspace"]}
+        resets: {type: string, example: "everything else in $HOME"}
+
+    SessionDetail:
+      description: List projection plus detail fields (§4.2).
+      allOf:
+        - $ref: "#/components/schemas/SessionSummary"
+        - type: object
+          properties:
+            podIP: {type: ["string", "null"]}
+            conditions: {type: array, items: {$ref: "#/components/schemas/SessionCondition"}}
+            volumes: {type: array, items: {$ref: "#/components/schemas/SessionVolume"}}
+            configMapRefs: {type: array, items: {type: string}}
+            secretRefs: {type: array, items: {$ref: "#/components/schemas/SecretRef"}}
+            ownerRefs: {type: array, items: {$ref: "#/components/schemas/OwnerRef"}}
+            imageRef: {$ref: "#/components/schemas/ImageRef"}
+            persistence: {$ref: "#/components/schemas/SessionPersistence"}
+
+    SessionStats:
+      type: object
+      description: Point-in-time CPU/mem/net-disk (§4.3); degraded block when Prometheus is down.
+      properties:
+        sessionId: {type: string}
+        takenAt: {$ref: "#/components/schemas/Timestamp"}
+        cpu: {$ref: "#/components/schemas/Quantity"}
+        memory: {$ref: "#/components/schemas/Quantity"}
+        network:
+          type: object
+          properties:
+            rxBytes: {type: integer}
+            txBytes: {type: integer}
+        disk:
+          type: object
+          properties:
+            readBytes: {type: integer}
+            writeBytes: {type: integer}
+        degraded:
+          type: ["object", "null"]
+          properties:
+            reason: {type: string}
+            checkedAt: {$ref: "#/components/schemas/Timestamp"}
+
+    K8sEvent:
+      type: object
+      description: Kubernetes events straight from the informer cache — never invented (§4.3).
+      properties:
+        type: {type: string}
+        reason: {type: string, example: OOMKilled}
+        message: {type: string}
+        count: {type: integer}
+        lastTimestamp: {$ref: "#/components/schemas/Timestamp"}
+        involvedObject:
+          type: object
+          properties:
+            kind: {type: string}
+            name: {type: string}
+    EventList:
+      type: object
+      required: [items, nextCursor, totalCount]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/K8sEvent"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+
+    ContainerStatus:
+      type: object
+      properties:
+        name: {type: string}
+        image: {type: string}
+        digest: {type: string}
+        restarts:
+          type: object
+          properties:
+            count: {type: integer}
+            reason: {type: ["string", "null"]}
+        state:
+          type: object
+          properties:
+            phase: {type: ["string", "null"]}
+            startedAt: {$ref: "#/components/schemas/Timestamp"}
+            finishedAt: {$ref: "#/components/schemas/Timestamp"}
+            exitCode: {type: ["integer", "null"]}
+            reason: {type: ["string", "null"]}
+        probes: {type: object, description: Liveness/readiness probe configuration.}
+        resources: {$ref: "#/components/schemas/Resources"}
+    ContainerStatusResponse:
+      type: object
+      properties:
+        sessionId: {type: string}
+        containers: {type: array, items: {$ref: "#/components/schemas/ContainerStatus"}}
+
+    SessionMetricsResponse:
+      type: object
+      description: Per-container CPU/memory series for the detail page's sparklines (§4.6).
+      properties:
+        sessionId: {type: string}
+        range: {type: string}
+        step: {type: string}
+        series:
+          type: array
+          items:
+            type: object
+            properties:
+              container: {type: string}
+              metric: {type: string, example: container_cpu}
+              points:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    ts: {$ref: "#/components/schemas/Timestamp"}
+                    value: {type: ["string", "null"], description: Quantity or float as string.}
+        degraded:
+          type: ["object", "null"]
+          properties:
+            reason: {type: string}
+            checkedAt: {$ref: "#/components/schemas/Timestamp"}
+
+    ConnectResponse:
+      type: object
+      description: §4.4.
+      required: [sessionId]
+      properties:
+        sessionId: {type: string}
+        ssh:
+          type: ["object", "null"]
+          description: Null for orca sessions.
+          properties:
+            host: {type: string}
+            port: {type: integer}
+            user: {type: string}
+            command: {type: string, example: "cmux ssh -p 2222 cmux@10.10.111.139"}
+        inCluster:
+          type: object
+          properties:
+            dns: {type: string}
+            sshPort: {type: integer}
+            wsPort: {type: integer}
+        knownHosts:
+          type: object
+          properties:
+            note: {type: string}
+            fix: {type: string, example: "ssh-keygen -R '[10.10.111.139]:2222'"}
+        wsLease:
+          type: ["object", "null"]
+          description: Present in v1.1 when a lease (§8) exists.
+          properties:
+            active: {type: boolean}
+            expiresAt: {$ref: "#/components/schemas/Timestamp"}
+
+    DriftField:
+      type: object
+      required: [path, committed, live]
+      properties:
+        path: {type: string}
+        committed: {}
+        live: {}
+    DriftResponse:
+      type: object
+      description: §4.5. All compared fields are reported (equal values included); the badge shows driftedFields.
+      required: [sessionId, drifted, driftedFields, fields, ignored]
+      properties:
+        sessionId: {type: string}
+        drifted: {type: boolean}
+        committedAt: {$ref: "#/components/schemas/Timestamp"}
+        driftedFields: {type: integer}
+        fields: {type: array, items: {$ref: "#/components/schemas/DriftField"}}
+        ignored: {type: array, items: {type: string}, description: Noise-field allowlist — makes the comparison reviewable.}
+
+    SessionConfig:
+      type: object
+      description: §4.8 — the config as this session sees it; Secret refs as names + fingerprints only.
+      properties:
+        sessionId: {type: string}
+        env: {type: object, description: ade-agent-env values.}
+        files:
+          type: array
+          items: {$ref: "#/components/schemas/ConfigFile"}
+        secretRefs: {type: array, items: {$ref: "#/components/schemas/SecretRef"}}
+
+    # — logs §5 / §13.2 —
+    LogLine:
+      type: object
+      required: [ts, stream, text]
+      properties:
+        ts: {$ref: "#/components/schemas/Timestamp"}
+        stream: {type: string, enum: [stdout, stderr]}
+        text: {type: string}
+    LogsResponse:
+      type: object
+      required: [lines]
+      properties:
+        sessionId: {type: string}
+        container: {type: string}
+        truncated: {type: boolean, description: True when tail clipped older lines.}
+        lines: {type: array, items: {$ref: "#/components/schemas/LogLine"}}
+
+    # — keys §6 —
+    AuthorizedKey:
+      type: object
+      properties:
+        name: {type: string}
+        type: {type: string, example: ed25519}
+        comment: {type: string}
+        fingerprint: {type: string, example: "SHA256:2jmj7l5rSw0yVb/vlWAYkK/YBwk"}
+        addedAt: {$ref: "#/components/schemas/Timestamp"}
+        addedBy: {type: ["string", "null"]}
+    KeysResponse:
+      type: object
+      properties:
+        secret: {type: string, example: cmux-ssh-key}
+        keys: {type: array, items: {$ref: "#/components/schemas/AuthorizedKey"}}
+    AuthorizedKeyRequest:
+      type: object
+      required: [publicKey]
+      properties:
+        publicKey: {type: string, description: "Full key material: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5…"}
+        comment: {type: string}
+        restart: {type: boolean, default: false, description: Delete the pod so sshd re-reads the key.}
+    AuthorizedKeyResult:
+      type: object
+      properties:
+        replaced: {type: boolean}
+        fingerprint: {type: string}
+        restart:
+          type: object
+          properties:
+            performed: {type: boolean}
+
+    HostKeyRegenerateResult:
+      type: object
+      description: §6.3.
+      properties:
+        regenerated: {type: boolean}
+        fingerprint: {type: string}
+        restart:
+          type: object
+          properties:
+            performed: {type: boolean}
+        clientAction: {type: string, example: "ssh-keygen -R '[10.10.111.139]:2222'"}
+
+    # — config §7 —
+    ConfigFileMount:
+      type: object
+      description: §7.2 — the mount semantics teach the caller which edits persist.
+      properties:
+        path: {type: string}
+        mechanism: {type: string, enum: [init-copy, subPath-readonly]}
+        writableInPod: {type: boolean}
+        persistsAcrossReplacement: {type: boolean}
+    ConfigFile:
+      type: object
+      required: [name, content]
+      properties:
+        name: {type: string}
+        content: {type: string, description: Base64 inside the JSON envelope (§1.1).}
+        size: {type: integer}
+        mount: {$ref: "#/components/schemas/ConfigFileMount"}
+    ConfigEnvResponse:
+      type: object
+      properties:
+        configMap: {type: string, example: ade-agent-env}
+        resourceVersion: {type: string}
+        values: {type: object, description: The six ade-agent-env keys.}
+    ConfigFilesResponse:
+      type: object
+      properties:
+        configMap: {type: string, example: ade-agent-files}
+        files: {type: array, items: {$ref: "#/components/schemas/ConfigFile"}}
+    ConfigWriteResult:
+      type: object
+      description: '§7.3 — mcp.json writes return restartRequired; init-copy files return persistsAcrossReplacement: false.'
+      properties:
+        key: {type: ["string", "null"]}
+        file: {type: ["string", "null"]}
+        resourceVersion: {type: ["string", "null"]}
+        restartRequired: {type: ["boolean", "null"]}
+        persistsAcrossReplacement: {type: ["boolean", "null"]}
+    ConfigRevision:
+      type: object
+      description: Stored before/after, actor, and message for every config write (§7.3).
+      properties:
+        revId: {type: string}
+        at: {$ref: "#/components/schemas/Timestamp"}
+        actor:
+          type: object
+          properties:
+            id: {type: string}
+            username: {type: string}
+        message: {type: string}
+        target: {type: string, description: Env key or file name.}
+    ConfigHistoryResponse:
+      type: object
+      properties:
+        revisions: {type: array, items: {$ref: "#/components/schemas/ConfigRevision"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+    ConfigDiffResponse:
+      type: object
+      properties:
+        revId: {type: string}
+        target: {type: string}
+        changes:
+          type: array
+          items:
+            type: object
+            properties:
+              path: {type: string}
+              before: {}
+              after: {}
+
+    # — leases §8 —
+    Lease:
+      type: object
+      description: §8.1 — the lease object. sessionUid binds to pod identity, not the name.
+      required: [v, leaseId, sessionId, sessionUid, tokenHash, port, issuedAt, expiresAt, state]
+      properties:
+        v: {type: integer, enum: [1]}
+        leaseId: {type: string}
+        sessionId: {type: string}
+        sessionUid: {type: string, description: Pod identity; on replacement the UID changes and the lease goes orphaned.}
+        token: {type: ["string", "null"], description: Cleartext 24-byte base64url token — returned by issue/rotate exactly once.}
+        tokenHash: {type: string, example: "sha256:1f0c9e…"}
+        tokenFingerprint: {type: ["string", "null"], description: sha256 prefix shown on list reads.}
+        port: {type: integer, description: WS-PTY port (7777) — makes the lease file self-describing.}
+        issuedAt: {$ref: "#/components/schemas/Timestamp"}
+        expiresAt: {$ref: "#/components/schemas/Timestamp"}
+        previousTokenHash: {type: ["string", "null"]}
+        previousExpiresAt: {$ref: "#/components/schemas/Timestamp"}
+        state: {type: string, enum: [active, expired, revoked, orphaned]}
+    LeaseWithToken:
+      description: Lease as returned by issue/rotate — includes the cleartext token, exactly once.
+      allOf:
+        - $ref: "#/components/schemas/Lease"
+    LeaseTTLRequest:
+      type: object
+      required: [ttl]
+      properties:
+        ttl: {$ref: "#/components/schemas/Duration"}
+    LeaseListResponse:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Lease"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+
+    # — shared action shapes (§1.7, §4.7) —
+    SessionActionResult:
+      type: object
+      description: Non-dry-run response for lifecycle and key/config writes.
+      properties:
+        sessionId: {type: string}
+        action: {type: string, example: "session.scale"}
+        before: {type: object}
+        after: {type: object}
+        pvc:
+          type: ["object", "null"]
+          properties:
+            claim: {type: string}
+            phase: {type: string, example: Retained}
+        persistence:
+          type: ["object", "null"]
+          properties:
+            survives: {type: array, items: {type: string}}
+            resetsOnWake: {type: array, items: {type: string}}
+    ScaleRequest:
+      type: object
+      required: [replicas]
+      properties:
+        replicas: {type: integer, enum: [0, 1]}
+    DryRunResponse:
+      type: object
+      description: '§1.7 — what would change. Sets X-DryRun: true; not audited as an action.'
+      required: [dryRun, action, before, after]
+      properties:
+        dryRun: {type: boolean, const: true}
+        action: {type: string}
+        sessionId: {type: ["string", "null"]}
+        before: {type: object}
+        after: {type: object}
+        sideEffects: {type: array, items: {type: string}}
+        reversibility: {type: string}
+
+    # — users & tokens §9 —
+    Role:
+      type: string
+      enum: [read-only, member, admin]
+    User:
+      type: object
+      properties:
+        id: {type: string, example: u_1}
+        username: {type: string}
+        source: {type: string, enum: [oidc, local, both]}
+        sub: {type: string}
+        groups: {type: array, items: {type: string}}
+        role: {$ref: "#/components/schemas/Role"}
+        tokenCount: {type: integer}
+        lastSeenAt: {$ref: "#/components/schemas/Timestamp"}
+    UserListResponse:
+      type: object
+      properties:
+        users: {type: array, items: {$ref: "#/components/schemas/User"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+    RoleChangeRequest:
+      type: object
+      required: [role]
+      properties:
+        role: {$ref: "#/components/schemas/Role"}
+        message: {type: string, description: Feeds the audit entry.}
+    ApiToken:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: ["string", "null"]}
+        owner: {type: string}
+        role: {$ref: "#/components/schemas/Role"}
+        expiresAt: {$ref: "#/components/schemas/Timestamp"}
+        createdAt: {$ref: "#/components/schemas/Timestamp"}
+        lastUsedAt: {$ref: "#/components/schemas/Timestamp"}
+    TokenCreateRequest:
+      type: object
+      required: [role]
+      properties:
+        name: {type: string}
+        role: {$ref: "#/components/schemas/Role"}
+        expiresAt: {$ref: "#/components/schemas/Timestamp"}
+    TokenCreateResult:
+      description: Token metadata plus the cleartext value — shown exactly once (§2.4).
+      allOf:
+        - $ref: "#/components/schemas/ApiToken"
+        - type: object
+          required: [token]
+          properties:
+            token: {type: string, example: "cmxweb_…"}
+    TokenListResponse:
+      type: object
+      properties:
+        tokens: {type: array, items: {$ref: "#/components/schemas/ApiToken"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+
+    # — auth —
+    LoginLocalRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username: {type: string}
+        password: {type: string}
+    LoginResult:
+      type: object
+      properties:
+        username: {type: string}
+        role: {$ref: "#/components/schemas/Role"}
+
+    # — audit §10 —
+    AuditActor:
+      type: object
+      properties:
+        id: {type: string}
+        username: {type: string}
+        via: {type: string, enum: [oidc, local, token]}
+    AuditEntry:
+      type: object
+      properties:
+        id: {type: string, example: "10422"}
+        at: {$ref: "#/components/schemas/Timestamp"}
+        actor: {$ref: "#/components/schemas/AuditActor"}
+        action: {type: string}
+        sessionId: {type: ["string", "null"]}
+        before: {type: ["object", "null"]}
+        after: {type: ["object", "null"]}
+        idempotencyKey: {type: ["string", "null"]}
+        requestId: {type: ["string", "null"]}
+        userAgent: {type: ["string", "null"]}
+    AuditListResponse:
+      type: object
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/AuditEntry"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+
+    # — metrics proxy §11 —
+    QueryResponse:
+      type: object
+      description: >-
+        Prometheus pass-through reshaped for the SPA. A down source is a
+        degraded 200; 503 is reserved for a broken proxy (§11.3).
+      required: [status, data]
+      properties:
+        status: {type: string, enum: [success, degraded, error]}
+        data:
+          type: object
+          required: [resultType, result]
+          properties:
+            resultType: {type: string, enum: [scalar, vector, matrix]}
+            result: {type: array, items: {type: object}}
+        degraded:
+          type: ["object", "null"]
+          properties:
+            reason: {type: string, example: "prometheus unreachable"}
+            checkedAt: {$ref: "#/components/schemas/Timestamp"}
+
+    # — secrets §12 —
+    SecretRevealRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 8, description: Required, min 8 chars, recorded in the audit entry.}
+    SecretRevealResponse:
+      type: object
+      properties:
+        revealed: {type: boolean}
+        key: {type: string, example: ANTHROPIC_API_KEY}
+        value: {type: string}
+        revealedAt: {$ref: "#/components/schemas/Timestamp"}
+        expiresIn: {type: string, example: "120s"}
+
+    # — WebSocket frames §13 (asyncapi-style, OQ-7/§13.4) —
+    WsFrame:
+      type: object
+      description: 'Every frame is {"v": 1, "type": "<name>", …} (§13).'
+      required: [v, type]
+      properties:
+        v: {type: integer, const: 1}
+        type: {type: string}
+    WsHelloFrame:
+      description: Sent first on /ws/live connect (§13.1).
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, resumeToken, serverTime, resources]
+          properties:
+            type: {type: string, const: hello}
+            resumeToken: {type: string}
+            serverTime: {$ref: "#/components/schemas/Timestamp"}
+            resources: {type: array, items: {type: string}, example: [sessions, drift, audit]}
+    WsSubscribeFrame:
+      description: Client control frame; omitted resources means all.
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type]
+          properties:
+            type: {type: string, const: subscribe}
+            resources: {type: "array", items: {type: string}}
+    WsSnapshotFrame:
+      description: One per resource after subscribe — the full list in the REST projection shape.
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, resource]
+          properties:
+            type: {type: string, const: snapshot}
+            resource: {type: string}
+            items: {type: array, items: {type: object}}
+            resynced: {type: boolean, description: True when the ring buffer no longer covered since.}
+    WsDeltaFrame:
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, resource, op, id, seq]
+          properties:
+            type: {type: string, const: delta}
+            resource: {type: string}
+            op: {type: string, enum: [update, delete]}
+            id: {type: string}
+            item: {type: ["object", "null"]}
+            seq: {type: integer}
+    WsErrorFrame:
+      description: In-band error; also the close path.
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, code, message]
+          properties:
+            type: {type: string, const: error}
+            code: {type: string, example: forbidden}
+            message: {type: string}
+    WsLinesFrame:
+      description: Batched log lines — max 200 lines or 250ms (§13.2).
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, container, lines]
+          properties:
+            type: {type: string, const: lines}
+            container: {type: string}
+            lines: {type: array, items: {$ref: "#/components/schemas/LogLine"}}
+    WsSwitchFrame:
+      description: Client control frame switching container mid-stream.
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, container]
+          properties:
+            type: {type: string, const: switch}
+            container: {type: string}
+    WsSwitchedFrame:
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, container, position]
+          properties:
+            type: {type: string, const: switched}
+            container: {type: string}
+            position: {type: string, enum: [tail, since], description: Live tail or a since boundary.}
+            since: {$ref: "#/components/schemas/Timestamp"}
+    WsEndFrame:
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, reason, container]
+          properties:
+            type: {type: string, const: end}
+            reason: {type: string, enum: [pod_replaced, log_truncated, idle]}
+            container: {type: string}
+    WsExecFrame:
+      description: Sent once at exec attach (§13.3).
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, pid, startedAt]
+          properties:
+            type: {type: string, const: exec}
+            pid: {type: string}
+            startedAt: {$ref: "#/components/schemas/Timestamp"}
+    WsResizeFrame:
+      description: Client control frame — terminal window change, no in-band escape sequences.
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, cols, rows]
+          properties:
+            type: {type: string, const: resize}
+            cols: {type: integer}
+            rows: {type: integer}
+    WsExitFrame:
+      allOf:
+        - $ref: "#/components/schemas/WsFrame"
+        - type: object
+          required: [type, exitCode]
+          properties:
+            type: {type: string, const: exit}
+            exitCode: {type: integer}
+
+# Root-level default security: the app group (§2.1). Open / metrics /
+# pre-login operations override it with security: [].
+security:
+  - sessionCookie: []
+  - bearerToken: []
+
+tags:
+  - {name: Probes, description: "open group — /healthz, /readyz (+ /api/v1 mirrors)"}
+  - {name: Meta, description: Build version}
+  - {name: Auth, description: "§2 — login flows; pre-login endpoints"}
+  - {name: Sessions, description: "§4 — sessions & lifecycle reads"}
+  - {name: Lifecycle, description: "§4.7 — restart / rollout / scale"}
+  - {name: Keys, description: "§6 — authorized & host keys"}
+  - {name: Config, description: "§7 — global config: env, files, history"}
+  - {name: Leases, description: "§8 — WS leases (v1.1)"}
+  - {name: Users, description: "§9 — users, roles, API tokens (v1.1)"}
+  - {name: Audit, description: "§10 — audit log (v1.1)"}
+  - {name: Metrics, description: "§11 — Prometheus proxy + per-session series"}
+  - {name: Secrets, description: "§12 — audited reveal"}
+  - {name: Logs, description: "§5 / §13.2 — log read & stream"}
+  - {name: WebSocket, description: "§13 — ws/* streams, asyncapi-style frames"}
