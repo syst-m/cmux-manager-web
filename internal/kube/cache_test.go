@@ -1,0 +1,485 @@
+package kube
+
+// cache_test.go — the read surface: the seven list/get pairs, the ordering that makes their JSON
+// byte-stable, the namespace the whole set is scoped to, the label set that says which of the
+// namespace's objects are cmux/orca machines, the pod-event field filter, and the two sentinel errors
+// the handlers map to 404.
+//
+// The ordering and the scoping are not cosmetics. sortList is the precondition for the stable ETag in
+// api.md §1.5 — a list whose order came back off the watch would change the hash on every read and
+// defeat If-None-Match. The namespace is data-flow.md §2's "hard edge, not a config nicety": the
+// ServiceAccount is namespace-scoped, so a cluster-scoped factory gets Forbidden and the pod sits at
+// /readyz 503 forever.
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+)
+
+// objects widens a typed list into the interface sortList sorts, so one table can assert the ordering
+// of all seven list methods.
+func objects[T metav1.Object](items []T) []metav1.Object {
+	out := make([]metav1.Object, 0, len(items))
+	for _, item := range items {
+		out = append(out, item)
+	}
+	return out
+}
+
+// listCase is one resource type: what the fake holds, and the list method under test.
+type listCase struct {
+	resource string
+	seed     []runtime.Object
+	list     func(*Client) ([]metav1.Object, error)
+}
+
+// TestListIsSortedByNameAndStaysThatWay is the ETag precondition: the same two reads, twice, must
+// return the same order. The fake is seeded in deliberately scattered order, so an implementation
+// that returned the watch's order would fail here.
+func TestListIsSortedByNameAndStaysThatWay(t *testing.T) {
+	ns := DefaultNamespace
+	cases := []listCase{
+		{
+			resource: "pods",
+			seed: []runtime.Object{
+				podWith(ns, "zeta", nil), podWith(ns, "alpha", nil), podWith(ns, "mid", nil),
+			},
+			list: func(c *Client) ([]metav1.Object, error) { return objects(c.mustListPods(t)), nil },
+		},
+		{
+			resource: "services",
+			seed: []runtime.Object{
+				svcWith(ns, "zeta"), svcWith(ns, "alpha"), svcWith(ns, "mid"),
+			},
+			list: func(c *Client) ([]metav1.Object, error) {
+				objs, err := c.ListServices()
+				return objects(objs), err
+			},
+		},
+		{
+			resource: "configmaps",
+			seed: []runtime.Object{
+				cmWith(ns, "zeta"), cmWith(ns, "alpha"), cmWith(ns, "mid"),
+			},
+			list: func(c *Client) ([]metav1.Object, error) {
+				objs, err := c.ListConfigMaps()
+				return objects(objs), err
+			},
+		},
+		{
+			resource: "secrets",
+			seed: []runtime.Object{
+				secretWith(ns, "zeta"), secretWith(ns, "alpha"), secretWith(ns, "mid"),
+			},
+			list: func(c *Client) ([]metav1.Object, error) {
+				objs, err := c.ListSecrets()
+				return objects(objs), err
+			},
+		},
+		{
+			resource: "persistentvolumeclaims",
+			seed: []runtime.Object{
+				pvcWith(ns, "zeta"), pvcWith(ns, "alpha"), pvcWith(ns, "mid"),
+			},
+			list: func(c *Client) ([]metav1.Object, error) {
+				objs, err := c.ListPersistentVolumeClaims()
+				return objects(objs), err
+			},
+		},
+		{
+			resource: "statefulsets",
+			seed: []runtime.Object{
+				stsWith(ns, "zeta"), stsWith(ns, "alpha"), stsWith(ns, "mid"),
+			},
+			list: func(c *Client) ([]metav1.Object, error) {
+				objs, err := c.ListStatefulSets()
+				return objects(objs), err
+			},
+		},
+		{
+			resource: "events",
+			seed: []runtime.Object{
+				eventWith(ns, "zeta", "sess-one", time.Now()),
+				eventWith(ns, "alpha", "sess-one", time.Now()),
+				eventWith(ns, "mid", "sess-one", time.Now()),
+			},
+			list: func(c *Client) ([]metav1.Object, error) { return objects(c.mustListEvents(t)), nil },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.resource, func(t *testing.T) {
+			client, _ := startedTestClient(t, Config{}, tc.seed...)
+
+			want := []string{}
+			for _, obj := range tc.seed {
+				want = append(want, obj.(metav1.Object).GetName())
+			}
+			sort.Strings(want)
+
+			first, err := tc.list(client)
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			if got := objectNames(first); !equal(got, want) {
+				t.Errorf("list order = %v, want the name-sorted %v — an unsorted list gives every read "+
+					"a different ETag", got, want)
+			}
+
+			second, err := tc.list(client)
+			if err != nil {
+				t.Fatalf("list again: %v", err)
+			}
+			if got := objectNames(second); !equal(got, want) {
+				t.Errorf("the second read returned %v, want the same %v — the ordering is not stable",
+					got, want)
+			}
+		})
+	}
+}
+
+// TestTheCacheIsScopedToOneNamespace is the hard edge: an object of the same type in another
+// namespace — even one with a colliding name — must never enter the Indexer.
+func TestTheCacheIsScopedToOneNamespace(t *testing.T) {
+	client, _ := startedTestClient(t, Config{},
+		podWith(DefaultNamespace, "sess-one", nil),
+		podWith("kube-system", "sess-one", nil),
+		podWith("kube-system", "coredns", nil),
+		svcWith(DefaultNamespace, "cmux-manager-web"),
+		svcWith("kube-system", "cmux-manager-web"),
+	)
+
+	pods, err := client.ListPods()
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	if got := objectNamesAll(pods); !equal(got, []string{"sess-one"}) {
+		t.Errorf("ListPods returned %v, want only the managed namespace's pods — a cluster-scoped "+
+			"factory would have listed all three and, with a namespace-scoped ServiceAccount, been "+
+			"Forbidden", got)
+	}
+	services, err := client.ListServices()
+	if err != nil {
+		t.Fatalf("ListServices: %v", err)
+	}
+	if got := objectNamesAll(services); !equal(got, []string{"cmux-manager-web"}) {
+		t.Errorf("ListServices returned %v, want the managed namespace's only", got)
+	}
+
+	// The collision case: a same-named object in the other namespace is invisible under either name.
+	if _, err := client.GetPod("coredns"); !IsNotFound(err) {
+		t.Errorf("GetPod(\"coredns\") = %v, want a miss — another namespace's pod is not in the cache",
+			err)
+	}
+	got, err := client.GetPod("sess-one")
+	if err != nil {
+		t.Fatalf("GetPod: %v", err)
+	}
+	if got.Namespace != DefaultNamespace {
+		t.Errorf("GetPod(\"sess-one\") resolved to namespace %q, want %q — the colliding object in "+
+			"kube-system shadowed the managed one", got.Namespace, DefaultNamespace)
+	}
+}
+
+// TestHouseLabelsSayWhichObjectsAreMachines is the docs/deployment.md §6.1 contract read through the
+// cache. The list methods apply labels.Everything() — the cache holds the whole namespace — so the
+// label set is what the API layer reads to decide an object is a cmux or orca session, and the
+// namespace also contains the manager's own objects.
+//
+// The last assertion is the one worth its keep: the manager's own pods carry
+// app.kubernetes.io/name: cmux-manager-web, so a discriminator written as a substring test for
+// "cmux" classifies the manager itself as a session. internal/api's podRuntime does exactly that
+// substring test, and the manifest in §6.1 supplies the label that trips it.
+func TestHouseLabelsSayWhichObjectsAreMachines(t *testing.T) {
+	ns := DefaultNamespace
+	client, _ := startedTestClient(t, Config{},
+		podWith(ns, "cmux-dev-0", houseLabels("cmux-dev", "session")),
+		podWith(ns, "orca-dev-0", houseLabels("orca-dev", "session")),
+		podWith(ns, "cmux-manager-web-abc", houseLabels("cmux-manager-web", "web")),
+		podWith(ns, "cmux-manager-web-xyz", houseLabels("cmux-manager-web", "metrics")),
+		podWith(ns, "unlabelled", nil),
+	)
+
+	all, err := client.ListPods()
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	if got := objectNamesAll(all); !equal(got, []string{
+		"cmux-dev-0", "cmux-manager-web-abc", "cmux-manager-web-xyz", "orca-dev-0", "unlabelled",
+	}) {
+		t.Fatalf("the cache holds %v, want all five — the list methods filter on the namespace only", got)
+	}
+
+	sessions, err := labels.Parse("app.kubernetes.io/name in (cmux-dev,orca-dev)")
+	if err != nil {
+		t.Fatalf("parse the session selector: %v", err)
+	}
+	one := labels.SelectorFromSet(map[string]string{"app.kubernetes.io/name": "cmux-dev"})
+
+	byRuntime := map[string][]string{"cmux": {}, "orca": {}}
+	byNaiveSubstring := []string{}
+	unlabelled := 0
+	for _, pod := range all {
+		switch {
+		case one.Matches(labels.Set(pod.Labels)):
+			byRuntime["cmux"] = append(byRuntime["cmux"], pod.Name)
+		case sessions.Matches(labels.Set(pod.Labels)):
+			byRuntime["orca"] = append(byRuntime["orca"], pod.Name)
+		case len(pod.Labels) == 0:
+			unlabelled++
+		}
+		if containsSub(pod.Labels["app.kubernetes.io/name"], "cmux") {
+			byNaiveSubstring = append(byNaiveSubstring, pod.Name)
+		}
+	}
+
+	if got := byRuntime["cmux"]; !equal(got, []string{"cmux-dev-0"}) {
+		t.Errorf("app.kubernetes.io/name=cmux-dev selects %v, want exactly the cmux session pod", got)
+	}
+	if got := byRuntime["orca"]; !equal(got, []string{"orca-dev-0"}) {
+		t.Errorf("app.kubernetes.io/name=orca-dev selects %v, want exactly the orca session pod", got)
+	}
+	if unlabelled != 1 {
+		t.Errorf("%d of the five pods carry no labels at all, want 1 — the fixture drifted", unlabelled)
+	}
+	// The manager's own two pods are in the cache and are not machines, which is what the selector
+	// above excludes and the naive test below cannot.
+	if len(byNaiveSubstring) != 3 {
+		t.Errorf(`a substring test for "cmux" over app.kubernetes.io/name matches %v, want the three `+
+			"objects whose name contains it — the session plus the manager's own web and metrics pods",
+			byNaiveSubstring)
+	}
+}
+
+// TestGetAccessorsFindAndMiss is the other half of the read surface: each Get finds its object and
+// answers a miss with the sentinel IsNotFound recognises.
+func TestGetAccessorsFindAndMiss(t *testing.T) {
+	ns := DefaultNamespace
+	client, _ := startedTestClient(t, Config{},
+		podWith(ns, "sess-one", nil),
+		svcWith(ns, "cmux-manager-web"),
+		cmWith(ns, "ade-agent-env"),
+		secretWith(ns, "ade-agent-env"),
+		pvcWith(ns, "home-sess-one"),
+		stsWith(ns, "cmux-dev"),
+		eventWith(ns, "ev-one", "sess-one", time.Now()),
+	)
+
+	hits := []struct {
+		resource string
+		name     string
+		get      func(*Client) (metav1.Object, error)
+	}{
+		{"pods", "sess-one", func(c *Client) (metav1.Object, error) { return c.GetPod("sess-one") }},
+		{"services", "cmux-manager-web", func(c *Client) (metav1.Object, error) {
+			return c.GetService("cmux-manager-web")
+		}},
+		{"configmaps", "ade-agent-env", func(c *Client) (metav1.Object, error) {
+			return c.GetConfigMap("ade-agent-env")
+		}},
+		{"secrets", "ade-agent-env", func(c *Client) (metav1.Object, error) {
+			return c.GetSecret("ade-agent-env")
+		}},
+		{"persistentvolumeclaims", "home-sess-one", func(c *Client) (metav1.Object, error) {
+			return c.GetPersistentVolumeClaim("home-sess-one")
+		}},
+		{"statefulsets", "cmux-dev", func(c *Client) (metav1.Object, error) {
+			return c.GetStatefulSet("cmux-dev")
+		}},
+		// Events is the one type the list/get set covers on the list side only — there is no
+		// GetEvent accessor — so its two rows go through the lister the other accessors are built
+		// from, which is the same Indexer read.
+		{"events", "ev-one", func(c *Client) (metav1.Object, error) { return c.events().Get("ev-one") }},
+	}
+
+	misses := []struct {
+		resource string
+		get      func(*Client) error
+	}{
+		{"pods", func(c *Client) error { _, err := c.GetPod("nope"); return err }},
+		{"services", func(c *Client) error { _, err := c.GetService("nope"); return err }},
+		{"configmaps", func(c *Client) error { _, err := c.GetConfigMap("nope"); return err }},
+		{"secrets", func(c *Client) error { _, err := c.GetSecret("nope"); return err }},
+		{"persistentvolumeclaims", func(c *Client) error {
+			_, err := c.GetPersistentVolumeClaim("nope")
+			return err
+		}},
+		{"statefulsets", func(c *Client) error { _, err := c.GetStatefulSet("nope"); return err }},
+		{"events", func(c *Client) error { _, err := c.events().Get("nope"); return err }},
+	}
+
+	for _, tc := range hits {
+		obj, err := tc.get(client)
+		if err != nil {
+			t.Errorf("%s get %q: %v", tc.resource, tc.name, err)
+			continue
+		}
+		if obj.GetName() != tc.name {
+			t.Errorf("%s get returned %q, want %q", tc.resource, obj.GetName(), tc.name)
+		}
+	}
+	for _, tc := range misses {
+		if err := tc.get(client); !IsNotFound(err) {
+			t.Errorf("%s get of an absent object: err = %v, want one IsNotFound recognises",
+				tc.resource, err)
+		}
+	}
+}
+
+// TestIsNotFoundRecognisesBothErrorFamilies is the predicate the handlers use for reads *and* writes:
+// the cache's sentinel and the typed clients' apierrors status.
+func TestIsNotFoundRecognisesBothErrorFamilies(t *testing.T) {
+	wrapped := fmt.Errorf("kube: delete pod sess-one: %w", ErrNotFound)
+	apiErr := apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "sess-one")
+
+	cases := []struct {
+		what string
+		err  error
+		want bool
+	}{
+		{"the bare sentinel", ErrNotFound, true},
+		{"the sentinel wrapped twice", fmt.Errorf("outer: %w", fmt.Errorf("inner: %w", ErrNotFound)), true},
+		{"the sentinel behind a formatted message", wrapped, true},
+		{"an apierrors NotFound", apiErr, true},
+		{"an apierrors NotFound wrapped", fmt.Errorf("kube: %w", apiErr), true},
+		{"nil", nil, false},
+		{"an unrelated error", errors.New("kube: list: connection reset"), false},
+		{"an apierrors 409", apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, "p", nil), false},
+	}
+	for _, tc := range cases {
+		if got := IsNotFound(tc.err); got != tc.want {
+			t.Errorf("IsNotFound(%s) = %t, want %t", tc.what, got, tc.want)
+		}
+	}
+	if ErrNotFound.Error() != "kube: not found" {
+		t.Errorf("ErrNotFound = %q — handlers match on the sentinel's identity, but the message is what "+
+			"an operator sees in a log line", ErrNotFound.Error())
+	}
+}
+
+// TestEventsForPodFiltersToOnePodAndOrdersNewestFirst is data-flow.md §3's field-filtered event
+// list, applied against the cache: the namespace's events come back filtered to the involved pod and
+// newest first, which is the order a UI wants to read them in.
+func TestEventsForPodFiltersToOnePodAndOrdersNewestFirst(t *testing.T) {
+	client, _ := startedTestClient(t, Config{},
+		eventWith(DefaultNamespace, "ev-oldest", "sess-one", time.Now().Add(-3*time.Hour)),
+		eventWith(DefaultNamespace, "ev-middle", "sess-one", time.Now().Add(-1*time.Hour)),
+		eventWith(DefaultNamespace, "ev-newest", "sess-one", time.Now()),
+		eventWith(DefaultNamespace, "ev-other", "sess-two", time.Now()),
+		eventWith(DefaultNamespace, "ev-node", "", time.Now()),
+	)
+
+	events, err := client.EventsForPod("sess-one")
+	if err != nil {
+		t.Fatalf("EventsForPod: %v", err)
+	}
+	got := []string{}
+	for _, e := range events {
+		got = append(got, e.Name)
+	}
+	if want := []string{"ev-newest", "ev-middle", "ev-oldest"}; !equal(got, want) {
+		t.Errorf("EventsForPod(\"sess-one\") = %v, want %v — the pod's own events, newest first", got, want)
+	}
+
+	// A pod with no events is an empty list, not an error and not the whole namespace.
+	empty, err := client.EventsForPod("sess-no-events")
+	if err != nil {
+		t.Fatalf("EventsForPod of a pod with no events: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Errorf("EventsForPod of an event-free pod returned %v", empty)
+	}
+}
+
+// The per-type fixture builders and the small readers the table above needs.
+
+func svcWith(namespace, name string) *corev1.Service {
+	return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
+
+func cmWith(namespace, name string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
+
+func secretWith(namespace, name string) *corev1.Secret {
+	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
+
+func pvcWith(namespace, name string) *corev1.PersistentVolumeClaim {
+	return &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+	}
+}
+
+func stsWith(namespace, name string) *appsv1.StatefulSet {
+	return &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
+
+func eventWith(namespace, name, pod string, at time.Time) *corev1.Event {
+	return &corev1.Event{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		InvolvedObject: corev1.ObjectReference{
+			Kind:      "Pod",
+			Name:      pod,
+			Namespace: namespace,
+		},
+		LastTimestamp: metav1.NewTime(at),
+	}
+}
+
+// mustListPods and mustListEvents are the two accessors the table above spells out, kept together so
+// the failure message can be written once.
+func (c *Client) mustListPods(t *testing.T) []*corev1.Pod {
+	t.Helper()
+
+	objs, err := c.ListPods()
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	return objs
+}
+
+func (c *Client) mustListEvents(t *testing.T) []*corev1.Event {
+	t.Helper()
+
+	objs, err := c.ListEvents()
+	if err != nil {
+		t.Fatalf("ListEvents: %v", err)
+	}
+	return objs
+}
+
+func objectNames(objs []metav1.Object) []string {
+	out := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		out = append(out, obj.GetName())
+	}
+	return out
+}
+
+func objectNamesAll[T metav1.Object](objs []T) []string {
+	return objectNames(objects(objs))
+}
+
+func equal(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
