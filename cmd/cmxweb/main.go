@@ -200,6 +200,14 @@ func serve(argv []string) error {
 	if err != nil {
 		return err
 	}
+
+	// The expiry sweep lease.Issuer.Expire's doc comment names as its caller ("main.go runs it on a
+	// ticker"). api.md §8.2 makes expiry a state transition, not a read-time inference, so a server
+	// that never sweeps never reaches StateExpired: leases past expiresAt stay State active in
+	// store.ListBySession and the LeasesActive gauge never comes down. It runs under the same signal
+	// context the listeners shut down on, so it exits with the server rather than leaking past it.
+	go runLeaseSweep(ctx, deps.Issuer, leaseSweepInterval(deps.Issuer), logger)
+
 	return runServers(ctx, cfg, router.Handler(), logger)
 }
 
@@ -372,4 +380,50 @@ func (l listener) serve() error {
 		return nil
 	}
 	return err
+}
+
+// leaseSweepInterval derives the expiry sweep's ticker period from the lease config instead of
+// fixing a magic number. A lease can sit in the wrong state for at most one interval — the sweep
+// is the only thing that moves it to expired — so the interval IS the staleness bound: a twelfth
+// of the TTL caps it at 8.3% of the lease lifetime (1h at api.md §8.2's default 12h), which keeps
+// the LeasesActive gauge honest without sweeping so often the store does idle work. The one-minute
+// floor stops a config with a tiny TTL from turning the twelfth into a busy loop.
+func leaseSweepInterval(issuer *lease.Issuer) time.Duration {
+	if d := issuer.Config().TTL / 12; d > time.Minute {
+		return d
+	}
+	return time.Minute
+}
+
+// runLeaseSweep is the background caller lease.Issuer.Expire's doc comment promises: every
+// interval, expire every lease past its expiresAt. It is the second goroutine main.go starts —
+// the listener serve loops go through runServers' errCh — and it deliberately does NOT report
+// through that errCh: a failed sweep is logged at the level the rest of the background work warns
+// at and the loop continues, because one transient store error must not take the process down;
+// the next tick retries. It returns when ctx is cancelled — which for the serve path means SIGTERM
+// — and it stops its ticker either way.
+func runLeaseSweep(ctx context.Context, issuer *lease.Issuer, interval time.Duration, logger *slog.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			// A cancel racing a tick: re-check before sweeping so shutdown cannot log a
+			// spurious "sweep failed" from an Expire run against an already-cancelled context.
+			if ctx.Err() != nil {
+				return
+			}
+			n, err := issuer.Expire(ctx)
+			switch {
+			case err != nil:
+				logger.Warn("lease sweep failed",
+					slog.Duration("interval", interval), slog.String("error", err.Error()))
+			case n > 0:
+				logger.Info("lease sweep",
+					slog.Int("expired", n), slog.Duration("interval", interval))
+			}
+		}
+	}
 }
