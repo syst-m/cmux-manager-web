@@ -87,7 +87,6 @@ metadata:
 data:
   freeidp-ca.pem: |
     -----BEGIN CERTIFICATE-----
-        -----BEGIN CERTIFICATE-----
     MIIBsTCCATagAwIBAgIRAIWgpkSk8e+SbS74cRUBRCgwCgYIKoZIzj0EAwMwGTEX
     MBUGA1UEAxMOZnJlZWlkcCBsYWIgQ0EwHhcNMjYxMDExMjAyMTEyWhcNMzYxMDA4
     MjAyMTEyWjAZMRcwFQYDVQQDEw5mcmVlaWRwIGxhYiBDQTB2MBAGByqGSM49AgEG
@@ -98,7 +97,6 @@ data:
     MQCSgkEztNbtZ+kXD2mttH+4ocXYiGV8Zgu2I6SLsHiNQgy6J3nMgtKOehyga/am
     Mt8CMQDe48cu1HUPkvKPvB1CpHZVVe5WW87v563Hy2jhTz4my9ND89bxiRgkvWv3
     p+S/GZk=
-    -----END CERTIFICATE-----
     -----END CERTIFICATE-----
 ---
 # cmux-manager-web-auth — the auth Secret.

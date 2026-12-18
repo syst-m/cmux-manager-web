@@ -47,10 +47,26 @@ GOLANGCI_LINT_VERSION ?= v1.64.8
 GO_LICENSES_VERSION   ?= v1.6.0
 
 # render inputs (deployment.md §4 render/render-check, §11.1 roll runbook).
-CMXW_VERSION      ?= $(VERSION)
-CMXW_IMAGE        ?= $(IMAGE_REPO)
+#
+# The manifests' version label is deliberately NOT $(VERSION). `make build` stamps the
+# binary with the git SHA, which is right for a binary and wrong for a golden file: an
+# image tag or label that changes on every commit makes render-check unpassable by
+# construction (render → the SHA moved → the file you just wrote differs from the one you
+# committed → re-render → move again). The docs use a release version for the label and a
+# digest for the image, so render inputs take the release version and `make build` keeps
+# the SHA. This separates the two roles wave-1's WP2 had on one variable.
+RELEASE_VERSION ?= v0.1.0
+CMXW_VERSION      ?= $(RELEASE_VERSION)
+CMXW_IMAGE        ?= $(IMAGE_REPO):$(RELEASE_VERSION)
 CMXW_IMAGE_DIGEST ?=            # 64-hex, sha256: prefix optional; empty → tag-space ref
-CMXW_LB_IP        ?= 10.10.111.139   # §6.5's Certificate SAN; from the live Service once assigned
+# §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
+# LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139, which is
+# why `make render` with defaults could not reproduce the committed 20-service.yaml.
+CMXW_LB_IP        ?= 10.10.111.143
+# Longer than the aligned names above, so it gets its own line rather than breaking the
+# column. Public material committed in-repo (10-config.yaml.tmpl's __FREEIDP_CA_PEM__
+# slot); §11.2 lists the seeding path as undecided and vendoring the PEM is one answer.
+CMXW_FREEIDP_CA_FILE ?= deploy/freeidp-ca.pem
 
 # first-paint-check budget: gzipped bytes of the first-paint set (index.html + assets).
 # The number is set here; the design doc names the gate, not the figure — it must be
@@ -218,11 +234,13 @@ first-paint-check:
 # ---- deploy ---------------------------------------------------------------------
 
 ## render: deploy/templates/*.yaml.tmpl → deploy/plain-yaml/*.yaml, substituting
-## __VERSION__ / __IMAGE__ / __IMAGE_DIGEST__ / __LB_IP__ (deploy/** is WP3's this wave)
+## __VERSION__ / __IMAGE__ / __IMAGE_DIGEST__ / __LB_IP__ / __FREEIDP_CA_PEM__
+## (deploy/** is WP3's this wave)
 render:
 	@test -d deploy/templates || { echo "FAIL: deploy/templates missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	CMXW_VERSION=$(CMXW_VERSION) CMXW_IMAGE=$(CMXW_IMAGE) \
 	CMXW_IMAGE_DIGEST=$(CMXW_IMAGE_DIGEST) CMXW_LB_IP=$(CMXW_LB_IP) \
+	CMXW_FREEIDP_CA_FILE=$(CMXW_FREEIDP_CA_FILE) \
 		python3 scripts/render-manifests.py
 
 ## render-check: the golden test — render, then the committed manifests must be unchanged.
