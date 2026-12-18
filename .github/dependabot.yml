@@ -1,0 +1,37 @@
+# Dependency updates — the Dependabot half of the split in deployment.md §5.3.
+#
+#   Dependabot owns: gomod (weekly, grouped minor/patch) and github-actions.
+#   Renovate owns:   Dockerfile digests (pinDigests) and anything under deploy/.
+#
+# Deliberately no `npm` ecosystem here: WP5 owns web/package-lock.json and its own
+# dependency policy for the SPA ("no other package may add a dependency") — the npm
+# lockfile moves by WP5's own PRs, not by a bot, so the two tools can't open
+# duplicate PRs against the same file.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "go"
+      include: scope
+    groups:
+      # one PR for routine version bumps; majors stay individual because a major
+      # Go/k8s library bump is a review, not a merge
+      minor-and-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions:
+        patterns: ["*"]

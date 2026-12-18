@@ -1,0 +1,74 @@
+# golangci-lint config. Written in the v1 schema — no `version: "2"` key — because
+# CI pins golangci-lint v1.64.8 (deployment.md §5.1) and a v2-schema config is rejected
+# by a v1 binary. The pin is a contract: the moment Renovate pushes it past the v1
+# boundary, this file needs `golangci-lint migrate` in the same PR.
+#
+# The linter set is inherited from pgsql-insights wholesale — same stack, same bug
+# classes (informers, HTTP API, WebSocket fan-out) — so findings that would be obvious
+# there are obvious here too. Every exclusion below is its own rule with a reason.
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  disable-all: true
+  enable:
+    - errcheck        # unchecked errors are the classic Go bug class
+    - govet           # vet's checks, incl. copylocks
+    - ineffassign     # assignments that are overwritten before use
+    - staticcheck     # SA* correctness + performance
+    - unused          # U1000 dead code
+    - gosimple        # S* simplifications
+    - typecheck       # compile errors surface here
+    - misspell
+    - gofmt           # formatting gate (CI also runs `gofmt -s -l .` per ci.yml)
+    - goimports       # import grouping/ordering
+    - revive          # style rules, configured minimal below
+    - unconvert
+    - unparam
+    - bodyclose       # http.Response bodies must be closed (the proxying WS/API paths)
+    - contextcheck    # contexts not propagated (graceful shutdown carries one)
+    - errorlint       # %w vs %v, errors.Is/As usage
+    - nilerr
+    - prealloc
+    - wastedassign
+
+linters-settings:
+  goimports:
+    # local imports group after stdlib and before third-party, like the siblings do
+    local-prefixes: github.com/syst-m/cmux-manager-web
+  revive:
+    # Configured plain on purpose: `checkPackageComment` is not a flag the exported
+    # rule accepts in v1.64.8 and a rejected setting is silently discarded with a
+    # logged error — the failure mode pgsql-insights paid for once. `exported` with
+    # no settings is the rule set that actually runs.
+    rules:
+      - name: exported
+
+issues:
+  # `false` keeps the exclude list explicit: golangci's built-in set (EXC0001…) also
+  # silences fmt.Print*, os.Open, and errcheck in generated code — a broader silence
+  # than this repo asked for. Each removal below is its own rule.
+  exclude-use-default: false
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  exclude-rules:
+    # Test files legitimately duplicate code and use long table-driven functions.
+    - path: _test\.go
+      linters: [dupl, funlen, prealloc]
+
+    # unparam in tests answers a question tests do not ask: a helper called from one
+    # place always receives the same arguments, which is what a fixture is.
+    - path: _test\.go
+      linters: [unparam]
+
+    # unused in tests is a helper written for a test that has since changed shape.
+    - path: _test\.go
+      linters: [unused]
+
+    # The same shape as golangci's own EXC0001: a deferred Close on a read path has
+    # nowhere to report to — the function has already returned its result. Restated
+    # explicitly because exclude-use-default is false.
+    - source: '(defer\s+)?(rows|stmt|tx|resp|body)\.(Close|Rollback)\(\)'
+      linters: [errcheck]

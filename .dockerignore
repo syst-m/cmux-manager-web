@@ -1,0 +1,41 @@
+# Build context for the Dockerfile. Everything here is either build scratch, docs, or
+# cluster-side input — none of it belongs in the image.
+#
+# NOTE the web/dist/ trap: `dist/` matches only the root dist/ (patterns are
+# context-root anchored), so the committed SPA bundle under web/dist/ stays in the
+# context — web/embed.go's `//go:embed all:dist` fails the build without it. Do not
+# "fix" this by adding /web/dist/ or web/**/dist/.
+
+.git
+.gitattributes
+.gitignore
+.github/
+.golangci.yml
+.claude/
+
+Makefile
+Dockerfile
+.dockerignore
+.dockerignore.*
+
+*.md
+LICENSE
+
+# Go build scratch
+bin/
+dist/
+
+# The design-set docs: the image ships the binary and the SPA, not the arguments
+docs/
+
+# Cluster-side input — manifests are applied with kubectl, never baked into the image
+deploy/
+
+# Repo helpers (palette-check and friends run in CI, not in the build)
+scripts/
+
+# Node scratch: deps and coverage live under web/ but are not part of the bundle
+**/node_modules/
+web/coverage/
+web/playwright-report/
+web/test-results/

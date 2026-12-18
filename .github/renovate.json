@@ -1,0 +1,35 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The Renovate half of the dependency split in deployment.md §5.3: Dockerfile digests and everything under deploy/. Dependabot (.github/dependabot.yml) owns gomod + github-actions, so neither tool touches the other's files.",
+  "extends": ["config:recommended"],
+  "schedule": ["before 9am on Monday"],
+  "labels": ["dependencies", "container-image"],
+  "enabledManagers": ["dockerfile", "regex"],
+  "dockerfile": {
+    "fileMatch": ["^Dockerfile$"],
+    "pinDigests": true
+  },
+  "regexManagers": [
+    {
+      "description": "pinned image references under deploy/ (Grafana, Prometheus, the sandbox images in the manifests)",
+      "fileMatch": ["^deploy/.*\\.ya?ml$"],
+      "matchStrings": ["image:\\s+\"?(?<depName>[\\w./\\-]+):(?<currentValue>[\\w][\\w.-]*?)\"?"],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The golang:1.26-alpine build stage may float within 1.x — a 2.x bump is a Go toolchain decision, not a digest refresh",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["golang"],
+      "allowedVersions": "<2.0"
+    },
+    {
+      "description": "Digest refreshes are mechanical: the tag below them still names the content, and CI re-runs the whole gate set on the PR",
+      "matchManagers": ["dockerfile", "regex"],
+      "matchUpdateTypes": ["digest"],
+      "automerge": true,
+      "platformAutomerge": true
+    }
+  ]
+}

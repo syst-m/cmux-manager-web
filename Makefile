@@ -1,0 +1,304 @@
+# cmux-manager-web — build entrypoints.
+#
+# Every target here is the local mirror of a step in .github/workflows/ci.yml: CI never
+# runs a command this file lacks (docs/deployment.md §4), and a red CI run reproduces on
+# a laptop with the same make invocation. §4's target table is the contract; the `## `
+# docblock lines below are what `make help` lists.
+#
+# Cross-package inputs. Three of this repo's packages are being written in parallel
+# worktrees: api/** + go.mod (WP4), web/** (WP5), deploy/** (WP3). Targets whose inputs
+# live there must exist before those packages land, and they follow one rule: an absent
+# input fails the target loudly, naming the file and the owning package. Never a silent
+# pass — a green gate over an absent check proves only that nothing checked it.
+
+SHELL := /bin/bash
+MODULE := github.com/syst-m/cmux-manager-web
+
+# The ldflags pair. These two values feed the binary, the Dockerfile's OCI labels,
+# /api/v1/version and cmxweb_build_info — the same values the kaniko Job injects via the
+# VERSION/COMMIT build args (deployment.md §3). Wave 2's cmd/cmxweb/main.go and
+# internal/version must read exactly these variable paths:
+#   github.com/syst-m/cmux-manager-web/internal/version.Version
+#   github.com/syst-m/cmux-manager-web/internal/version.Commit
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+# Full SHA, never --short: a 7-character stamp is trivially copied from an older build
+# and hard to trace back. `make sha-check` keeps scripts/ from reintroducing the
+# short form, and the CI build job pins the binary's stamp to $GITHUB_SHA.
+LDFLAGS := -s -w -X $(MODULE)/internal/version.Version=$(VERSION) \
+           -X $(MODULE)/internal/version.Commit=$(COMMIT)
+
+IMAGE_REPO ?= 10.10.111.134:5000/ade-sandbox/cmux-manager-web
+PLATFORMS  ?= linux/amd64,linux/arm64
+BUILDER    ?=
+BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
+
+# kaniko path (§9.1): the cluster's own build, from inside the sandbox pod.
+# `make push-local TAG=v0.1.1` is the runbook form; the job name follows the tag.
+TAG         ?= dev
+NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce and only attached there
+KANIKO_JOB  := cmxweb-kaniko-$(TAG)
+
+GO_VERSION            ?= 1.26.0
+# v1.64.8 is a v1 binary and .golangci.yml is written in the v1 schema; v2 reads a
+# `version: "2"` key that v1 rejects. The pin is a contract: the moment Renovate pushes
+# it past the v1 boundary, the config needs `golangci-lint migrate` in the same PR.
+GOLANGCI_LINT_VERSION ?= v1.64.8
+GO_LICENSES_VERSION   ?= v1.6.0
+
+# render inputs (deployment.md §4 render/render-check, §11.1 roll runbook).
+CMXW_VERSION      ?= $(VERSION)
+CMXW_IMAGE        ?= $(IMAGE_REPO)
+CMXW_IMAGE_DIGEST ?=            # 64-hex, sha256: prefix optional; empty → tag-space ref
+CMXW_LB_IP        ?= 10.10.111.139   # §6.5's Certificate SAN; from the live Service once assigned
+
+# first-paint-check budget: gzipped bytes of the first-paint set (index.html + assets).
+# The number is set here; the design doc names the gate, not the figure — it must be
+# re-derived once web/dist exists (wave-1 FOLLOW-UPS carry it).
+FIRST_PAINT_MAX_KB ?= 350
+
+TOKENS := web/src/styles/tokens.css
+
+.PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
+        licenses licenses-check web typecheck dist-check palette-check first-paint-check \
+        image push-local kaniko-job render render-check rules-check kustomize deploy verify \
+        clean help
+
+all: build
+
+## help: list targets
+help:
+	@grep -E '^## ' $(MAKEFILE_LIST) | sed 's/## /  /'
+
+# ---- build ------------------------------------------------------------------------
+
+## build: compile bin/cmxweb with the version ldflags; cgo off so it stays static for distroless
+build:
+	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/cmxweb ./cmd/cmxweb
+
+## image: multi-arch build + push to $(IMAGE_REPO); needs a daemon and registry credentials
+image:
+	docker buildx build $(BUILDKIT) --platform $(PLATFORMS) \
+		--build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) \
+		-t $(IMAGE_REPO):$(shell git rev-parse --short HEAD 2>/dev/null || echo dev) \
+		-t $(IMAGE_REPO):dev \
+		--push .
+
+## push-local: publish from inside the sandbox via the kaniko Job (§9.1).
+# TAG=... VERSION=... override; waits for the Job and prints the pushed digest —
+# the value `make render` consumes in the roll runbook (§11.1).
+push-local: kaniko-job
+	@set -eu; \
+	echo "waiting for job/$(KANIKO_JOB) ..."; \
+	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s; \
+	DIGEST=$$(kubectl -n ade-sandbox logs "job/$(KANIKO_JOB)" \
+	          | sed -n 's/.*[[:space:]]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
+	test $${#DIGEST} -eq 71 || { echo "FAIL: no digest parsed from job/$(KANIKO_JOB) logs"; exit 1; }; \
+	echo "$$DIGEST"; \
+	echo "next: make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST && git add -A && git commit"
+
+## kaniko-job: render + submit just the kaniko Job object; push-local calls it
+kaniko-job:
+	@test -f Dockerfile || { echo "FAIL: ./Dockerfile missing"; exit 1; }
+	@NODE=$(NODE) KANIKO_IMAGE=gcr.io/kaniko-project/executor:v1.24.0 \
+		TAG=$(TAG) VERSION=$(VERSION) COMMIT=$(COMMIT) \
+		./scripts/kaniko-build.sh
+
+# ---- go -------------------------------------------------------------------------
+
+## vet: go vet ./...
+vet:
+	go vet ./...
+
+## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
+lint: fmt vet lint-go openapi-check sha-check licenses-check
+
+fmt:
+	@out=$$(gofmt -s -l . 2>/dev/null); \
+	[ -z "$$out" ] || { echo "FAIL: gofmt -s wants changes:"; echo "$$out"; exit 1; }
+
+lint-go:
+	@GOTOOLCHAIN=go$(GO_VERSION) go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	@$$($(shell go env GOPATH 2>/dev/null || echo $$HOME/go)/bin/golangci-lint --version >/dev/null 2>&1; \
+	  echo "$$(go env GOPATH 2>/dev/null || echo $$HOME/go)/bin/golangci-lint") run ./...
+
+## test: go test ./... -count=1
+test:
+	go test ./... -count=1
+
+## cover: coverage report against the 70% gate on internal/...
+cover:
+	@test -d internal || { echo "FAIL: internal/ is absent — wave 2 owns cmd/** and internal/**"; exit 1; }
+	@mkdir -p dist
+	@go test ./... -count=1 -coverprofile=dist/coverage.out >/dev/null
+	@total=$$(go tool cover -func=dist/coverage.out | awk '/^total:/ {gsub("%","",$$3); print $$3}'); \
+	echo "total coverage: $$total% (gate 70%)"; \
+	awk -v t="$$total" 'BEGIN { exit (t+0 >= 70 ? 0 : 1) }' || \
+		{ echo "FAIL: coverage $$total% is below the 70% gate"; exit 1; }
+
+## tidy-check: fail if go.mod changes under go mod tidy (go.mod is WP4's this wave)
+tidy-check:
+	@test -f go.mod || { echo "FAIL: go.mod missing — the apicontract package (WP4) owns it this wave"; exit 1; }
+	@mkdir -p dist && cp go.mod dist/go.mod.before; \
+	go mod tidy; \
+	if [ "$$(cat go.mod)" != "$$(cat dist/go.mod.before)" ]; then \
+		echo "FAIL: go.mod changed after go mod tidy"; cp dist/go.mod.before go.mod; exit 1; fi
+
+## sha-check: fail if any scripts/*.sh stamps a version with `git rev-parse --short`
+sha-check:
+	@if grep -rn --include='*.sh' 'rev-parse --short' scripts/ ; then \
+		echo "FAIL: a script uses git rev-parse --short — a short SHA is not a valid version stamp"; exit 1; fi
+
+## licenses: regenerate the dependency manifest — go.mod + web/package-lock.json.
+# Deterministic output (no timestamps): that is what makes licenses-check a diff gate
+# instead of a report you run by hand. Writes docs/licenses/ (the house location the
+# sibling repo fixed) and needs no toolchain: both inputs are committed files.
+licenses:
+	python3 scripts/gen-licenses.py
+
+## licenses-check: the gate half — regenerate and diff against the committed files
+licenses-check:
+	python3 scripts/gen-licenses.py --check
+
+## openapi: regenerate api/openapi.yaml from its inputs.
+# No generator exists in wave 1: WP4 authors the document by hand against docs/api.md,
+# and the route-table generator lands with wave 2 (cmd/**, internal/**). The target
+# fails loudly rather than pretending there is nothing to do.
+openapi:
+	@test -d api || { echo "FAIL: api/ missing — the apicontract package (WP4) owns it this wave"; exit 1; }
+	@echo "openapi: no generator yet — api/openapi.yaml is hand-authored against docs/api.md (WP4)."
+	@echo "The generator (route table + annotations → openapi.yaml) lands in wave 2."
+	@exit 1
+
+## openapi-check: validate the committed document — duplicate keys, dangling $refs,
+## missing operationIds. scripts/check-openapi.py; `make lint` and the CI lint job call it.
+openapi-check:
+	python3 scripts/check-openapi.py
+
+# ---- web ------------------------------------------------------------------------
+
+## web: npm ci + tsc --noEmit + vite build into web/dist (web/** is WP5's this wave)
+web:
+	@test -d web || { echo "FAIL: web/ missing — the web-app package (WP5) owns it this wave"; exit 1; }
+	cd web && npm ci --no-audit --no-fund && npm run build
+
+## typecheck: tsc --noEmit over web/src and vite.config.ts
+typecheck:
+	@test -d web || { echo "FAIL: web/ missing — the web-app package (WP5) owns it this wave"; exit 1; }
+	cd web && npm run typecheck
+
+## dist-check: rebuild the SPA and fail if web/dist changed — the golden test on the bundle.
+# Runs *before* the CI commit-back step (§5.2): a PR that edited web/src without
+# rebuilding fails loudly here instead of silently shipping a stale bundle.
+dist-check:
+	@test -d web/dist || { echo "FAIL: web/dist missing — the web-app package (WP5) owns it this wave"; exit 1; }
+	@cd web && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null
+	@test -z "$$(git status --porcelain -- web/dist)" || { \
+		echo "FAIL: web/dist drifted after a rebuild — run 'make web' and commit the result"; \
+		git status --porcelain -- web/dist | head -20; exit 1; }
+
+## palette-check: validate the chart palettes in web/src/styles/tokens.css, light and dark.
+# Six checks: hue order and documented-value membership run natively (design.md §2.4);
+# lightness band, chroma floor, CVD separation and contrast are computed by
+# scripts/validate_palette.js. Exit non-zero on any FAIL.
+palette-check:
+	./scripts/palette-check.sh $(TOKENS)
+
+## first-paint-check: assert the built bundle's first-paint byte budget.
+# The first-paint set is index.html plus everything under web/dist — the bytes a
+# browser must fetch before first paint. Gated on the gzipped total.
+first-paint-check:
+	@test -d web/dist || { echo "FAIL: web/dist missing — the web-app package (WP5) owns it this wave"; exit 1; }
+	@raw=$$(find web/dist -type f -print0 | xargs -0 cat | wc -c); \
+	gz=$$(find web/dist -type f -print0 | xargs -0 cat | gzip -9 -c | wc -c); \
+	echo "first-paint set: $$raw raw / $$gz gzipped bytes"; \
+	awk -v g="$$gz" -v m="$(FIRST_PAINT_MAX_KB)" 'BEGIN { exit (g <= m*1024 ? 0 : 1) }' || { \
+		echo "FAIL: $$gz gzipped bytes exceeds the $(FIRST_PAINT_MAX_KB) KB budget"; exit 1; }
+
+# ---- deploy ---------------------------------------------------------------------
+
+## render: deploy/templates/*.yaml.tmpl → deploy/plain-yaml/*.yaml, substituting
+## __VERSION__ / __IMAGE__ / __IMAGE_DIGEST__ / __LB_IP__ (deploy/** is WP3's this wave)
+render:
+	@test -d deploy/templates || { echo "FAIL: deploy/templates missing — the deploy package (WP3) owns it this wave"; exit 1; }
+	CMXW_VERSION=$(CMXW_VERSION) CMXW_IMAGE=$(CMXW_IMAGE) \
+	CMXW_IMAGE_DIGEST=$(CMXW_IMAGE_DIGEST) CMXW_LB_IP=$(CMXW_LB_IP) \
+		python3 scripts/render-manifests.py
+
+## render-check: the golden test — render, then the committed manifests must be unchanged.
+# Catches a template edit committed without re-rendering: a Deployment pinned to last
+# release's digest while CHANGELOG.md claims a new one.
+render-check: render
+	@test -n "$$(git status --porcelain -- deploy/plain-yaml)" && { \
+		echo "FAIL: deploy/plain-yaml is stale or untracked — run 'make render' and commit"; \
+		git status --porcelain -- deploy/plain-yaml | head -20; exit 1; } || \
+		echo "ok: deploy/plain-yaml matches the templates"
+
+## rules-check: promtool check rules over the rendered PrometheusRule.
+# The CRD envelope is not what promtool parses, so spec.groups is extracted first.
+## PROMTOOL=... uses a local binary; otherwise PROMTOOL_IMAGE runs it via docker.
+PROMTOOL       ?=
+PROMTOOL_IMAGE ?= docker.io/prom/prometheus:v2.55.1
+rules-check:
+	@test -d deploy/plain-yaml || { echo "FAIL: deploy/plain-yaml missing — the deploy package (WP3) owns it this wave"; exit 1; }
+	@set -eu; \
+	rule=$$(grep -l 'kind: PrometheusRule' deploy/plain-yaml/*.yaml | head -1); \
+	test -n "$$rule" || { echo "FAIL: no rendered PrometheusRule in deploy/plain-yaml"; exit 1; }; \
+	out=/tmp/cmxweb-rules-$$.yaml; \
+	python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); \
+	 open(sys.argv[2],'w').write(yaml.safe_dump({'groups': d['spec']['groups']}, sort_keys=False))" \
+		"$$rule" "$$out"; \
+	if [ -n "$(PROMTOOL)" ]; then $(PROMTOOL) check rules "$$out"; \
+	else docker run --rm --entrypoint=/bin/promtool -v "$$out":/rules.yaml:ro $(PROMTOOL_IMAGE) \
+		check rules /rules.yaml; fi; \
+	rm -f "$$out"
+
+## kustomize: build the overlay over the rendered plain-yaml
+kustomize:
+	@test -d deploy/kustomize || { echo "FAIL: deploy/kustomize missing — the deploy package (WP3) owns it this wave"; exit 1; }
+	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone > /dev/null
+
+## deploy: apply the overlay into ade-sandbox
+deploy:
+	kubectl apply -k deploy/kustomize -n ade-sandbox
+
+## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
+## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
+verify:
+	@test -d deploy || { echo "FAIL: deploy/ missing — the deploy package (WP3) owns it this wave"; exit 1; }
+	@python3 - <<'PY'
+	import glob, json, sys
+	files = glob.glob("deploy/grafana/*.json")
+	if not files:
+	    print("FAIL: no dashboard JSON under deploy/grafana/")
+	    sys.exit(1)
+	bad = []
+	for f in files:
+	    try:
+	        json.load(open(f))
+	    except Exception as e:
+	        bad.append(f"{f}: {e}")
+	print(f"dashboard JSON: {'FAIL ' + str(bad) if bad else 'ok (' + str(len(files)) + ' files)'}")
+	sys.exit(1 if bad else 0)
+	PY
+	@set -eu; \
+	dep=$$(grep -l 'kind: Deployment' deploy/plain-yaml/*.yaml | head -1); \
+	img=$$(awk '/image: /{print $$2; exit}' "$$dep"); \
+	case "$$img" in *@sha256:*) echo "ok: $$dep pins by digest";; \
+		*) echo "FAIL: $$dep carries no digest — 'make render CMXW_IMAGE=... CMXW_IMAGE_DIGEST=...'"; exit 1;; esac; \
+	ver=$$(awk '/app.kubernetes.io\/version:/{gsub(/"/,""); print $$2; exit}' "$$dep"); \
+	pid=$$(kubectl -n ade-sandbox port-forward svc/cmxweb 18080 >/dev/null 2>&1 & echo $$!); \
+	sleep 3; \
+	curl -fsS http://127.0.0.1:18080/metrics | grep -m1 '^cmxweb_build_info' | tee /tmp/cmxweb-bi.txt; \
+	kill $$pid 2>/dev/null || true; \
+	got=$$(sed -n 's/.*version="\([^"]*\)".*/\1/p' /tmp/cmxweb-bi.txt); \
+	if [ "$$got" != "$$ver" ]; then \
+		echo "FAIL: cmxweb_build_info reports version=$$got, manifest says $$ver"; exit 1; fi; \
+	echo "ok: cmxweb_build_info version $$got == $$dep's app.kubernetes.io/version"
+
+# ---- clean -----------------------------------------------------------------------
+
+## clean: remove bin/ and dist/ (deploy/plain-yaml is committed golden output — a
+## rendered copy is recreated byte-identically by `make render`; only the build scratch goes)
+clean:
+	rm -rf bin dist

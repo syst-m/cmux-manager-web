@@ -1,0 +1,100 @@
+# Release — a separate file, not a job in ci.yml, for the reason the sibling repo states:
+# ci.yml triggers on branch pushes and PRs, and a tag push matches none of its triggers.
+# Adding `tags: ['v*']` to ci.yml would run every job on the tag and take the PR path
+# (its `if: github.ref != 'refs/heads/main'` is true for a tag ref), building an OCI
+# tarball and publishing nothing.
+#
+# What this publishes: the `:vX.Y.Z` + `:latest` pair to
+# 10.10.111.134:5000/ade-sandbox/cmux-manager-web, built from the tag's commit with the
+# same ldflags the Makefile and ci.yml inject — and the license audit (docs/licenses/,
+# regenerated deterministically from go.mod + web/package-lock.json) attached to the
+# GitHub Release, so the manifest the release shipped can be inspected without checking
+# the tree out.
+#
+# The registry speaks plain HTTP on the cluster net; the runner is assumed cluster-
+# adjacent (same arrangement ci.yml's image job documents).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to (re)build, e.g. v0.1.0"
+        required: true
+
+env:
+  GO_LICENSES_VERSION: "v1.6.0"
+  IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web
+
+permissions:
+  contents: write # the Release itself + the uploaded audit
+
+jobs:
+  release:
+    name: build + publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: resolve the tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            ref="${{ inputs.tag }}"
+          else
+            ref="${GITHUB_REF_NAME}"
+          fi
+          case "$ref" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "FAIL: '$ref' is not a vX.Y.Z tag"; exit 1 ;;
+          esac
+          echo "tag=$ref" >> "$GITHUB_OUTPUT"
+          echo "version=${ref#v}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0 # the tag commit and its describe output
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.0"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # The same build ci.yml's image job runs, pinned to the tag's commit: the image a
+      # release ships is the tree the tag names, not whatever main looked like later.
+      - name: build and push
+        uses: docker/build-push-action@v6
+        with:
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.tag.outputs.tag }}
+            COMMIT=${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ steps.tag.outputs.tag }}
+            ${{ env.IMAGE_REPO }}:latest
+
+      - name: regenerate the license audit
+        run: |
+          go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
+          "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          python3 scripts/gen-licenses.py
+
+      - name: package the audit
+        run: |
+          tar -czf cmxweb-licenses.tar.gz -C docs/licenses .
+          ls -l cmxweb-licenses.tar.gz
+
+      - name: create the GitHub Release and attach the audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ steps.tag.outputs.tag }}"
+          gh release view "$tag" >/dev/null 2>&1 \
+            || gh release create "$tag" \
+                 --title "$tag" \
+                 --notes "cmxweb ${tag} — image ${IMAGE_REPO}:${tag} (linux/amd64, linux/arm64)"
+          gh release upload "$tag" cmxweb-licenses.tar.gz --clobber
