@@ -12,10 +12,14 @@
 package logx
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // Loggers is the closed set of `logger` values observability.md §6.1 defines. A handler takes one
@@ -99,12 +103,18 @@ func ForRequest(l *slog.Logger, requestID, actor string) *slog.Logger {
 // logger=audit; v1.1 writes the same struct to Postgres through internal/store, which is why the
 // field set is a type here rather than a bag of key-value pairs at each call site.
 type AuditEvent struct {
-	Event      string         `json:"event"` // dotted, one namespace: session.* lease.* config.* auth.* exec.*
-	Actor      string         `json:"actor"` // the authenticated principal, never the pod name
+	// ID is the record's identifier — dto.AuditEntry.ID, api.md §10. A sink mints one when the
+	// caller leaves it empty, so a handler can log an event without deciding on an id and the v1.1
+	// row still has a primary key.
+	ID         string         `json:"id,omitempty"`
+	At         string         `json:"at,omitempty"` // RFC3339 UTC; stamped by the sink when empty
+	Event      string         `json:"event"`        // dotted, one namespace: session.* lease.* config.* auth.* exec.*
+	Actor      string         `json:"actor"`        // the authenticated principal, never the pod name
 	ActorMode  string         `json:"actor_mode"`
 	Session    string         `json:"session,omitempty"`
 	RequestID  string         `json:"request_id,omitempty"`
 	SourceIP   string         `json:"source_ip,omitempty"`
+	UserAgent  string         `json:"user_agent,omitempty"`
 	Action     string         `json:"action"` // matches cmxweb_actions_total{action=...} exactly
 	Target     string         `json:"target,omitempty"`
 	Before     map[string]any `json:"before,omitempty"`
@@ -115,13 +125,35 @@ type AuditEvent struct {
 	Extra      map[string]any `json:"extra,omitempty"`
 }
 
+// NewAuditID mints an audit-record id (`audit_1a2b3c4d`). It lives here rather than in
+// internal/store because the v1 sink — this function — is what gives a logged event its identity,
+// and store cannot be imported from logx (store imports logx for this struct).
+func NewAuditID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "audit_" + strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return "audit_" + hex.EncodeToString(b[:])
+}
+
 // Audit writes one audit record through l, tagged logger=audit. The v1.1 Postgres writer takes the
 // same struct, so a call site does not change when the sink is added.
+//
+// The sink fills ID and At when the caller left them empty: an audit record without a timestamp is
+// not a record, and requiring every call site to stamp one is how a handler forgets.
 func Audit(l *slog.Logger, ev AuditEvent) {
 	if l == nil {
 		l = Default()
 	}
+	if ev.ID == "" {
+		ev.ID = NewAuditID()
+	}
+	if ev.At == "" {
+		ev.At = time.Now().UTC().Format(time.RFC3339)
+	}
 	Named(l, LoggerAudit).Info("audit",
+		slog.String("id", ev.ID),
+		slog.String("at", ev.At),
 		slog.String("event", ev.Event),
 		slog.String("action", ev.Action),
 		slog.String("actor", ev.Actor),
