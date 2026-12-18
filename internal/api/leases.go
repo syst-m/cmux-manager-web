@@ -1,0 +1,214 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/lease"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// leases.go — api.md §8.2's four lease endpoints, the v1.1 surface (plan.md puts leases in v1.1 while
+// the routes themselves are declared now, which is why they are rows in the table and not a comment).
+//
+// The one rule the whole group turns on is §8.2's "issue and rotate return the cleartext token exactly
+// once": every later read shows the hash. That is why internal/lease has its own Lease type with a
+// cleartext field and two projections — DTO() for the hash-only reads and DTOWithToken() for the two
+// responses allowed to carry it — and why the handlers pick between them instead of serialising a
+// struct that cannot express the difference.
+//
+// The write path the spec describes (the token landing at ~/.cmux/lease.json over the pods/exec
+// bridge) is internal/lease's and M3's problem, not this file's: the handlers call the issuer and
+// render what it returns.
+
+// handleLeaseIssue is POST /api/v1/sessions/{id}/leases with {"ttl": "12h"} → the lease object
+// **including the cleartext token** (api.md §8.2 row 1).
+func (r *Router) handleLeaseIssue(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Issuer == nil {
+		notImplemented(w, req)
+		return
+	}
+	sessionID := pathParam(req, "id")
+	// The issuer issues against a session it can see, and the pod's UID is what a later validation
+	// compares against (§8.1's lease is bound to a pod, not to a name).
+	pod, err := r.deps.Kube.GetPod(sessionID)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			notFound(w, req, "session", sessionID)
+			return
+		}
+		WriteAuthError(w, req, err)
+		return
+	}
+	var body dto.LeaseTTLRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	ttl, err := parseDuration(body.TTL)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ttl: %v", err)
+		return
+	}
+	actor, mode := actorFrom(req)
+	doc, err := r.deps.Issuer.Issue(req.Context(), lease.IssueRequest{
+		SessionID:  sessionID,
+		SessionUID: string(pod.UID),
+		TTL:        ttl,
+		Actor:      actor,
+		ActorMode:  mode,
+	})
+	if err != nil {
+		writeLeaseError(w, req, sessionID, err)
+		return
+	}
+	// DTOWithToken, not DTO: this is one of the two responses allowed to show the cleartext.
+	_ = writeDTO(w, req, http.StatusCreated, doc.DTOWithToken())
+}
+
+// handleLeaseList is GET /api/v1/sessions/{id}/leases — the list, with the token as hash plus
+// fingerprint and never cleartext (§8.2 row 2).
+func (r *Router) handleLeaseList(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Issuer == nil {
+		notImplemented(w, req)
+		return
+	}
+	sessionID := pathParam(req, "id")
+	docs, err := r.deps.Issuer.List(req.Context(), sessionID)
+	if err != nil {
+		writeLeaseError(w, req, sessionID, err)
+		return
+	}
+	body := dto.LeaseListResponse{TotalCount: int64(len(docs))}
+	for _, doc := range docs {
+		body.Items = append(body.Items, doc.DTO())
+	}
+	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// handleLeaseAction is the mux handler for POST /api/v1/leases/{leaseId} — the single pattern that
+// §8.2's :revoke and :rotate operations share, because Go's pattern grammar cannot attach a suffix to a
+// wildcard and so auth.MuxPattern ends the pattern at the colon and the verb arrives inside the captured
+// value. It reads that verb and calls the endpoint the request addressed; an unrecognised verb is a 400
+// naming the two the spec defines, which is also what M3 gets if it adds a lease operation to the spec
+// without adding a case here.
+func (r *Router) handleLeaseAction(w http.ResponseWriter, req *http.Request) {
+	switch action := pathValueAction(req, "leaseId"); action {
+	case ":revoke":
+		r.handleLeaseRevoke(w, req)
+	case ":rotate":
+		r.handleLeaseRotate(w, req)
+	default:
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request",
+			"unknown lease action %q (api.md §8.2 defines :revoke and :rotate)", action)
+	}
+}
+
+// handleLeaseRevoke is POST /api/v1/leases/{leaseId}:revoke with {"reason": "pod replaced"} → the
+// lease with state "revoked" (§8.2 row 3). Reached through handleLeaseAction, which owns the routing.
+func (r *Router) handleLeaseRevoke(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Issuer == nil {
+		notImplemented(w, req)
+		return
+	}
+	// api.md's table shows the body inline but openapi.yaml declares no schema for it — the gap is in
+	// the WP6 FOLLOW-UPS. The shape is read from the spec's example, {"reason": "…"}.
+	var body struct {
+		Reason string `json:"reason"`
+	}
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	actor, mode := actorFrom(req)
+	doc, err := r.deps.Issuer.Revoke(req.Context(), lease.RevokeRequest{
+		LeaseID:   pathParam(req, "leaseId"),
+		Reason:    lease.RevokeExplicit,
+		Detail:    body.Reason,
+		Actor:     actor,
+		ActorMode: mode,
+	})
+	if err != nil {
+		writeLeaseError(w, req, pathParam(req, "leaseId"), err)
+		return
+	}
+	_ = writeDTO(w, req, http.StatusOK, doc.DTO())
+}
+
+// handleLeaseRotate is POST /api/v1/leases/{leaseId}:rotate with {"ttl": "24h"} → the new lease with
+// its cleartext token, the previous one staying valid until previousExpiresAt (§8.2 row 4 and the
+// rotation-grace rule that keeps a mid-serve session from hard-401ing).
+func (r *Router) handleLeaseRotate(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Issuer == nil {
+		notImplemented(w, req)
+		return
+	}
+	var body dto.LeaseTTLRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	ttl, err := parseDuration(body.TTL)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ttl: %v", err)
+		return
+	}
+	actor, _ := actorFrom(req)
+	doc, err := r.deps.Issuer.Rotate(req.Context(), pathParam(req, "leaseId"), ttl, actor)
+	if err != nil {
+		writeLeaseError(w, req, pathParam(req, "leaseId"), err)
+		return
+	}
+	_ = writeDTO(w, req, http.StatusOK, doc.DTOWithToken())
+}
+
+// ——— shared helpers ———
+
+// actorFrom names who is making the call, for the issuer's audit and metric labels. It reads the
+// subject the auth middleware put on the request, which is the only honest source: a handler that
+// took the actor from a body field could be told anything (§6.2's "the authenticated principal, never
+// the pod name").
+func actorFrom(req *http.Request) (actor, mode string) {
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		return "", ""
+	}
+	return sub.ID, string(sub.Credential)
+}
+
+// parseDuration reads a dto.Duration ("12h", "30m") off the wire. time.ParseDuration covers the
+// spec's own examples; a value it cannot express is a client bug, reported as invalid_request rather
+// than silently defaulted to 12h.
+func parseDuration(d string) (time.Duration, error) {
+	if d == "" {
+		return 0, nil // empty means "the issuer's configured default"
+	}
+	parsed, err := time.ParseDuration(d)
+	if err != nil {
+		return 0, err
+	}
+	if parsed < 0 {
+		return 0, errNegativeDuration
+	}
+	return parsed, nil
+}
+
+// errNegativeDuration is the one duration error worth naming: time.ParseDuration accepts "-5m", and a
+// negative TTL would mint a lease that is already expired.
+var errNegativeDuration = errors.New("duration must not be negative")
+
+// writeLeaseError renders an issuer error through the envelope, naming the lease the call addressed.
+// The issuer's sentinels all map onto api.md §1.3's codes — a missing lease is a 404, a bad reason, an
+// already-revoked lease or an over-long TTL is a 409 — so the handler does not re-derive them per
+// endpoint and a caller gets the same code from the same failure on all four routes.
+func writeLeaseError(w http.ResponseWriter, req *http.Request, id string, err error) {
+	if errors.Is(err, lease.ErrNotFound) || errors.Is(err, store.ErrNotFound) {
+		notFound(w, req, "lease", id)
+		return
+	}
+	WriteAuthError(w, req, err)
+}

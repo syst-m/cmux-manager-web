@@ -1,0 +1,309 @@
+package auth
+
+import (
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+)
+
+// Group names one gate in the route-group table (docs/api.md §2.1). The group a request matched is
+// also the `route_group` label on cmxweb_http_requests_total (docs/observability.md §1.2), so the
+// table is the single source for both "which gate" and "which series".
+type Group string
+
+const (
+	// GroupOpen is the unconditional set: the four probe paths plus the two login redirects. No
+	// credentials, ever — a distroless image has no exec probes, so liveness must be HTTP and kubelet
+	// sends no Authorization header (architecture.md §3, api.md §2).
+	GroupOpen Group = "open"
+	// GroupMetrics is /metrics, scraped by the ServiceMonitor with no token; its gate is
+	// --auth-metrics rather than --auth so a hardened install can gate it without gating the probes.
+	GroupMetrics Group = "metrics"
+	// GroupApp is the SPA, its assets, and every /api/v1 endpoint; its gate is --auth.
+	GroupApp Group = "app"
+)
+
+// Route is one row of the table: a method+path pattern, the group that gates it, and the role the
+// endpoint requires once the caller is authenticated.
+//
+// Path uses the net/http (Go 1.22+) ServeMux pattern syntax — literal segments, {name} wildcards,
+// and a trailing /* subtree — so the same string that decides the gate is the string handed to
+// mux.Handle. A table entry and a registered route that disagree would be a second source of truth,
+// and Register below refuses to start with one.
+//
+// Method is an HTTP verb, or "" for a pattern with no method constraint (the SPA subtree, which
+// answers GET and HEAD from one handler).
+//
+// Role is the api.md §3 "Role" column: the minimum role for the endpoint, empty for endpoints with
+// no role requirement (probes, /metrics, the login entry points, the SPA shell). api.md §2.6 makes
+// it load-bearing — a read-only caller POSTing /sessions/{id}/restart gets 403 with
+// details.requiredRole "member", not a generic auth failure — so it is data on the row rather than
+// something each handler re-derives from its verb.
+type Route struct {
+	Method string
+	Path   string
+	Group  Group
+	Role   Role
+}
+
+// Table is the route-group table. api.md §2: "a table of route groups, not one global middleware" —
+// the open paths are a declared set, not the complement of an exclusion list, which is how a gated
+// /healthz happens.
+type Table []Route
+
+// Default returns the v1 table: every path in api/openapi.yaml's 45, plus the two SPA routes the
+// spec does not describe (`/` and `/assets/*` serve the embedded bundle, not JSON).
+//
+// The group assignment follows api.md §2.1's table with one documented addition: /login and
+// /login/callback exist in the spec and in the OIDC flow (§2.2) but in none of the table's rows.
+// They are declared open here because a gated login page cannot authenticate anyone — the flow it
+// starts is what produces the credential — and the spec attaches no security requirement to them.
+// The gap is reported in the WP6 FOLLOW-UPS rather than patched in api.md, which this wave reads
+// only.
+func Default() Table {
+	return Table{
+		// --- open: probes (api.md §2.1 row 1) + the OIDC entry points (§2.2) --------------
+		{Method: http.MethodGet, Path: "/healthz", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/api/v1/healthz", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/readyz", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/api/v1/readyz", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/login", Group: GroupOpen},
+		{Method: http.MethodGet, Path: "/login/callback", Group: GroupOpen},
+
+		// --- metrics: gated by --auth-metrics, not --auth (api.md §2.1 row 2) -------------
+		{Method: http.MethodGet, Path: "/metrics", Group: GroupMetrics},
+
+		// --- app: the SPA and its assets ---------------------------------------------------
+		{Method: "", Path: "/", Group: GroupApp},
+		{Method: "", Path: "/assets/*", Group: GroupApp},
+
+		// The embedded spec itself (WP6 contract 1: "Serve api.OpenAPIYAML at the path api.md
+		// specifies"). api.md names no such path — the gap is recorded in the WP6 FOLLOW-UPS — so the
+		// path here is the one the repo's own layout implies, api/openapi.yaml served from its own
+		// filename. It sits in the app group rather than the open one: §2.1's open set is a closed
+		// list of six routes and adding a seventh would edit the spec in code.
+		{Method: http.MethodGet, Path: "/api/openapi.yaml", Group: GroupApp},
+
+		// --- app: auth ---------------------------------------------------------------------
+		// POST /api/v1/login/local establishes the credential, so it cannot require one.
+		{Method: http.MethodPost, Path: "/api/v1/login/local", Group: GroupApp},
+		{Method: http.MethodGet, Path: "/api/v1/version", Group: GroupApp, Role: RoleReadOnly},
+
+		// --- app: sessions -----------------------------------------------------------------
+		{Method: http.MethodGet, Path: "/api/v1/sessions", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/events", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/containers", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/stats", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/metrics", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/connect", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/drift", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/config", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/logs", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/restart", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/rollout", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/scale", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/keys", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodPut, Path: "/api/v1/sessions/{id}/keys/authorized", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/keys/host:regenerate", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/secrets/{key}:reveal", Group: GroupApp, Role: RoleAdmin},
+
+		// --- app: config -------------------------------------------------------------------
+		{Method: http.MethodGet, Path: "/api/v1/config/env", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/config/files", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/config/history", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodGet, Path: "/api/v1/config/history/{revId}/diff", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPut, Path: "/api/v1/config/env/{key}", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPut, Path: "/api/v1/config/files/{name}", Group: GroupApp, Role: RoleAdmin},
+
+		// --- app: leases (v1.1) ------------------------------------------------------------
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/leases", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/leases", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPost, Path: "/api/v1/leases/{leaseId}:revoke", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPost, Path: "/api/v1/leases/{leaseId}:rotate", Group: GroupApp, Role: RoleAdmin},
+
+		// --- app: users & audit (v1.1) -----------------------------------------------------
+		{Method: http.MethodGet, Path: "/api/v1/users", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPut, Path: "/api/v1/users/{id}/role", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodGet, Path: "/api/v1/users/{id}/tokens", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPost, Path: "/api/v1/users/{id}/tokens", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodDelete, Path: "/api/v1/users/{id}/tokens/{tokenId}", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodGet, Path: "/api/v1/audit", Group: GroupApp, Role: RoleAdmin},
+
+		// --- app: Prometheus proxy (api.md §11) --------------------------------------------
+		{Method: http.MethodGet, Path: "/api/v1/query", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/query_range", Group: GroupApp, Role: RoleReadOnly},
+
+		// --- app: WebSocket streams (api.md §13) -------------------------------------------
+		{Method: http.MethodGet, Path: "/api/v1/ws/live", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/ws/logs", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodGet, Path: "/api/v1/ws/exec", Group: GroupApp, Role: RoleMember},
+	}
+}
+
+// MuxPattern renders the row as a net/http pattern: "GET /api/v1/sessions", or the bare path when
+// the row constrains no method. The path goes through muxPath, which is where the two spec-vs-grammar
+// translations live; the row itself keeps the spec's spelling so the table stays the spec's mirror
+// (which is what internal/api's router test asserts against).
+func MuxPattern(r Route) string {
+	p := muxPath(r.Path)
+	if r.Method == "" {
+		return p
+	}
+	return r.Method + " " + p
+}
+
+// muxPath is a row's path in the form ServeMux accepts, and the single place the spec's spelling is
+// translated into Go's grammar. Two rewrites are needed and both are documented here rather than
+// scattered over the router:
+//
+//  1. a `{name}:verb` segment is cut back to `{name}`. Go's grammar requires a wildcard to fill its
+//     whole segment, so the spec's /api/v1/leases/{leaseId}:revoke and
+//     /api/v1/sessions/{id}/secrets/{key}:reveal (api.md §1.1's `:verb` shape) are not patterns at all
+//     and ServeMux.Handle panics on them; the URL cannot be registered literally either, because braces
+//     are never literal. The verb then arrives inside the captured value — the mux matches
+//     /api/v1/leases/abc:revoke with leaseId="abc:revoke" — and api's pathParam/pathValueAction split
+//     it back apart.
+//  2. a trailing `/*` becomes Go's subtree form `/`. `/*` is the spelling the repo's docs and every
+//     pre-1.22 router use, but in Go 1.22's grammar the `*` is only valid as the final segment of a
+//     rooted subtree written with a trailing slash: `/assets/*` is a pattern whose last segment is the
+//     literal `*`, so it matches the single path "/assets/*" and nothing else (checked against
+//     net/http.ServeMux, which served 404 for /assets/index.css while `/assets/` served it).
+//
+// Every other path is returned unchanged.
+func muxPath(path string) string {
+	path = stripCustomMethod(path)
+	if strings.HasSuffix(path, "/*") {
+		path = strings.TrimSuffix(path, "*") // "/assets/*" → "/assets/"
+	}
+	return path
+}
+
+// stripCustomMethod cuts a `{name}:verb` segment back to `{name}` and leaves every other segment
+// alone: a well-formed wildcard already ends at its brace, a plain literal has no brace to end at,
+// and a segment like `{name}x` is left as it is so the mux reports it as the invalid pattern it is
+// instead of silently rewriting a path nobody specified.
+func stripCustomMethod(path string) string {
+	segs := strings.Split(path, "/")
+	changed := false
+	for i, seg := range segs {
+		if !strings.HasPrefix(seg, "{") || strings.HasSuffix(seg, "}") {
+			continue
+		}
+		end := strings.Index(seg, "}")
+		if end < 0 || !strings.Contains(seg[end:], ":") {
+			continue
+		}
+		segs[i], changed = seg[:end+1], true
+	}
+	if !changed {
+		return path
+	}
+	return strings.Join(segs, "/")
+}
+
+// Lookup returns the row a request matched. The bool is false for a path the table does not
+// describe, which is a 404 and not an auth decision; the table's completeness is enforced at
+// startup by Register, so false here means the mux and the table disagree.
+func (t Table) Lookup(method, path string) (Route, bool) {
+	for _, r := range t {
+		if r.Method != "" && !strings.EqualFold(r.Method, method) {
+			continue
+		}
+		if matchPath(r.Path, path) {
+			return r, true
+		}
+	}
+	return Route{}, false
+}
+
+// GroupFor returns the group a request matched; it is Lookup's one-word form for callers that only
+// need the label (the metrics middleware) or the gate (the auth middleware).
+func (t Table) GroupFor(method, path string) (Group, bool) {
+	r, ok := t.Lookup(method, path)
+	if !ok {
+		return "", false
+	}
+	return r.Group, true
+}
+
+// matchPath reports whether an actual request path matches one pattern: exact, a {name} segment
+// (any single non-empty segment), or a trailing-slash subtree.
+//
+// The pattern goes through muxPath first, so Lookup answers the same question the mux does: for the
+// spec's /api/v1/leases/{leaseId}:revoke the registered pattern is /api/v1/leases/{leaseId}
+// (MuxPattern's documented translation), and matching the spec's spelling segment-for-segment would
+// compare `{leaseId}:revoke` against `abc:revoke` and report a route the router does serve as missing.
+func matchPath(pattern, path string) bool {
+	pattern = muxPath(pattern)
+	if pattern == path {
+		return true
+	}
+	if strings.HasSuffix(pattern, "/") {
+		// A rooted subtree: Go's `/assets/` matches every path under /assets/. The `len > 1` guard is
+		// the one place the table is deliberately narrower than the mux: Go's `/` is the global
+		// catch-all, but the table's `/` row is the SPA shell, and letting it match
+		// /api/v1/version would make Lookup answer the shell's row (no role) for an endpoint that has
+		// its own row and its own role. The mux still routes those paths — to `/`, whose handler
+		// answers them — and auth.RouteError is what turns that into a 404 instead of a 500.
+		return len(pattern) > 1 && strings.HasPrefix(path, pattern)
+	}
+	ps := strings.Split(strings.Trim(pattern, "/"), "/")
+	ss := strings.Split(strings.Trim(path, "/"), "/")
+	if len(ps) != len(ss) {
+		return false
+	}
+	for i, seg := range ps {
+		if len(seg) > 1 && seg[0] == '{' && seg[len(seg)-1] == '}' {
+			if ss[i] == "" {
+				return false
+			}
+			continue
+		}
+		if seg != ss[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Register installs every row on mux with the matching handler from handlers, keyed by MuxPattern.
+//
+// It exists so the table and the mux cannot drift: a row with no handler is a startup error, and so
+// is a handler with no row. That is the M3 contract — add an endpoint to the spec, add the row and
+// the handler, and the router fails loudly if either is missing. The alternative is a 404 that looks
+// like a routing bug.
+//
+// Two rows may share one pattern — POST …/{leaseId}:revoke and …:rotate both normalise to
+// POST /api/v1/leases/{leaseId} (MuxPattern), and ServeMux panics if a pattern is registered twice —
+// but only when both resolve to the same handler. That is what separates the documented dispatcher
+// (api's handleLeaseAction, which serves both spec paths) from a route that quietly lost its handler.
+func (t Table) Register(mux *http.ServeMux, handlers map[string]http.Handler) error {
+	if mux == nil {
+		return fmt.Errorf("auth: Register called with a nil ServeMux")
+	}
+	installed := make(map[string]uintptr, len(t))
+	for _, r := range t {
+		key := MuxPattern(r)
+		h, ok := handlers[key]
+		if !ok || h == nil {
+			return fmt.Errorf("auth: route %s (group %s) has no handler", key, r.Group)
+		}
+		if prev, shared := installed[key]; shared {
+			if cur := handlerPtr(h); cur != prev {
+				return fmt.Errorf("auth: pattern %s is registered twice with different handlers (row %s %s and an earlier row)",
+					key, r.Method, r.Path)
+			}
+			continue // a shared pattern, one handler: register it once.
+		}
+		installed[key] = handlerPtr(h)
+		mux.Handle(key, h)
+	}
+	return nil
+}
+
+// handlerPtr is a func value's code address — the only identity Go gives a func, since func values
+// are not comparable. Register uses it to tell "two rows, one dispatcher" from "two rows, two
+// handlers", which the type system cannot express.
+func handlerPtr(h http.Handler) uintptr { return reflect.ValueOf(h).Pointer() }

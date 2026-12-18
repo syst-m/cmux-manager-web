@@ -1,0 +1,218 @@
+package api
+
+import (
+	"net/http"
+	"sort"
+
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+)
+
+// users.go — api.md §9 (v1.1): the user list, the role write, and the API-token CRUD.
+//
+// v1 has no users table — plan.md puts it in v1.1 and api.md §2.3 says roles resolve per request from
+// the Secret / freeidp group claim — so the "list" is the local credential source (auth.LocalUsers)
+// plus each account's token count, which is exactly what v1 knows. The endpoint exists now so the
+// v1.1 table has a route to answer through instead of a route to add.
+//
+// The token routes are implemented against auth.MemoryTokenStore, the only v1 implementation: the
+// Authenticator carries the TokenStore *interface* (Lookup only), and listing, minting or revoking
+// needs the concrete store. The type assertion in tokenStore() is the honest version of that — when
+// v1.1's Postgres-backed store lands, the interface grows the read methods and the assertion narrows.
+
+// handleUsers is GET /api/v1/users (api.md §9.1, admin): the accounts v1 knows, with their roles and
+// token counts.
+func (r *Router) handleUsers(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Auth == nil || r.deps.Auth.Local == nil {
+		notImplemented(w, req)
+		return
+	}
+	tokens, hasTokens := r.tokenStore()
+	users := r.deps.Auth.Local.Users()
+	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
+
+	body := dto.UserListResponse{TotalCount: int64(len(users))}
+	for _, u := range users {
+		user := dto.User{
+			ID:       u.Username,
+			Username: u.Username,
+			Source:   "local",
+			Sub:      u.Username,
+			Role:     dto.Role(u.Role),
+		}
+		if hasTokens {
+			user.TokenCount = countTokens(tokens, u.Username)
+		}
+		body.Users = append(body.Users, user)
+	}
+	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// handleUserRole is PUT /api/v1/users/{id}/role (api.md §9.2, admin): set one account's role, with the
+// body's message feeding the audit entry and §7's dry-run path alongside it.
+//
+// It is the one mutation in this group v1 cannot do in place: the role lives in the users table, which
+// is v1.1's (plan.md), and v1's auth.LocalUsers has no per-user update — only SetUsers, which replaces
+// the whole list. Writing a role through SetUsers would work today and be rewritten the day the table
+// exists, so the route is declared and 501 rather than half-implemented.
+func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) { notImplemented(w, req) }
+
+// handleUserTokensList is GET /api/v1/users/{id}/tokens (api.md §9.2, admin): the account's tokens —
+// ids, names, roles, expiry, last use. Never the values (§2.4: the raw value is stored hashed and
+// shown once, at creation).
+func (r *Router) handleUserTokensList(w http.ResponseWriter, req *http.Request) {
+	tokens, ok := r.tokenStore()
+	if !ok {
+		notImplemented(w, req)
+		return
+	}
+	owner := pathParam(req, "id")
+	all := tokens.Tokens()
+
+	body := dto.TokenListResponse{}
+	for _, t := range all {
+		if t.Owner != owner || t.Revoked {
+			continue
+		}
+		body.Tokens = append(body.Tokens, apiTokenDTO(t))
+	}
+	body.TotalCount = int64(len(body.Tokens))
+	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// handleUserTokensCreate is POST /api/v1/users/{id}/tokens (api.md §9.2, admin): mint a token and
+// return its value once — dto.TokenCreateResult carries both the record and the cleartext, the same
+// one-shot rule §8.2 applies to a lease token.
+func (r *Router) handleUserTokensCreate(w http.ResponseWriter, req *http.Request) {
+	tokens, ok := r.tokenStore()
+	if !ok {
+		notImplemented(w, req)
+		return
+	}
+	var body dto.TokenCreateRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	owner := pathParam(req, "id")
+	role := body.Role
+	if role == "" {
+		// An unset role inherits the account's — §9.2 allows a token to be narrower than its owner's
+		// role, never wider, so the account is the default rather than admin.
+		if r.deps.Auth != nil && r.deps.Auth.Local != nil {
+			if u, found := r.deps.Auth.Local.Get(owner); found {
+				role = dto.Role(u.Role)
+			}
+		}
+	}
+	if role == "" {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request",
+			"role is required: no account %q to inherit one from", owner)
+		return
+	}
+	expiresAt, err := parseTimestamp(body.ExpiresAt)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "expiresAt: %v", err)
+		return
+	}
+	raw, err := auth.NewToken()
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	rec := auth.TokenRecord{
+		ID:          tokenID(raw),
+		Owner:       owner,
+		Role:        auth.Role(role),
+		CreatedAt:   now(),
+		ExpiresAt:   expiresAt,
+		Description: body.Name,
+	}
+	if err := tokens.Add(raw, rec); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	_ = writeDTO(w, req, http.StatusCreated, dto.TokenCreateResult{ApiToken: apiTokenDTO(rec), Token: raw})
+}
+
+// handleUserTokenDelete is DELETE /api/v1/users/{id}/tokens/{tokenId} (api.md §9.2, admin): revoke one
+// token. A delete has no response body (§1.1), so the answer is a bare 204.
+func (r *Router) handleUserTokenDelete(w http.ResponseWriter, req *http.Request) {
+	tokens, ok := r.tokenStore()
+	if !ok {
+		notImplemented(w, req)
+		return
+	}
+	id := pathParam(req, "tokenId")
+	if _, found := tokenByID(tokens, id); !found {
+		notFound(w, req, "token", id)
+		return
+	}
+	if err := tokens.Revoke(id); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ——— helpers ———
+
+// tokenStore returns the concrete token store behind the Authenticator's interface field. The bool is
+// false when the router has no token source at all, which is what turns the three token routes into
+// 501 rather than a nil dereference.
+func (r *Router) tokenStore() (*auth.MemoryTokenStore, bool) {
+	if r.deps.Auth == nil {
+		return nil, false
+	}
+	if ts, ok := r.deps.Auth.Tokens.(*auth.MemoryTokenStore); ok {
+		return ts, true
+	}
+	return nil, false
+}
+
+// countTokens is the per-account count dto.User.TokenCount carries.
+func countTokens(tokens *auth.MemoryTokenStore, owner string) int64 {
+	var n int64
+	for _, t := range tokens.Tokens() {
+		if t.Owner == owner && !t.Revoked {
+			n++
+		}
+	}
+	return n
+}
+
+// tokenByID finds one stored record by id. auth.MemoryTokenStore keys by hash and has no Get, so the
+// delete handler scans — the store is a map, and v1.1's table replaces the scan with a WHERE.
+func tokenByID(tokens *auth.MemoryTokenStore, id string) (auth.TokenRecord, bool) {
+	for _, t := range tokens.Tokens() {
+		if t.ID == id {
+			return t, true
+		}
+	}
+	return auth.TokenRecord{}, false
+}
+
+// tokenID derives a record id from the token value: the prefix plus the first bytes of its hash. It is
+// derived rather than random because the id identifies one value, and a caller that lost the value has
+// also lost the id — which is what §9.2's list-plus-delete flow assumes.
+func tokenID(raw string) string {
+	sum := auth.HashToken(raw)
+	if len(sum) > 8 {
+		sum = sum[:8]
+	}
+	return "tok_" + sum
+}
+
+// apiTokenDTO projects a stored record onto dto.ApiToken — the hash-side view, with no value field
+// that could leak (§2.4: shown once at creation, never again).
+func apiTokenDTO(t auth.TokenRecord) dto.ApiToken {
+	return dto.ApiToken{
+		ID:         t.ID,
+		Owner:      t.Owner,
+		Role:       dto.Role(t.Role),
+		Name:       strPtrIfNotEmpty(t.Description),
+		ExpiresAt:  rfc3339(t.ExpiresAt),
+		CreatedAt:  rfc3339(t.CreatedAt),
+		LastUsedAt: rfc3339(t.LastUsedAt),
+	}
+}

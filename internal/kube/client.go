@@ -1,0 +1,321 @@
+// Package kube is the Kubernetes access layer: the client-go clients, one shared informer per
+// resource type, and the synced cache that serves every read.
+//
+// The shape is docs/data-flow.md §2 and docs/architecture.md §3's first "decision worth its salt":
+// one SharedInformerFactory scoped to a single namespace, one informer per type, and an Indexer
+// behind every read. A per-request GET is the failure that pattern exists to prevent — N browsers ×
+// M polls × K types rate-limits the ServiceAccount and makes the first user's page slow for the
+// second one — so even in scaffold form the read path goes through the cache and not the API.
+//
+// /readyz answers 503 until every informer reports HasSynced(): a pod that answers 200 with an
+// empty cache shows the user an empty dashboard and looks healthy while lying (data-flow.md §2
+// "Readiness"). HasSynced here is therefore per-resource-type and not one boolean, so the probe can
+// name which informer is behind rather than just being red.
+package kube
+
+import (
+	"context"
+	"crypto/x509"
+	"fmt"
+	"log/slog"
+	"os"
+	"reflect"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"k8s.io/client-go/informers"
+	appsv1informers "k8s.io/client-go/informers/apps/v1"
+	corev1informers "k8s.io/client-go/informers/core/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
+
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+)
+
+// DefaultNamespace is the namespace the app manages. data-flow.md §2 makes namespace scoping "a hard
+// edge, not a config nicety": the identity in use (system:serviceaccount:ade-sandbox:cmux-dev) is
+// namespace-scoped, so a cluster-scoped factory returns Forbidden and the pod sits at /readyz 503
+// forever. Multi-namespace management is v2 and needs a Role/RoleBinding per namespace.
+const DefaultNamespace = "ade-sandbox"
+
+// DefaultResync is data-flow.md §2's resync period (10m — "re-delivers known state so a missed
+// watch event can't strand the cache forever").
+//
+// deploy/plain-yaml/10-config.yaml ships `kube.resync: 30s`, a 20× more frequent re-list than the
+// doc specifies; the runtime value comes from config either way, so this constant applies only when
+// the key is absent. The disagreement is reported in the WP6 FOLLOW-UPS.
+const DefaultResync = 10 * time.Minute
+
+// Client-side rate limits for the typed client. The informer pattern is what keeps the request rate
+// low (one LIST + one WATCH per type regardless of client count), so these bound the write path and
+// the log/exec streams rather than polling.
+const (
+	defaultQPS   = float32(20)
+	defaultBurst = 30
+)
+
+// Config is the `kube:` block of config.yaml plus the flags that override it.
+type Config struct {
+	// Namespace scopes every informer and every request. Empty means DefaultNamespace.
+	Namespace string
+	// API is the API server URL. Empty means in-cluster (rest.InClusterConfig), which is what the
+	// Deployment uses; set it together with TokenFile to run against a cluster from a workstation.
+	API string
+	// TokenFile is the service-account token to authenticate with when API is set explicitly.
+	TokenFile string
+	// CAFile is the API server's CA bundle (in-cluster this is the mounted ca.crt).
+	CAFile string
+	// Kubeconfig takes precedence over API/TokenFile/CAFile for local runs.
+	Kubeconfig string
+	// Resync is the informer resync period; 0 means DefaultResync.
+	Resync time.Duration
+}
+
+// InCluster returns the config the Deployment runs with: namespace ade-sandbox, credentials from the
+// mounted service-account volume, default resync.
+func InCluster() Config {
+	return Config{Namespace: DefaultNamespace, Resync: DefaultResync}
+}
+
+// Normalize fills the defaults so callers can pass a partially-filled Config.
+func (c Config) Normalize() Config {
+	if c.Namespace == "" {
+		c.Namespace = DefaultNamespace
+	}
+	if c.Resync <= 0 {
+		c.Resync = DefaultResync
+	}
+	return c
+}
+
+// RESTConfig builds the client-go rest.Config: kubeconfig if named, else an explicit API+token pair,
+// else in-cluster credentials.
+func (c Config) RESTConfig() (*rest.Config, error) {
+	c = c.Normalize()
+	switch {
+	case c.Kubeconfig != "":
+		cfg, err := clientcmd.BuildConfigFromFlags("", c.Kubeconfig)
+		if err != nil {
+			return nil, fmt.Errorf("kube: kubeconfig %s: %w", c.Kubeconfig, err)
+		}
+		cfg.QPS, cfg.Burst = defaultQPS, defaultBurst
+		return cfg, nil
+	case c.API != "":
+		cfg := &rest.Config{Host: c.API, QPS: defaultQPS, Burst: defaultBurst}
+		if c.TokenFile != "" {
+			tok, err := os.ReadFile(c.TokenFile)
+			if err != nil {
+				return nil, fmt.Errorf("kube: token file %s: %w", c.TokenFile, err)
+			}
+			cfg.BearerToken = string(tok)
+		}
+		if c.CAFile != "" {
+			pem, err := os.ReadFile(c.CAFile)
+			if err != nil {
+				return nil, fmt.Errorf("kube: CA file %s: %w", c.CAFile, err)
+			}
+			pool := x509.NewCertPool()
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("kube: CA file %s contains no certificates", c.CAFile)
+			}
+			cfg.TLSClientConfig = rest.TLSClientConfig{CAData: pem}
+		}
+		return cfg, nil
+	default:
+		cfg, err := rest.InClusterConfig()
+		if err != nil {
+			return nil, fmt.Errorf("kube: in-cluster config: %w", err)
+		}
+		cfg.QPS, cfg.Burst = defaultQPS, defaultBurst
+		return cfg, nil
+	}
+}
+
+// Informers is the set of shared informers the factory exposes — exactly the seven resource types
+// data-flow.md §2 draws. One per type is the contract: a second informer for a type doubles the
+// watch load and the memory, and the pattern's whole argument is that the cost is per type.
+type Informers struct {
+	Pods                   corev1informers.PodInformer
+	Services               corev1informers.ServiceInformer
+	ConfigMaps             corev1informers.ConfigMapInformer
+	Secrets                corev1informers.SecretInformer
+	Events                 corev1informers.EventInformer
+	PersistentVolumeClaims corev1informers.PersistentVolumeClaimInformer
+	StatefulSets           appsv1informers.StatefulSetInformer
+}
+
+// Synced reports HasSynced per resource type, keyed by the same names the cmxweb_cache_objects
+// metric uses (observability.md §1.2), so /readyz can answer 503 and name the lagging informer.
+//
+// The typed informers (PodInformer, SecretInformer, …) expose sync state through their embedded
+// SharedIndexInformer, so every entry goes through .Informer(): that is also the object whose
+// Indexer the read path in cache.go queries.
+func (i Informers) Synced() map[string]bool {
+	return map[string]bool{
+		"pods":                   i.Pods.Informer().HasSynced(),
+		"services":               i.Services.Informer().HasSynced(),
+		"configmaps":             i.ConfigMaps.Informer().HasSynced(),
+		"secrets":                i.Secrets.Informer().HasSynced(),
+		"events":                 i.Events.Informer().HasSynced(),
+		"persistentvolumeclaims": i.PersistentVolumeClaims.Informer().HasSynced(),
+		"statefulsets":           i.StatefulSets.Informer().HasSynced(),
+	}
+}
+
+// AllSynced reports whether every informer has synced — the /readyz condition, which data-flow.md
+// §2 states as "503 until every informer reports HasSynced()", not "until the first one does".
+func (i Informers) AllSynced() bool {
+	for _, ok := range i.Synced() {
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// Client is the assembled Kubernetes surface: the typed clientset, the namespace-scoped informer
+// factory, the seven informers, and the cache they populate. One instance is built in main.go and
+// shared by every handler.
+type Client struct {
+	cfg     Config
+	restCfg *rest.Config
+
+	clientset kubernetes.Interface
+	factory   informers.SharedInformerFactory
+	informers Informers
+
+	// names maps each informer's Go type onto the resource name used by cmxweb_cache_objects and
+	// the /readyz body, so client-go's WaitForCacheSync result can be reported in the app's own
+	// vocabulary instead of "k8s.io/api/core/v1.Pod".
+	names map[reflect.Type]string
+
+	// generation counts informer deltas. api.md §1.5 derives a resource's ETag from "informer
+	// generation + content hash", so the counter has to exist before any handler computes one.
+	generation atomic.Uint64
+
+	mu      sync.Mutex
+	started bool
+	log     *slog.Logger
+}
+
+// New builds the clientset and the seven informers from cfg. It does not start them — Start does —
+// so main.go can finish wiring and open the listener before the first LIST lands.
+func New(cfg Config) (*Client, error) {
+	cfg = cfg.Normalize()
+	restCfg, err := cfg.RESTConfig()
+	if err != nil {
+		return nil, err
+	}
+	cs, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return nil, fmt.Errorf("kube: clientset: %w", err)
+	}
+	return newClient(cfg, restCfg, cs)
+}
+
+// NewWithClientset builds the informers and cache around an existing clientset: the seam tests use
+// (k8s.io/client-go/kubernetes/fake) and the seam M3 needs to build a Client without a cluster.
+//
+// The rest.Config is rebuilt from cfg best-effort: it is needed only by the exec and log
+// subresources, and a fake clientset has no transport behind it, so a config error here is not
+// fatal — the field stays nil and write.go reports "no rest config" if a caller asks for one.
+func NewWithClientset(cfg Config, cs kubernetes.Interface) (*Client, error) {
+	if cs == nil {
+		return nil, fmt.Errorf("kube: NewWithClientset called with a nil clientset")
+	}
+	cfg = cfg.Normalize()
+	restCfg, _ := cfg.RESTConfig()
+	return newClient(cfg, restCfg, cs)
+}
+
+// newClient is the shared body of both constructors: one factory, one informer set, one attach.
+func newClient(cfg Config, restCfg *rest.Config, cs kubernetes.Interface) (*Client, error) {
+	factory := newFactory(cs, cfg)
+	inf, names, err := wireInformers(factory)
+	if err != nil {
+		return nil, err
+	}
+	c := &Client{
+		cfg:       cfg,
+		restCfg:   restCfg,
+		clientset: cs,
+		factory:   factory,
+		informers: inf,
+		names:     names,
+		log:       logx.Named(nil, logx.LoggerKube),
+	}
+	// Handlers attach before Start so the very first LIST's deltas are counted; attaching after the
+	// factory runs would miss the initial batch and leave the ETag counter at zero.
+	if err := c.attachHandlers(); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Config returns the normalised configuration the client was built with.
+func (c *Client) Config() Config { return c.cfg }
+
+// RESTConfig exposes the rest.Config to the exec and log subresources, which build their own
+// transport from it (remotecommand takes a rest.Config, not a clientset).
+func (c *Client) RESTConfig() *rest.Config { return c.restCfg }
+
+// Clientset exposes the typed client for the write path. Reads go through the cache: a handler that
+// reaches for the clientset to read is the pattern this package exists to prevent.
+func (c *Client) Clientset() kubernetes.Interface { return c.clientset }
+
+// Informers exposes the seven informers, and through them their Listers and Indexers.
+func (c *Client) Informers() Informers { return c.informers }
+
+// Generation returns the informer delta counter — the first half of an ETag (api.md §1.5).
+func (c *Client) Generation() uint64 { return c.generation.Load() }
+
+// Start runs the shared informer factory and blocks until every informer has synced or ctx is
+// cancelled. main.go calls it before the listener opens, which is what lets /readyz answer 503
+// during the first LIST instead of serving an empty dashboard as truth.
+func (c *Client) Start(ctx context.Context) error {
+	c.mu.Lock()
+	if c.started {
+		c.mu.Unlock()
+		return nil
+	}
+	c.started = true
+	c.mu.Unlock()
+
+	// StartWithContext does not block, and client-go warns that calling it from a goroutine races
+	// with the wait below — so it runs inline here and the wait follows it in program order.
+	c.factory.StartWithContext(ctx)
+
+	res := c.factory.WaitForCacheSyncWithContext(ctx)
+	if err := res.AsError(); err != nil {
+		for kind, ok := range res.Synced {
+			if !ok {
+				return fmt.Errorf("kube: informer %s did not sync: %w", c.informerName(kind), err)
+			}
+		}
+		return fmt.Errorf("kube: informers did not sync: %w", err)
+	}
+	c.log.Info("informers synced", slog.String("namespace", c.cfg.Namespace),
+		slog.Duration("resync", c.cfg.Resync))
+	return ctx.Err()
+}
+
+// HasSynced is the /readyz condition.
+func (c *Client) HasSynced() bool { return c.informers.AllSynced() }
+
+// Synced is the per-type breakdown for the /readyz body and the cmxweb_cache_objects gauge.
+func (c *Client) Synced() map[string]bool { return c.informers.Synced() }
+
+// informerName maps a WaitForCacheSync key onto the resource name the metrics and the probe body
+// use, so the two agree. Unknown types fall back to the Go type name rather than "unknown", because
+// a name in a log line is the difference between a diagnosis and a guess.
+func (c *Client) informerName(t reflect.Type) string {
+	if n, ok := c.names[t]; ok {
+		return n
+	}
+	if t == nil {
+		return "unknown"
+	}
+	return t.String()
+}
