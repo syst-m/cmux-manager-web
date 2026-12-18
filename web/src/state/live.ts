@@ -12,7 +12,8 @@
 
 import { api } from '../api/client';
 import { applyDelta, applySnapshot, liveStore, loadSession, machinesStore, sessionStore } from './app';
-import type { SessionSummary, WsErrorFrame, WsHello, WsSnapshot } from '../api/types';
+import type { LiveFrame, WsDelta, WsErrorFrame, WsHello, WsSnapshot } from '../api/types';
+import { isSessionSummary } from '../api/types';
 
 const RESUME_KEY = 'cmxweb.ws.resume';
 const BACKOFF_MS = [3000, 6000, 12_000, 60_000];
@@ -22,16 +23,25 @@ export class LiveClient {
   private attempt = 0;
   private timer: number | null = null;
   private started = false;
+  /** B6: the `online` listener is registered against this so stop() can remove it. */
+  private onlineAbort: AbortController | null = null;
 
   start(): void {
     if (this.started) return;
     this.started = true;
     this.connect();
-    window.addEventListener('online', () => this.reconnectNow());
+    // B6: an AbortController, not an anonymous listener. The old one could not be
+    // removed, so every start/stop pair in a session stacked another handler that
+    // kept calling reconnectNow() on a dead client.
+    const abort = new AbortController();
+    this.onlineAbort = abort;
+    window.addEventListener('online', () => this.reconnectNow(), { signal: abort.signal });
   }
 
   stop(): void {
     this.started = false;
+    this.onlineAbort?.abort();
+    this.onlineAbort = null;
     if (this.timer !== null) window.clearTimeout(this.timer);
     this.timer = null;
     this.ws?.close();
@@ -54,15 +64,18 @@ export class LiveClient {
     this.ws = ws;
 
     ws.onmessage = (ev) => {
-      let frame: { type?: string } & Record<string, unknown>;
+      // B5: a frame from a socket we already replaced is not the truth any more.
+      if (this.ws !== ws) return;
+      let frame: LiveFrame;
       try {
-        frame = JSON.parse(ev.data as string);
+        frame = JSON.parse(ev.data as string) as LiveFrame;
       } catch {
-        return;
+        return; // not a frame at all — ignore it, don't guess at a shape
       }
+      if (frame.v !== 1) return; // §13 protocol version we don't speak
       switch (frame.type) {
         case 'hello': {
-          const hello = frame as unknown as WsHello;
+          const hello: WsHello = frame;
           this.attempt = 0;
           liveStore.set({ status: 'live', nextRetryAt: null });
           try {
@@ -73,17 +86,18 @@ export class LiveClient {
           break;
         }
         case 'snapshot': {
-          const snap = frame as unknown as WsSnapshot;
-          if (snap.resource === 'sessions') applySnapshot(snap.items);
+          const snap: WsSnapshot = frame;
+          // `items` is `{}` in the spec (§13.1): validate before it reaches the store.
+          if (snap.resource === 'sessions') applySnapshot(snap.items.filter(isSessionSummary));
           break;
         }
         case 'delta': {
-          const d = frame as { resource: string; op: string; id: string; item: SessionSummary | null };
+          const d: WsDelta = frame;
           if (d.resource === 'sessions') applyDelta(d.op, d.id, d.item);
           break;
         }
         case 'error': {
-          const err = frame as unknown as WsErrorFrame;
+          const err: WsErrorFrame = frame;
           if (err.code === 'forbidden') {
             // A read-only-role frame the client cannot recover from alone.
             liveStore.set({ status: 'live', nextRetryAt: null });
@@ -94,6 +108,10 @@ export class LiveClient {
     };
 
     ws.onclose = (ev) => {
+      // B5: only the socket that is still *the* socket may clear it. A close
+      // event from a superseded socket used to null the new one and schedule a
+      // second reconnect — a flaky network grew one extra live connection per retry.
+      if (this.ws !== ws) return;
       this.ws = null;
       if (!this.started) return;
       // 4402 — resume token rejected: drop it and reconnect cold.

@@ -30,7 +30,8 @@ function trim1(x: number): string {
  * (docs/api.md §1.2). Suffixes: m, k, M, G, T, P, E and their power-of-ten
  * twins (Ki, Mi, Gi…). Good enough for display; the server owns truth.
  */
-export function parseQuantity(q: string): number {
+export function parseQuantity(q: string | null | undefined): number {
+  if (!q) return 0;
   const m = /^([0-9.]+)(|m|[kMGTPE]m?|[kMGTPE]i)$/.exec(q.trim());
   if (!m) return Number(q) || 0;
   const v = parseFloat(m[1]);
@@ -41,14 +42,35 @@ export function parseQuantity(q: string): number {
   return v * (mult[m[2]] ?? 1);
 }
 
-/** Human display of a quantity: 16Gi stays 16Gi, 512Mi stays 512Mi. */
-export function humanQuantity(q: string): string {
+/**
+ * Human display of a quantity: 16Gi stays 16Gi, 512Mi stays 512Mi.
+ * M5: every quantity in the spec is optional, so the empty case renders as an
+ * em dash rather than the empty string the pre-WP7 code produced.
+ */
+export function humanQuantity(q: string | null | undefined): string {
+  if (!q) return '—';
   return q.replace(/^(\d+\.?\d*)([A-Za-z]*)$/g, (_m, num, suf) => `${num}${suf}`);
 }
 
 /** Memory display in Gi with one decimal. */
-export function gib(q: string): number {
+export function gib(q: string | null | undefined): number {
   return Math.round((parseQuantity(q) / 1024 ** 3) * 10) / 10;
+}
+
+/**
+ * Render an arbitrary JSON value as one display string. `DriftField.committed`
+ * and `.live` are `{}` in the spec (any JSON), and `MetricsPoint.value` is
+ * `string | null`, so every place that shows one needs the same collapse.
+ */
+export function displayValue(v: unknown): string {
+  if (v === null || v === undefined || v === '') return '—';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  try {
+    return JSON.stringify(v);
+  } catch {
+    return String(v);
+  }
 }
 
 /** Go duration string ("12h", "300ms", "2h45m") → milliseconds. */

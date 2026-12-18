@@ -8,15 +8,17 @@
 import { Link } from 'react-router-dom';
 import type { SessionSummary } from '../api/types';
 import { gib, humanQuantity, parseQuantity, relTime } from '../lib/format';
-import { StatusDot } from './StatusDot';
+import { StatusDot, uiState } from './StatusDot';
 import { Meter } from './Meter';
 
 export function MachineCard({ m }: { m: SessionSummary }) {
-  const cpuPct = m.resources.limits.cpu ? 0.45 : 0.5; // usage not on the wire; limit bars only
-  const memGi = gib(m.resources.limits.memory || '0');
-  const memReqGi = gib(m.resources.requests.memory || '0');
+  const cpuReq = m.resources?.requests?.cpu;
+  const cpuCores = parseQuantity(cpuReq);
+  const memGi = gib(m.resources?.limits?.memory);
+  const memReqGi = gib(m.resources?.requests?.memory);
+  const cpuPct = m.resources?.limits?.cpu ? 0.45 : 0.5; // usage not on the wire; limit bars only
   return (
-    <article className={`mcard${m.state === 'paused' ? ' is-paused' : ''}`}>
+    <article className={`mcard${uiState(m.state) === 'paused' ? ' is-paused' : ''}`}>
       <div className="mcard-top">
         <Link to={`/machines/${encodeURIComponent(m.id)}`} className="name" style={{ textDecoration: 'none' }}>
           {m.id}
@@ -26,7 +28,7 @@ export function MachineCard({ m }: { m: SessionSummary }) {
       <div className="mcard-meta">
         <span className="rt">{m.runtime}</span>
         <span>·</span>
-        <span>{m.node}</span>
+        <span>{m.node ?? '—'}</span>
         {m.restarts > 0 && (
           <>
             <span>·</span>
@@ -36,15 +38,13 @@ export function MachineCard({ m }: { m: SessionSummary }) {
           </>
         )}
         <span>·</span>
-        <span title={m.startedAt}>{relTime(m.startedAt)}</span>
+        <span title={m.startedAt ?? undefined}>{relTime(m.startedAt)}</span>
       </div>
       <div className="mcard-res">
         <div className="row">
           <span>cpu</span>
           <Meter value={cpuPct} tone="accent" />
-          <span className="v">
-            {humanQuantity(m.resources.requests.cpu)} req
-          </span>
+          <span className="v">{humanQuantity(cpuReq)} req</span>
         </div>
         <div className="row">
           <span>mem</span>
@@ -54,9 +54,9 @@ export function MachineCard({ m }: { m: SessionSummary }) {
       </div>
       <div className="mcard-foot">
         {m.drift && <span className="chip chip-serious" title="Live object differs from the committed spec">drift</span>}
-        <span className="chip">{parseQuantity(m.resources.requests.cpu) >= 1 ? `${parseQuantity(m.resources.requests.cpu)} vCPU` : `${parseQuantity(m.resources.requests.cpu) * 1000}m vCPU`}</span>
+        <span className="chip">{cpuCores >= 1 ? `${cpuCores} vCPU` : `${Math.round(cpuCores * 1000)}m vCPU`}</span>
         <span className="spacer" />
-        {m.connect.ssh && (
+        {m.connect?.ssh && (
           <Link to={`/machines/${encodeURIComponent(m.id)}/terminal`} className="chip" style={{ textDecoration: 'none' }}>
             ⇥ open
           </Link>

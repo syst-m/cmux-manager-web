@@ -17,6 +17,7 @@ import './styles/app.css';
 import { crumbsFor, routes } from './routes';
 import {
   attentionItems,
+  loadSession,
   machinesStore,
   liveStore,
   paletteStore,
@@ -31,11 +32,14 @@ import { useStore } from './state/store';
 import { initials } from './lib/format';
 
 import { CommandPalette } from './components/CommandPalette';
+import { ErrorPanel } from './components/EmptyState';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Toasts } from './components/Toasts';
 
 import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Machines } from './pages/Machines';
+import { Attention } from './pages/Attention';
 import { MachineDetail } from './pages/MachineDetail';
 import { Logs } from './pages/Logs';
 import { TerminalPage } from './pages/TerminalPage';
@@ -55,7 +59,13 @@ export function App() {
     applyTheme(themeStore.get());
     const unsubTheme = themeStore.subscribe(() => applyTheme(themeStore.get()));
     void loadOrWait();
-    return unsubTheme;
+    // B6: liveClient.stop() had no call site, so the socket, its backoff timer
+    // and its `online` listener outlived every unmount (and doubled up under
+    // StrictMode's second mount). The cleanup now owns all three.
+    return () => {
+      unsubTheme();
+      liveClient.stop();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -87,13 +97,35 @@ export function App() {
     );
   }
 
+  // B1: a 500/503/offline identity read is not "signed out" — say so and retry,
+  // instead of rendering the login form over a valid session.
+  if (session.status === 'error') {
+    return (
+      <div className="login-stage">
+        <div className="login-card">
+          <h1>
+            <span style={{ color: 'var(--accent)' }}>▚</span> cmxweb
+          </h1>
+          <ErrorPanel err={new Error(session.error ?? 'The session check failed.')} onRetry={() => void loadSession()} />
+        </div>
+      </div>
+    );
+  }
+
   const onLogin = location.pathname === '/login' || session.status === 'anon';
 
   return (
     <>
       <Routes>
         {onLogin ? (
-          <Route path="*" element={<Login />} />
+          <Route
+            path="*"
+            element={
+              <ErrorBoundary resetKey={location.pathname}>
+                <Login />
+              </ErrorBoundary>
+            }
+          />
         ) : (
           <>
             <Route
@@ -104,18 +136,23 @@ export function App() {
                   <div className="main">
                     <Topbar liveStatus={live.status} />
                     <main className="content">
-                      <Routes>
-                        <Route path="/overview" element={<Overview />} />
-                        <Route path="/machines" element={<Machines />} />
-                        <Route path="/machines/:name" element={<MachineDetail />} />
-                        <Route path="/machines/:name/logs" element={<Logs />} />
-                        <Route path="/machines/:name/terminal" element={<TerminalPage />} />
-                        <Route path="/config" element={<ConfigAndKeys />} />
-                        <Route path="/secrets" element={<Secrets />} />
-                        <Route path="/audit" element={<Audit />} />
-                        <Route path="/settings" element={<Settings />} />
-                        <Route path="*" element={<Overview />} />
-                      </Routes>
+                      {/* M5: the boundary sits inside the shell, so a throwing page
+                          shows its own failure without blanking the app. */}
+                      <ErrorBoundary resetKey={location.pathname}>
+                        <Routes>
+                          <Route path="/overview" element={<Overview />} />
+                          <Route path="/machines" element={<Machines />} />
+                          <Route path="/attention" element={<Attention />} />
+                          <Route path="/machines/:name" element={<MachineDetail />} />
+                          <Route path="/machines/:name/logs" element={<Logs />} />
+                          <Route path="/machines/:name/terminal" element={<TerminalPage />} />
+                          <Route path="/config" element={<ConfigAndKeys />} />
+                          <Route path="/secrets" element={<Secrets />} />
+                          <Route path="/audit" element={<Audit />} />
+                          <Route path="/settings" element={<Settings />} />
+                          <Route path="*" element={<Overview />} />
+                        </Routes>
+                      </ErrorBoundary>
                     </main>
                     <Tabbar />
                   </div>
@@ -205,17 +242,24 @@ function Topbar({ liveStatus }: { liveStatus: 'connecting' | 'live' | 'reconnect
 
 // ─── Mobile tab bar ────────────────────────────────────────────────────────
 
+/**
+ * The four destinations ux.md names — Over · Mach · Attn · You — taken from the
+ * `tab` labels in routes.ts (M8: `routes.slice(0, 4)` put Config & Keys and
+ * Secrets on the phone, and dropped Attention, the screen the app is opened for).
+ */
 function Tabbar() {
   return (
     <nav className="tabbar" aria-label="Primary">
-      {routes.slice(0, 4).map((r) => (
-        <NavLink key={r.path} to={r.path} end>
-          <span className="ico" aria-hidden="true">
-            {r.ico}
-          </span>
-          {r.title.split(' ')[0]}
-        </NavLink>
-      ))}
+      {routes
+        .filter((r) => r.tab)
+        .map((r) => (
+          <NavLink key={r.path} to={r.path} end>
+            <span className="ico" aria-hidden="true">
+              {r.ico}
+            </span>
+            {r.tab}
+          </NavLink>
+        ))}
     </nav>
   );
 }

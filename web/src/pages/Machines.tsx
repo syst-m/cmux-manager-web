@@ -12,7 +12,7 @@ import { machinesStore } from '../state/app';
 import { useStore } from '../state/store';
 import type { MachineState, SessionSummary } from '../api/types';
 import { MachineCard } from '../components/MachineCard';
-import { StatusDot } from '../components/StatusDot';
+import { StatusDot, uiState } from '../components/StatusDot';
 import { EmptyState, ErrorPanel } from '../components/EmptyState';
 import { SkelCards } from '../components/Skeleton';
 import { gib, humanQuantity, relTime } from '../lib/format';
@@ -42,11 +42,13 @@ export function Machines() {
   const filtered = useMemo(() => {
     let list: SessionSummary[] = items;
     const q = query.trim().toLowerCase();
-    if (q) list = list.filter((m) => m.id.toLowerCase().includes(q) || m.node.toLowerCase().includes(q) || m.runtime.includes(q));
-    if (state !== 'all') list = list.filter((m) => m.state === state);
+    if (q) list = list.filter((m) => m.id.toLowerCase().includes(q) || (m.node ?? '').toLowerCase().includes(q) || m.runtime.includes(q));
+    // M5: filter on the mapped state, so "Failed" also matches CrashLoopBackOff.
+    if (state !== 'all') list = list.filter((m) => uiState(m.state) === state);
+    const startedAt = (s?: string) => (s ? Date.parse(s) : 0);
     return [...list].sort((a, b) => {
       if (sort === 'restarts') return b.restarts - a.restarts;
-      if (sort === 'started') return Date.parse(b.startedAt) - Date.parse(a.startedAt);
+      if (sort === 'started') return startedAt(b.startedAt) - startedAt(a.startedAt);
       return a.id.localeCompare(b.id);
     });
   }, [items, query, state, sort]);
@@ -130,11 +132,11 @@ export function Machines() {
                     <StatusDot state={m.state} />
                   </td>
                   <td>{m.runtime}</td>
-                  <td>{m.node}</td>
-                  <td className="num">{humanQuantity(m.resources.requests.cpu)}</td>
-                  <td className="num">{gib(m.resources.limits.memory || '0')}Gi</td>
+                  <td>{m.node ?? '—'}</td>
+                  <td className="num">{humanQuantity(m.resources?.requests?.cpu)}</td>
+                  <td className="num">{m.resources?.limits?.memory ? `${gib(m.resources.limits.memory)}Gi` : '—'}</td>
                   <td className="num">{m.restarts}</td>
-                  <td title={m.startedAt}>{relTime(m.startedAt)}</td>
+                  <td title={m.startedAt ?? undefined}>{relTime(m.startedAt)}</td>
                 </tr>
               ))}
             </tbody>

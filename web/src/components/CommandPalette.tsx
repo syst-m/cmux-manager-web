@@ -10,7 +10,7 @@ import { useNavigate } from 'react-router-dom';
 import { routes, machineRoutes } from '../routes';
 import { useStore } from '../state/store';
 import { machinesStore, paletteStore, setPaletteOpen } from '../state/app';
-import { STATE_LABEL } from './StatusDot';
+import { STATE_LABEL, uiState } from './StatusDot';
 
 interface Item {
   id: string;
@@ -41,7 +41,7 @@ export function CommandPalette() {
       id: `m:${m.id}`,
       ico: '▣',
       label: m.id,
-      hint: STATE_LABEL[m.state],
+      hint: STATE_LABEL[uiState(m.state)],
       to: machineRoutes.detail(m.id),
     }));
     const q = query.trim().toLowerCase();

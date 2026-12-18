@@ -1,8 +1,13 @@
 /**
  * Secrets — the audited view of every key the fleet mounts. The store only
  * ever holds fingerprints (api.md §12): a reveal is a POST with a *reason*,
- * the server records it, and the value lives on screen for 120 seconds with
- * a live countdown before it blanks itself again.
+ * the server records it, and the value lives on screen for its `expiresIn`
+ * window with a live countdown before it blanks itself again.
+ *
+ * M9: `SecretRef` is `{name, fingerprint, byteLength?, lastModified?}` — there
+ * is no `keys[]` array under it, and `RevealResult` has no `session` field, so
+ * the revealed card names the row it came from instead of reading a field the
+ * server never sends. The reason is required (spec minLength 8), not defaulted.
  */
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
@@ -16,14 +21,18 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Fingerprint } from '../components/Fingerprint';
 import { EmptyState, ErrorPanel } from '../components/EmptyState';
 import { SkelRows } from '../components/Skeleton';
+import { parseGoDuration } from '../lib/format';
 
 interface SecretRow {
   session: string;
-  secret: string;
   name: string;
   fingerprint: string;
   modifiedAt?: string;
 }
+
+/** The spec's SecretRevealRequest.reason is minLength 8 (§12.1). */
+const MIN_REASON = 8;
+const DEFAULT_WINDOW_MS = 120_000;
 
 export function Secrets() {
   const machines = useStore(machinesStore);
@@ -31,8 +40,9 @@ export function Secrets() {
   const [err, setErr] = useState<Error | null>(null);
   const [revealing, setRevealing] = useState<SecretRow | null>(null);
   const [reason, setReason] = useState('');
-  const [revealed, setRevealed] = useState<RevealResult | null>(null);
-  const [countdown, setCountdown] = useState(0);
+  const [revealed, setRevealed] = useState<{ row: SecretRow; result: RevealResult } | null>(null);
+  const [expiresAt, setExpiresAt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     if (machinesStore.get().status !== 'ready') {
@@ -52,12 +62,10 @@ export function Secrets() {
       const seen = new Map<string, SecretRow>();
       for (const d of details) {
         if (!d) continue;
-        for (const sr of d.secretRefs) {
-          for (const k of sr.keys) {
-            const id = `${d.id}:${sr.name}:${k.name}`;
-            if (!seen.has(id)) {
-              seen.set(id, { session: d.id, secret: sr.name, name: k.name, fingerprint: k.fingerprint, modifiedAt: k.modifiedAt });
-            }
+        for (const sr of d.secretRefs ?? []) {
+          const id = `${d.id}:${sr.name}`;
+          if (!seen.has(id)) {
+            seen.set(id, { session: d.id, name: sr.name, fingerprint: sr.fingerprint, modifiedAt: sr.lastModified });
           }
         }
       }
@@ -71,28 +79,30 @@ export function Secrets() {
     if (machines.status === 'ready') void load();
   }, [machines.status, load]);
 
-  // The 120s window: countdown ticks, and the value blanks itself at zero.
+  // The reveal window ticks once a second; the value blanks itself at zero.
+  // (M9: a plain `now` tick — the old code called setRevealed from inside a
+  // setCountdown updater, which React is allowed to run twice.)
   useEffect(() => {
     if (!revealed) return;
-    setCountdown(120);
-    const iv = window.setInterval(() => {
-      setCountdown((c) => {
-        if (c <= 1) {
-          window.clearInterval(iv);
-          setRevealed(null);
-          return 0;
-        }
-        return c - 1;
-      });
-    }, 1000);
+    const iv = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(iv);
   }, [revealed]);
 
+  useEffect(() => {
+    if (revealed && now >= expiresAt) setRevealed(null);
+  }, [now, revealed, expiresAt]);
+
+  const secondsLeft = revealed ? Math.max(0, Math.ceil((expiresAt - now) / 1000)) : 0;
+  const windowMs = expiresAt > 0 ? Math.max(1, expiresAt - (revealed ? expiresAt - Math.max(0, expiresAt - now) : 0)) : DEFAULT_WINDOW_MS;
+
   const doReveal = async () => {
-    if (!revealing) return;
+    if (!revealing || reason.trim().length < MIN_REASON) return;
+    const row = revealing;
     try {
-      const r = await api.revealSecret(revealing.session, revealing.name, reason.trim() || 'viewed via cmxweb');
-      setRevealed(r);
+      const result = await api.revealSecret(row.session, row.name, reason.trim());
+      setRevealed({ row, result });
+      setExpiresAt(Date.now() + (parseGoDuration(result.expiresIn ?? '') || DEFAULT_WINDOW_MS));
+      setNow(Date.now());
       setRevealing(null);
       setReason('');
     } catch (e) {
@@ -113,25 +123,26 @@ export function Secrets() {
         <Card>
           <div className="card-head">
             <h3>
-              Revealed · {revealed.key} <span className="hint">on {revealed.session}</span>
+              Revealed · {revealed.result.key ?? revealed.row.name}{' '}
+              <span className="hint">on {revealed.row.session}</span>
             </h3>
             <span className="hint" style={{ marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' }}>
-              blanks in {countdown}s
+              blanks in {secondsLeft}s
             </span>
           </div>
           <div className="access-row">
             <span className="v" style={{ userSelect: 'all', wordBreak: 'break-all' }}>
-              {revealed.value}
+              {revealed.result.value ?? '—'}
             </span>
             <button
               className="btn btn-sm copy"
-              onClick={() => navigator.clipboard.writeText(revealed.value).catch(() => undefined)}
+              onClick={() => navigator.clipboard.writeText(revealed.result.value ?? '').catch(() => undefined)}
             >
               Copy
             </button>
           </div>
           <div className="meter" style={{ marginTop: 'var(--s-3)' }}>
-            <i style={{ width: `${(countdown / 120) * 100}%` }} />
+            <i style={{ width: `${Math.min(100, (secondsLeft / (windowMs / 1000)) * 100)}%` }} />
           </div>
         </Card>
       )}
@@ -161,7 +172,7 @@ export function Secrets() {
               </thead>
               <tbody>
                 {rowsByKey.map((r) => (
-                  <tr key={`${r.session}:${r.secret}:${r.name}`}>
+                  <tr key={`${r.session}:${r.name}`}>
                     <td data-k="Machine" style={{ fontFamily: 'var(--font-mono)' }}>
                       <Link to={`/machines/${encodeURIComponent(r.session)}`} style={{ color: 'inherit' }}>
                         {r.session}
@@ -202,7 +213,7 @@ export function Secrets() {
           onConfirm={doReveal}
           onCancel={() => setRevealing(null)}
         >
-          <p>The value shows for 120 seconds and the reveal is audited.</p>
+          <p>The value shows for its lease window and the reveal is audited.</p>
           <div className="field" style={{ marginTop: 'var(--s-3)' }}>
             <label htmlFor="reveal-reason">Reason</label>
             <input
@@ -212,6 +223,9 @@ export function Secrets() {
               placeholder="e.g. rotating after node migration"
               onChange={(e) => setReason(e.target.value)}
             />
+            {reason.trim().length < MIN_REASON && (
+              <span className="hint">At least {MIN_REASON} characters — the reason is what the audit entry records.</span>
+            )}
           </div>
         </ConfirmDialog>
       )}

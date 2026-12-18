@@ -1,4 +1,7 @@
-import { defineConfig } from 'vite';
+// `vitest/config` re-exports vite's `defineConfig` with the extra `test` key
+// typed — the build half of this file is byte-identical either way, and it is
+// what lets `npm test` (which CI calls verbatim) find the suite.
+import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 
 // The build output is a committed artifact: web/dist is what go:embed ships and
@@ -11,6 +14,18 @@ import react from '@vitejs/plugin-react';
 // embed.go files document.
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // The tests import `../../../api/openapi.yaml?raw` — the contract lives at
+    // the repo root, above vite's root (`web`). Dev-server-only: `vite build`
+    // ignores `server`, so the committed dist is unaffected.
+    fs: { allow: ['..'] },
+  },
+  test: {
+    // jsdom, not node: the suite mounts real components (M5's blank-page class
+    // is only catchable by rendering). Only *.test.ts(x) under src are tests.
+    environment: 'jsdom',
+    include: ['src/**/*.test.{ts,tsx}'],
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,

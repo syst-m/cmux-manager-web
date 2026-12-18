@@ -14,15 +14,23 @@ export interface RouteDef {
   nav?: boolean;
   /** Icon glyph for the sidebar (text glyph, no icon library in the Q6 stack). */
   ico?: string;
+  /**
+   * Mobile tab-bar label. ux.md names exactly four destinations —
+   * `Over Mach Attn You` — so the tab bar lists the routes that carry a label
+   * here instead of slicing the first four of this array (M8: the old slice put
+   * Config & Keys and Secrets on the phone and left /attention off it entirely).
+   */
+  tab?: string;
 }
 
 export const routes: RouteDef[] = [
-  { path: '/overview', title: 'Overview', nav: true, ico: '◎' },
-  { path: '/machines', title: 'Machines', nav: true, ico: '▣' },
+  { path: '/overview', title: 'Overview', nav: true, ico: '◎', tab: 'Over' },
+  { path: '/machines', title: 'Machines', nav: true, ico: '▣', tab: 'Mach' },
+  { path: '/attention', title: 'Attention', nav: true, ico: '✦', tab: 'Attn' },
   { path: '/config', title: 'Config & Keys', nav: true, ico: '⚙' },
   { path: '/secrets', title: 'Secrets', nav: true, ico: '⚿' },
   { path: '/audit', title: 'Audit', nav: true, ico: '☰' },
-  { path: '/settings', title: 'Settings', nav: true, ico: '⚒' },
+  { path: '/settings', title: 'Settings', nav: true, ico: '⚒', tab: 'You' },
 ];
 
 export const machineRoutes = {

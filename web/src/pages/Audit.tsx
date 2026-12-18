@@ -31,8 +31,15 @@ export function Audit() {
           limit: 50,
           cursor: reset ? undefined : cursor ?? undefined,
         });
-        setEntries((prev) => (reset || !prev ? page.items : [...prev, ...page.items]));
-        setCursor(page.nextCursor);
+        const items = page.items ?? [];
+        setEntries((prev) => {
+          if (reset || !prev) return items;
+          // A page that repeats an id must not double it up: the row key is the id,
+          // and React renders duplicate keys as a warning and dropped rows.
+          const seen = new Set(prev.map((e) => e.id));
+          return [...prev, ...items.filter((e) => !e.id || !seen.has(e.id))];
+        });
+        setCursor(page.nextCursor ?? null);
       } catch (e) {
         setErr(e instanceof Error ? e : new Error(String(e)));
       }
@@ -80,9 +87,11 @@ export function Audit() {
                 </tr>
               </thead>
               <tbody>
-                {entries.map((e) => (
-                  <EntryRow key={e.id} entry={e} open={open === e.id} onToggle={() => setOpen(open === e.id ? null : e.id)} />
-                ))}
+                {entries.map((e, i) => {
+                  // `id` is optional in the spec — fall back to a stable composite.
+                  const key = e.id ?? `${e.at ?? 'row'}-${i}`;
+                  return <EntryRow key={key} entry={e} open={open === key} onToggle={() => setOpen(open === key ? null : key)} />;
+                })}
               </tbody>
             </table>
           </div>
@@ -100,6 +109,8 @@ export function Audit() {
 }
 
 function EntryRow({ entry, open, onToggle }: { entry: AuditEntry; open: boolean; onToggle: () => void }) {
+  // AuditEntry.actor and its fields are all optional in the spec (§10).
+  const actor = entry.actor?.username ?? entry.actor?.id ?? '—';
   return (
     <>
       <tr>
@@ -108,10 +119,10 @@ function EntryRow({ entry, open, onToggle }: { entry: AuditEntry; open: boolean;
         </td>
         <td>
           <span className="avatar" style={{ width: 20, height: 20, fontSize: 9, display: 'inline-flex' }}>
-            {initials(entry.actor.username)}
+            {entry.actor ? initials(actor) : '·'}
           </span>{' '}
-          {entry.actor.username}
-          <span className="hint"> via {entry.actor.via}</span>
+          {actor}
+          {entry.actor?.via && <span className="hint"> via {entry.actor.via}</span>}
         </td>
         <td style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-xs)' }}>{entry.action}</td>
         <td style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-xs)' }}>
