@@ -227,12 +227,31 @@ func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.L
 		return api.Deps{}, err
 	}
 
-	// The local credentials come from the auth Secret the manifest mounts, read through the informer
-	// cache. Best-effort by design: a missing Secret must not stop the server (the probes have to answer
-	// or the pod never goes Ready and the Service drops its endpoints), so it logs and carries on with
-	// no local users — which leaves the OIDC path as the only working credential, as it is today.
+	// The auth Secret the manifest mounts holds every credential the binary can read, and it is read
+	// once here for all of them: LoadSecretData takes the local users and the OIDC client secret,
+	// TokenStoreFromSecretData takes admin-token. Best-effort by design — a missing Secret must not stop
+	// the server (the probes have to answer or the pod never goes Ready and the Service drops its
+	// endpoints) — so each consumer logs and carries on with its empty default, which leaves OIDC as the
+	// only working credential in a deploy that has configured neither.
+	//
+	// The store is seeded from that Secret data rather than built empty. It used to be
+	// auth.NewMemoryTokenStore() here, beside the Secret the block below had already fetched, which left
+	// --auth=token authenticating nobody in a real deploy whatever the Secret held: the constructor
+	// existed (auth.TokenStoreFromSecretData) and had no caller. That is WP8's reported FOLLOW-UP and
+	// this is its fix. The variable is tokenStore, not store, so it does not shadow the internal/store
+	// package the way st avoids it above.
+	tokenStore := auth.NewMemoryTokenStore()
 	localCfg := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, nil, logger).Local
 	if secret, err := kubeClient.GetSecret(cfg.Auth.Local.SecretName); err == nil {
+		if ts, err := auth.TokenStoreFromSecretData(secret.Data); err == nil {
+			tokenStore = ts
+		} else {
+			// A malformed admin-role is the only error this returns — an absent admin-token is an empty
+			// store, not a failure — so this is a real bad value and warns unconditionally, unlike the
+			// local branch below which stays quiet while local auth is off.
+			logger.Warn("bearer token store unreadable", slog.String("secret", cfg.Auth.Local.SecretName),
+				slog.String("error", err.Error()))
+		}
 		if users, err := auth.LoadSecretData(secret.Data); err == nil {
 			localCfg.Users = users
 		} else if cfg.Auth.LocalEnabled {
@@ -244,7 +263,7 @@ func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.L
 			slog.String("error", err.Error()))
 	}
 
-	authCfg := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, auth.NewMemoryTokenStore(), logger)
+	authCfg := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, tokenStore, logger)
 	authCfg.Local = localCfg
 	// The router's envelope is the one error shape on the wire, from the gate too (auth.Config's
 	// documented seam for exactly this).
