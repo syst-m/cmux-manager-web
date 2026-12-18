@@ -63,13 +63,19 @@ type Table []Route
 // only.
 func Default() Table {
 	return Table{
-		// --- open: probes (api.md §2.1 row 1) + the OIDC entry points (§2.2) --------------
+		// --- open: probes (api.md §2.1 row 1) + the login entry points (§2.2, §2.3) -------
 		{Method: http.MethodGet, Path: "/healthz", Group: GroupOpen},
 		{Method: http.MethodGet, Path: "/api/v1/healthz", Group: GroupOpen},
 		{Method: http.MethodGet, Path: "/readyz", Group: GroupOpen},
 		{Method: http.MethodGet, Path: "/api/v1/readyz", Group: GroupOpen},
 		{Method: http.MethodGet, Path: "/login", Group: GroupOpen},
 		{Method: http.MethodGet, Path: "/login/callback", Group: GroupOpen},
+		// POST /api/v1/login/local is the local-credential login (§2.3). The spec marks it
+		// app; it is declared open here because a gated login route answers 401 to the very
+		// request whose job is to produce the credential. The deviation is recorded in
+		// api.router_test.go's specGroupDeviations, beside the two OIDC rows above. It used to
+		// sit in the app block below, which made the endpoint unreachable in every auth mode.
+		{Method: http.MethodPost, Path: "/api/v1/login/local", Group: GroupOpen},
 
 		// --- metrics: gated by --auth-metrics, not --auth (api.md §2.1 row 2) -------------
 		{Method: http.MethodGet, Path: "/metrics", Group: GroupMetrics},
@@ -86,8 +92,6 @@ func Default() Table {
 		{Method: http.MethodGet, Path: "/api/openapi.yaml", Group: GroupApp},
 
 		// --- app: auth ---------------------------------------------------------------------
-		// POST /api/v1/login/local establishes the credential, so it cannot require one.
-		{Method: http.MethodPost, Path: "/api/v1/login/local", Group: GroupApp},
 		// GET /api/v1/me is the whoami read (api.md §2.7, index row 39): every authenticated
 		// role passes — a credential always resolves to at least read-only.
 		{Method: http.MethodGet, Path: "/api/v1/me", Group: GroupApp, Role: RoleReadOnly},

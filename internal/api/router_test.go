@@ -137,14 +137,21 @@ var tableOnlyRoutes = map[string]string{
 }
 
 // specGroupDeviations are the routes whose group in code differs from their x-auth-group, with the
-// reason. The spec marks the two login routes app-group; the table declares them open because a
+// reason. The spec marks all three login routes app-group; the table declares them open because a
 // gated login route cannot authenticate anyone — the flow it starts is what produces the credential
 // (api.md §2.2, and the gap is recorded in the WP6 FOLLOW-UPS). Naming them here means fixing
 // api.md makes this test fail loudly and the entry get deleted, rather than the disagreement
 // quietly persisting in a comment.
+//
+// The third entry is the one that mattered. Wave 2 gave /login and /login/callback this entry and
+// left POST /api/v1/login/local as app, which made the local-credential login endpoint answer 401
+// to the anonymous POST that is the only way to obtain a credential in local mode — and --auth off
+// cannot rescue it, because auth.ValidateFor rejects app=off. The row's own adjacent comment said
+// it "establishes the credential, so it cannot require one" while the code did the opposite.
 var specGroupDeviations = map[string]string{
-	"GET /login":          "declared open: it starts the flow that produces the credential",
-	"GET /login/callback": "declared open: it is that flow's redirect target",
+	"GET /login":               "declared open: it starts the flow that produces the credential",
+	"GET /login/callback":      "declared open: it is that flow's redirect target",
+	"POST /api/v1/login/local": "declared open: it is the credential for the local-auth mode",
 }
 
 func TestRoutesMatchOpenAPISpec(t *testing.T) {
