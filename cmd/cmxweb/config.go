@@ -1,0 +1,389 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/collector"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/lease"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// config.go — the config.yaml half of deployment.md §8.1's precedence chain:
+//
+//	CLI flags > CMXW_* environment > config.yaml > built-in defaults
+//
+// Each level is implemented by exactly one function here and the order is the order they are called
+// in main.go: defaultConfig() seeds the struct, loadFile() unmarshals the mounted file over it,
+// applyEnv() overlays the CMXW_* names §8.1's table defines, and flags.applyTo() writes the last word.
+// A single chain is the point — the sibling repo's R11.8 rule exists because a binary that reads the
+// file in one place and the env in another ends up with two answers to the same question.
+//
+// Durations are strings in the struct and parsed on read. yaml.v3 decodes a time.Duration as an
+// integer of nanoseconds, so `resync: 30s` — the shape the committed ConfigMap uses — needs an
+// explicit parse rather than a type that silently reads the wrong thing.
+
+// config mirrors deploy/plain-yaml/10-config.yaml's `config.yaml:` key, field for field. The field set
+// is that file, not a superset: a key the ConfigMap has and the struct lacks is a key an operator set
+// that the binary ignores, and that failure is invisible without the struct to diff against.
+type config struct {
+	Listen     listenConfig     `yaml:"listen"`
+	Kube       kubeSection      `yaml:"kube"`
+	Auth       authSection      `yaml:"auth"`
+	Prometheus prometheusConfig `yaml:"prometheus"`
+	Log        logSection       `yaml:"log"`
+	Lease      leaseSection     `yaml:"lease"`
+}
+
+// listenConfig is the `listen:` block. The Deployment exposes 8080 (http) and 8443 (https) and mounts
+// the cert pair under /etc/cmxweb/tls, so those are the defaults rather than ":8080"/":443".
+type listenConfig struct {
+	HTTP  string `yaml:"http"`
+	HTTPS string `yaml:"https"`
+
+	TLS struct {
+		Dir  string `yaml:"dir"`
+		Cert string `yaml:"cert"`
+		Key  string `yaml:"key"`
+	} `yaml:"tls"`
+}
+
+// kubeSection is the `kube:` block. api/token/ca come from the projected volume in the manifest
+// (deployment.md §8.2: per-pod, 1-hour bound), which is why the ConfigMap carries only namespace and
+// resync while the manifest's env block supplies the other three.
+type kubeSection struct {
+	Namespace  string `yaml:"namespace"`
+	API        string `yaml:"api"`
+	TokenFile  string `yaml:"token_file"`
+	CAFile     string `yaml:"ca_file"`
+	Kubeconfig string `yaml:"kubeconfig"`
+	Resync     string `yaml:"resync"`
+}
+
+// authSection is the `auth:` block: the app group's mode, the metrics group's, the local floor, and the
+// OIDC relying-party config. `mode` takes api.md §2.1's value set (oidc|local|token|both|off, plus the
+// manifest's `none` spelling of off); auth.ParseMode is what validates it, in main.go's wiring.
+type authSection struct {
+	Mode         string `yaml:"mode"`
+	AuthMetrics  string `yaml:"metrics"`
+	LocalEnabled bool   `yaml:"local_enabled"`
+
+	Local struct {
+		SecretName string `yaml:"secret_name"`
+	} `yaml:"local"`
+
+	OIDC struct {
+		Issuer           string   `yaml:"issuer"`
+		AuthorizationURL string   `yaml:"authorization_url"`
+		TokenURL         string   `yaml:"token_url"`
+		UserInfoURL      string   `yaml:"userinfo_url"`
+		JWKSURL          string   `yaml:"jwks_url"`
+		RedirectBase     string   `yaml:"redirect_base"`
+		Scopes           []string `yaml:"scopes"`
+		CAFile           string   `yaml:"ca_file"`
+		ClientID         string   `yaml:"client_id"`
+		ClientSecretFile string   `yaml:"client_secret_file"`
+		ClientSecretEnv  string   `yaml:"client_secret_env"`
+	} `yaml:"oidc"`
+}
+
+// prometheusConfig is the `prometheus:` block. `cache` is one key in the file and two TTLs in
+// internal/collector (instant and range), because data-flow.md §5 gives the two query forms different
+// lifetimes — the gap between the file's one key and the code's two fields is recorded in FOLLOW-UPS.
+type prometheusConfig struct {
+	BaseURL string `yaml:"base_url"`
+	Timeout string `yaml:"timeout"`
+	Cache   string `yaml:"cache"`
+}
+
+// logSection is the `log:` block — logx.Config's three fields, same names.
+type logSection struct {
+	Level  string `yaml:"level"`
+	Format string `yaml:"format"`
+	Audit  bool   `yaml:"audit"`
+}
+
+// leaseSection is the `lease:` block (v1.1). `dir` is where lease documents land once the file-backed
+// store exists; v1 keeps them in internal/store's memory.
+type leaseSection struct {
+	Dir string `yaml:"dir"`
+	TTL string `yaml:"ttl"`
+}
+
+// defaultConfig is the bottom of the chain: the values a deploy with no ConfigMap at all runs on. They
+// are the committed manifest's values, so a missing file changes nothing observable.
+func defaultConfig() config {
+	var c config
+	c.Listen.HTTP = ":8080"
+	c.Listen.HTTPS = ":8443"
+	c.Listen.TLS.Dir = "/etc/cmxweb/tls"
+	c.Listen.TLS.Cert = "tls.crt"
+	c.Listen.TLS.Key = "tls.key"
+
+	c.Kube.Namespace = kube.DefaultNamespace
+	c.Kube.Resync = kube.DefaultResync.String()
+
+	c.Auth.Mode = "oidc"
+	c.Auth.AuthMetrics = "none" // the Deployment's --auth-metrics=none
+	c.Auth.LocalEnabled = true
+	c.Auth.Local.SecretName = auth.DefaultLocalConfig().SecretName
+	oidc := auth.DefaultOIDCConfig()
+	c.Auth.OIDC.Issuer = oidc.Issuer
+	c.Auth.OIDC.AuthorizationURL = oidc.AuthorizationURL
+	c.Auth.OIDC.TokenURL = oidc.TokenURL
+	c.Auth.OIDC.UserInfoURL = oidc.UserInfoURL
+	c.Auth.OIDC.JWKSURL = oidc.JWKSURL
+	c.Auth.OIDC.Scopes = oidc.Scopes
+	c.Auth.OIDC.CAFile = "/etc/cmxweb/freeidp/freeidp-ca.pem"
+	c.Auth.OIDC.ClientID = "cmux-manager-web"
+
+	c.Prometheus.BaseURL = collector.DefaultConfig().BaseURL
+	c.Prometheus.Timeout = collector.DefaultConfig().Timeout.String()
+	c.Prometheus.Cache = collector.DefaultConfig().InstantTTL.String()
+
+	c.Log.Level = "info"
+	c.Log.Format = "json"
+	c.Log.Audit = true
+
+	c.Lease.Dir = "/var/lib/cmxweb/leases"
+	c.Lease.TTL = lease.DefaultConfig().TTL.String()
+	return c
+}
+
+// loadFile reads the ConfigMap's mounted file over defaults. An empty path means "no file"; a path
+// that names a missing file is an error rather than a silent default, because the manifest's
+// `args: --config /etc/cmxweb/config/config.yaml` pointing at nothing is deployment.md §10's row-4
+// failure and it should say so at startup.
+func loadFile(path string) (config, error) {
+	cfg := defaultConfig()
+	if path == "" {
+		return cfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cfg, fmt.Errorf("cmxweb: read config %s: %w", path, err)
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return cfg, fmt.Errorf("cmxweb: parse config %s: %w", path, err)
+	}
+	return cfg, nil
+}
+
+// applyEnv overlays the CMXW_* names deployment.md §8.1's table defines. The rule is mechanical —
+// `CMXW_` plus the upper-snake path of the key, `.` becoming `_` — and the table's seven rows are
+// implemented by name rather than by reflection so a typo in the doc and a typo in code are
+// distinguishable. The three kube credentials the manifest passes as env (CMXW_KUBE_API,
+// CMXW_KUBE_TOKEN_FILE, CMXW_KUBE_CA_FILE) are included: they are in the Deployment's `env:` block, so
+// a binary that ignored them would run against a different cluster than the manifest names.
+func applyEnv(cfg *config) {
+	set := func(env string, into *string) {
+		if v := os.Getenv(env); v != "" {
+			*into = v
+		}
+	}
+	set("CMXW_LISTEN_HTTP", &cfg.Listen.HTTP)
+	set("CMXW_LISTEN_HTTPS", &cfg.Listen.HTTPS)
+	set("CMXW_AUTH_MODE", &cfg.Auth.Mode)
+	set("CMXW_AUTH_METRICS", &cfg.Auth.AuthMetrics)
+	set("CMXW_AUTH_OIDC_ISSUER", &cfg.Auth.OIDC.Issuer)
+	set("CMXW_AUTH_OIDC_CLIENT_ID", &cfg.Auth.OIDC.ClientID)
+	set("CMXW_AUTH_OIDC_CA_FILE", &cfg.Auth.OIDC.CAFile)
+	set("CMXW_KUBE_NAMESPACE", &cfg.Kube.Namespace)
+	set("CMXW_KUBE_API", &cfg.Kube.API)
+	set("CMXW_KUBE_TOKEN_FILE", &cfg.Kube.TokenFile)
+	set("CMXW_KUBE_CA_FILE", &cfg.Kube.CAFile)
+	set("CMXW_KUBE_KUBECONFIG", &cfg.Kube.Kubeconfig)
+	set("CMXW_PROMETHEUS_BASE_URL", &cfg.Prometheus.BaseURL)
+	set("CMXW_LOG_LEVEL", &cfg.Log.Level)
+	set("CMXW_LOG_FORMAT", &cfg.Log.Format)
+	set("CMXW_LEASE_TTL", &cfg.Lease.TTL)
+}
+
+// load is the whole precedence chain for one run: defaults, then the file, then the env, then the
+// flags — in that order, in one function, so the chain has one implementation (deployment.md §8.1).
+//
+// The default --config path is the one exception worth stating: when the flag was never set and the
+// mounted file is simply absent (a laptop run, a unit test), the built-in defaults stand. A path the
+// operator typed that does not exist is an error — that is deployment.md §10's row-4 failure, and it
+// should say so at startup rather than serve a config nobody wrote.
+func (f serveFlags) load() (config, error) {
+	cfg, err := loadFile(f.Config)
+	if err != nil {
+		if f.Config == defaultConfigPath && errors.Is(err, os.ErrNotExist) {
+			cfg = defaultConfig()
+		} else {
+			return config{}, err
+		}
+	}
+	applyEnv(&cfg)
+	f.overlay(&cfg)
+	return cfg, nil
+}
+
+// overlay writes the flags' last word over the file and env values. Only set flags write: every flag
+// defaults to "" precisely so an unset one cannot outrank the ConfigMap with an empty string.
+func (f serveFlags) overlay(cfg *config) {
+	set := func(v string, into *string) {
+		if v != "" {
+			*into = v
+		}
+	}
+	set(f.HTTP, &cfg.Listen.HTTP)
+	set(f.HTTPS, &cfg.Listen.HTTPS)
+	set(f.Auth, &cfg.Auth.Mode)
+	set(f.AuthMetrics, &cfg.Auth.AuthMetrics)
+	set(f.OIDCCA, &cfg.Auth.OIDC.CAFile)
+	set(f.OIDCClientID, &cfg.Auth.OIDC.ClientID)
+}
+
+// ——— mapping to package configs ———
+//
+// These are the config file's only readers: every internal package's Config is built here, so a key in
+// the file reaches exactly one field somewhere and no package gets a value main.go invented.
+
+// logger builds the root logger every package derives its named loggers from.
+func (c config) logger() *slog.Logger { return logx.New(c.logConfig()) }
+
+// parseInt backs the bare-integer form of a duration ("5" meaning 5s); it exists as a named helper so
+// parseDuration's two parser branches read as intent rather than as stdlib plumbing.
+func parseInt(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
+
+// logConfig exposes the log block as logx.Config (the type alias keeps main.go from importing two
+// spellings of the same struct).
+func (c config) logConfig() logx.Config {
+	return logx.Config{Level: c.Log.Level, Format: c.Log.Format, Audit: c.Log.Audit}
+}
+
+// kubeConfig maps the kube block, parsing the resync string.
+func (c config) kubeConfig() (kube.Config, error) {
+	resync, err := parseDuration(c.Kube.Resync, kube.DefaultResync)
+	if err != nil {
+		return kube.Config{}, fmt.Errorf("cmxweb: kube.resync: %w", err)
+	}
+	return kube.Config{
+		Namespace:  c.Kube.Namespace,
+		API:        c.Kube.API,
+		TokenFile:  c.Kube.TokenFile,
+		CAFile:     c.Kube.CAFile,
+		Kubeconfig: c.Kube.Kubeconfig,
+		Resync:     resync,
+	}, nil
+}
+
+// authConfig maps the auth block plus the resolved token store. The two mode strings arrive already
+// resolved (flag > env > file happened in loadFile/applyEnv/flags.applyTo), and auth.New validates them
+// — an invalid mode is a startup error there, which is what api.md §2.1 requires.
+func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore, logger *slog.Logger) auth.Config {
+	oidcCfg := auth.OIDCConfig{
+		Issuer:           c.Auth.OIDC.Issuer,
+		AuthorizationURL: c.Auth.OIDC.AuthorizationURL,
+		TokenURL:         c.Auth.OIDC.TokenURL,
+		UserInfoURL:      c.Auth.OIDC.UserInfoURL,
+		JWKSURL:          c.Auth.OIDC.JWKSURL,
+		ClientID:         c.Auth.OIDC.ClientID,
+		CABundle:         c.Auth.OIDC.CAFile,
+		RedirectURL:      redirectURL(c.Auth.OIDC.RedirectBase),
+		Scopes:           c.Auth.OIDC.Scopes,
+	}
+	localCfg := auth.LocalConfig{
+		SecretName:    c.Auth.Local.SecretName,
+		MaxAttempts:   auth.DefaultLocalConfig().MaxAttempts,
+		AttemptWindow: auth.DefaultLocalConfig().AttemptWindow,
+	}
+	return auth.Config{
+		Auth:        appMode,
+		AuthMetrics: metricsMode,
+		OIDC:        oidcCfg,
+		Local:       localCfg,
+		Tokens:      tokens,
+		Logger:      logger,
+	}
+}
+
+// collectorConfig maps the prometheus block. The namespace comes from the kube block so the metrics and
+// the cache describe the same scope — collector.Config's own doc comment asks for exactly that.
+func (c config) collectorConfig(logger *slog.Logger) (collector.Config, error) {
+	base := collector.DefaultConfig()
+	timeout, err := parseDuration(c.Prometheus.Timeout, base.Timeout)
+	if err != nil {
+		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.timeout: %w", err)
+	}
+	cache, err := parseDuration(c.Prometheus.Cache, base.InstantTTL)
+	if err != nil {
+		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.cache: %w", err)
+	}
+	return collector.Config{
+		BaseURL:    c.Prometheus.BaseURL,
+		Namespace:  c.Kube.Namespace,
+		Timeout:    timeout,
+		InstantTTL: cache,
+		// data-flow.md §5 gives a range query a longer life than an instant one; the file has one
+		// `cache` key, so the range TTL keeps collector's own default rather than inheriting a value
+		// written for the instant form. The file/code gap is in FOLLOW-UPS.
+		RangeTTL:  base.RangeTTL,
+		Allowlist: base.Allowlist,
+		Logger:    logger,
+	}, nil
+}
+
+// leaseConfig maps the lease block plus the --lease-rotation-grace flag the manifest's flag set includes.
+func (c config) leaseConfig(rotationGrace string, logger *slog.Logger) (lease.Config, error) {
+	base := lease.DefaultConfig()
+	ttl, err := parseDuration(c.Lease.TTL, base.TTL)
+	if err != nil {
+		return lease.Config{}, fmt.Errorf("cmxweb: lease.ttl: %w", err)
+	}
+	grace, err := parseDuration(rotationGrace, base.RotationGrace)
+	if err != nil {
+		return lease.Config{}, fmt.Errorf("cmxweb: lease-rotation-grace: %w", err)
+	}
+	return lease.Config{TTL: ttl, MaxTTL: base.MaxTTL, RotationGrace: grace, Logger: logger}, nil
+}
+
+// storeConfig maps the v1 store: the in-memory driver, with the Postgres fields carried so M3's
+// Postgres branch needs no new plumbing in main.go.
+func (c config) storeConfig(logger *slog.Logger) store.Config {
+	return store.Config{Driver: store.DriverMemory, Logger: logger}
+}
+
+// ——— helpers ———
+
+// parseDuration reads a duration off the config surface, falling back to def when the value is empty.
+// An unparseable value is an error naming the value, not a silent default: a typo'd `resync: 30ss`
+// changing a pod's resync period is invisible otherwise.
+func parseDuration(s string, def time.Duration) (time.Duration, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return def, nil
+	}
+	// A bare integer is seconds (the shape Prometheus and the sibling repo both accept); Go's own
+	// parser needs a unit suffix, and a config that says `timeout: 5` meaning 5s should not fail.
+	if secs, err := parseInt(s); err == nil {
+		return time.Duration(secs) * time.Second, nil
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a duration (want 30s, 5m, 12h)", s)
+	}
+	return d, nil
+}
+
+// redirectURL turns the `redirect_base` the manifest carries into the absolute callback URL the OIDC
+// client registers. An empty base leaves the field empty so auth.OIDCRP falls back to the request's own
+// origin — the right answer for a deploy that does not know its hostname yet.
+func redirectURL(base string) string {
+	if base == "" {
+		return ""
+	}
+	return strings.TrimSuffix(base, "/") + "/login/callback"
+}

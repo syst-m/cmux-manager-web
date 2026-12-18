@@ -1,8 +1,8 @@
 package collector
 
-// queries.go is the allowlist content: one entry per metric family in observability.md §1.2 plus
-// the five non-app series observability.md §3.1's panels 4, 5, 16, 17 and 18 read from cadvisor and
-// kube-state-metrics.
+// DefaultAllowlist is the allowlist content — this file, queries.go: one entry per metric family in
+// observability.md §1.2 plus the five non-app series observability.md §3.1's panels 4, 5, 16, 17 and
+// 18 read from cadvisor and kube-state-metrics.
 //
 // Two things about the expressions are load-bearing:
 //

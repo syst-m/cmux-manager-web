@@ -3,6 +3,7 @@ package auth
 import (
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 )
 
@@ -77,6 +78,13 @@ func Default() Table {
 		{Method: "", Path: "/", Group: GroupApp},
 		{Method: "", Path: "/assets/*", Group: GroupApp},
 
+		// The embedded spec itself (WP6 contract 1: "Serve api.OpenAPIYAML at the path api.md
+		// specifies"). api.md names no such path — the gap is recorded in the WP6 FOLLOW-UPS — so the
+		// path here is the one the repo's own layout implies, api/openapi.yaml served from its own
+		// filename. It sits in the app group rather than the open one: §2.1's open set is a closed
+		// list of six routes and adding a seventh would edit the spec in code.
+		{Method: http.MethodGet, Path: "/api/openapi.yaml", Group: GroupApp},
+
 		// --- app: auth ---------------------------------------------------------------------
 		// POST /api/v1/login/local establishes the credential, so it cannot require one.
 		{Method: http.MethodPost, Path: "/api/v1/login/local", Group: GroupApp},
@@ -135,12 +143,64 @@ func Default() Table {
 }
 
 // MuxPattern renders the row as a net/http pattern: "GET /api/v1/sessions", or the bare path when
-// the row constrains no method.
+// the row constrains no method. The path goes through muxPath, which is where the two spec-vs-grammar
+// translations live; the row itself keeps the spec's spelling so the table stays the spec's mirror
+// (which is what internal/api's router test asserts against).
 func MuxPattern(r Route) string {
+	p := muxPath(r.Path)
 	if r.Method == "" {
-		return r.Path
+		return p
 	}
-	return r.Method + " " + r.Path
+	return r.Method + " " + p
+}
+
+// muxPath is a row's path in the form ServeMux accepts, and the single place the spec's spelling is
+// translated into Go's grammar. Two rewrites are needed and both are documented here rather than
+// scattered over the router:
+//
+//  1. a `{name}:verb` segment is cut back to `{name}`. Go's grammar requires a wildcard to fill its
+//     whole segment, so the spec's /api/v1/leases/{leaseId}:revoke and
+//     /api/v1/sessions/{id}/secrets/{key}:reveal (api.md §1.1's `:verb` shape) are not patterns at all
+//     and ServeMux.Handle panics on them; the URL cannot be registered literally either, because braces
+//     are never literal. The verb then arrives inside the captured value — the mux matches
+//     /api/v1/leases/abc:revoke with leaseId="abc:revoke" — and api's pathParam/pathValueAction split
+//     it back apart.
+//  2. a trailing `/*` becomes Go's subtree form `/`. `/*` is the spelling the repo's docs and every
+//     pre-1.22 router use, but in Go 1.22's grammar the `*` is only valid as the final segment of a
+//     rooted subtree written with a trailing slash: `/assets/*` is a pattern whose last segment is the
+//     literal `*`, so it matches the single path "/assets/*" and nothing else (checked against
+//     net/http.ServeMux, which served 404 for /assets/index.css while `/assets/` served it).
+//
+// Every other path is returned unchanged.
+func muxPath(path string) string {
+	path = stripCustomMethod(path)
+	if strings.HasSuffix(path, "/*") {
+		path = strings.TrimSuffix(path, "*") // "/assets/*" → "/assets/"
+	}
+	return path
+}
+
+// stripCustomMethod cuts a `{name}:verb` segment back to `{name}` and leaves every other segment
+// alone: a well-formed wildcard already ends at its brace, a plain literal has no brace to end at,
+// and a segment like `{name}x` is left as it is so the mux reports it as the invalid pattern it is
+// instead of silently rewriting a path nobody specified.
+func stripCustomMethod(path string) string {
+	segs := strings.Split(path, "/")
+	changed := false
+	for i, seg := range segs {
+		if !strings.HasPrefix(seg, "{") || strings.HasSuffix(seg, "}") {
+			continue
+		}
+		end := strings.Index(seg, "}")
+		if end < 0 || !strings.Contains(seg[end:], ":") {
+			continue
+		}
+		segs[i], changed = seg[:end+1], true
+	}
+	if !changed {
+		return path
+	}
+	return strings.Join(segs, "/")
 }
 
 // Lookup returns the row a request matched. The bool is false for a path the table does not
@@ -169,14 +229,25 @@ func (t Table) GroupFor(method, path string) (Group, bool) {
 }
 
 // matchPath reports whether an actual request path matches one pattern: exact, a {name} segment
-// (any single non-empty segment), or a trailing /* subtree.
+// (any single non-empty segment), or a trailing-slash subtree.
+//
+// The pattern goes through muxPath first, so Lookup answers the same question the mux does: for the
+// spec's /api/v1/leases/{leaseId}:revoke the registered pattern is /api/v1/leases/{leaseId}
+// (MuxPattern's documented translation), and matching the spec's spelling segment-for-segment would
+// compare `{leaseId}:revoke` against `abc:revoke` and report a route the router does serve as missing.
 func matchPath(pattern, path string) bool {
+	pattern = muxPath(pattern)
 	if pattern == path {
 		return true
 	}
-	if strings.HasSuffix(pattern, "/*") {
-		base := strings.TrimSuffix(pattern, "*") // "/assets/"
-		return path == strings.TrimSuffix(base, "/") || strings.HasPrefix(path, base)
+	if strings.HasSuffix(pattern, "/") {
+		// A rooted subtree: Go's `/assets/` matches every path under /assets/. The `len > 1` guard is
+		// the one place the table is deliberately narrower than the mux: Go's `/` is the global
+		// catch-all, but the table's `/` row is the SPA shell, and letting it match
+		// /api/v1/version would make Lookup answer the shell's row (no role) for an endpoint that has
+		// its own row and its own role. The mux still routes those paths — to `/`, whose handler
+		// answers them — and auth.RouteError is what turns that into a 404 instead of a 500.
+		return len(pattern) > 1 && strings.HasPrefix(path, pattern)
 	}
 	ps := strings.Split(strings.Trim(pattern, "/"), "/")
 	ss := strings.Split(strings.Trim(path, "/"), "/")
@@ -203,17 +274,36 @@ func matchPath(pattern, path string) bool {
 // is a handler with no row. That is the M3 contract — add an endpoint to the spec, add the row and
 // the handler, and the router fails loudly if either is missing. The alternative is a 404 that looks
 // like a routing bug.
+//
+// Two rows may share one pattern — POST …/{leaseId}:revoke and …:rotate both normalise to
+// POST /api/v1/leases/{leaseId} (MuxPattern), and ServeMux panics if a pattern is registered twice —
+// but only when both resolve to the same handler. That is what separates the documented dispatcher
+// (api's handleLeaseAction, which serves both spec paths) from a route that quietly lost its handler.
 func (t Table) Register(mux *http.ServeMux, handlers map[string]http.Handler) error {
 	if mux == nil {
 		return fmt.Errorf("auth: Register called with a nil ServeMux")
 	}
+	installed := make(map[string]uintptr, len(t))
 	for _, r := range t {
 		key := MuxPattern(r)
 		h, ok := handlers[key]
 		if !ok || h == nil {
 			return fmt.Errorf("auth: route %s (group %s) has no handler", key, r.Group)
 		}
+		if prev, shared := installed[key]; shared {
+			if cur := handlerPtr(h); cur != prev {
+				return fmt.Errorf("auth: pattern %s is registered twice with different handlers (row %s %s and an earlier row)",
+					key, r.Method, r.Path)
+			}
+			continue // a shared pattern, one handler: register it once.
+		}
+		installed[key] = handlerPtr(h)
 		mux.Handle(key, h)
 	}
 	return nil
 }
+
+// handlerPtr is a func value's code address — the only identity Go gives a func, since func values
+// are not comparable. Register uses it to tell "two rows, one dispatcher" from "two rows, two
+// handlers", which the type system cannot express.
+func handlerPtr(h http.Handler) uintptr { return reflect.ValueOf(h).Pointer() }

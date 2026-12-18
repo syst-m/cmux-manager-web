@@ -161,7 +161,7 @@ func (l *MemoryLeases) Sessions(_ context.Context) []string {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	seen := map[string]bool{}
-	var out []string
+	out := make([]string, 0, len(l.byID))
 	for _, doc := range l.byID {
 		if seen[doc.SessionID] {
 			continue

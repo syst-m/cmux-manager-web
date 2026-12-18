@@ -143,6 +143,12 @@ func (e *PermissionError) Error() string {
 
 // AuthError is the 401 half: no credentials, an expired cookie, a bad Bearer token, or a missing
 // CSRF header (api.md §2.5-2.6). Cause is for the log line and never part of the wire contract.
+//
+// The name stutters — revive would call it auth.Error — but auth.AuthError is what every call site in
+// this repo and the docs' error table already say, so it stays and the rule is silenced for the
+// declaration rather than the name being changed under M3.
+//
+//nolint:revive // the name is the contract here, not the style rule; see the note above.
 type AuthError struct {
 	Cause string
 }
@@ -165,8 +171,32 @@ var ErrUnauthenticated = &AuthError{Cause: "unauthenticated"}
 // 401: the caller is authenticated, the request shape is the problem.
 var ErrCSRF = &AuthError{Cause: "missing X-Cmxweb header on a cookie-authenticated write"}
 
-// Status maps an auth error onto the HTTP status api.md §1.3's table assigns it.
+// RouteError reports a request path the table has no row for. api.md §1.3 makes it a 404 `not_found`
+// and not an auth decision — the mux routed the request, the table just has nothing to say about it —
+// so Middleware hands the request to the handler the mux chose instead of writing an auth body.
+//
+// It is a type and not a plain fmt.Errorf so the two callers that need to branch on it can: Status and
+// Code below (404/not_found instead of 500/internal) and Middleware (pass through). The case is not
+// exotic: Go's `/` pattern is the global catch-all, so every path the table does not describe still
+// reaches a handler — the SPA shell, which is the right answer for /sessions/foo and, through
+// handleSPA's /api/ branch, for a typo'd endpoint.
+type RouteError struct {
+	Method string
+	Path   string
+}
+
+func (e *RouteError) Error() string {
+	return fmt.Sprintf("auth: no table row for %s %s", e.Method, e.Path)
+}
+
+// Status maps an auth error onto the HTTP status api.md §1.3's table assigns it: 404 for a path with
+// no route (RouteError), 403 for a role or CSRF failure, 401 for everything else the authenticator
+// rejects, and 500 for a non-auth error that arrived here by mistake.
 func Status(err error) int {
+	var re *RouteError
+	if errors.As(err, &re) {
+		return http.StatusNotFound
+	}
 	var pe *PermissionError
 	if errors.As(err, &pe) {
 		return http.StatusForbidden
@@ -183,6 +213,10 @@ func Status(err error) int {
 
 // Code maps an auth error onto the api.md §1.3 machine-readable error code.
 func Code(err error) string {
+	var re *RouteError
+	if errors.As(err, &re) {
+		return "not_found"
+	}
 	var pe *PermissionError
 	if errors.As(err, &pe) {
 		return "forbidden"
@@ -295,6 +329,15 @@ func (a *Authenticator) Middleware(group Group, next http.Handler) http.Handler 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sub, err := a.AuthenticateGroup(group, r)
 		if err != nil {
+			// A path with no table row is a routing answer, not an auth one (auth.RouteError): the mux
+			// already picked a handler for it, so that handler answers — handleSPA's JSON 404 for a
+			// typo'd /api/v1 path, the shell for a client-side route — instead of the gate inventing a
+			// body for a request it was only asked to gate.
+			var unrouted *RouteError
+			if errors.As(err, &unrouted) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			a.WriteError(w, r, err)
 			return
 		}
@@ -315,9 +358,10 @@ func (a *Authenticator) AuthenticateGroup(group Group, r *http.Request) (Subject
 	}
 	route, ok := a.Table.Lookup(r.Method, r.URL.Path)
 	if !ok {
-		// The mux already rejected the path; reachable only when mux and table disagree, which
-		// Register turns into a startup error.
-		return Subject{}, fmt.Errorf("auth: no table row for %s %s", r.Method, r.URL.Path)
+		// The mux routed the request — to a {name} wildcard, a subtree, or the `/` catch-all — but the
+		// table describes no row for it. RouteError is the 404-shaped form; Middleware hands the request
+		// to the handler the mux chose rather than answering for it.
+		return Subject{}, &RouteError{Method: r.Method, Path: r.URL.Path}
 	}
 	sub, err := a.authenticate(mode, r)
 	if err != nil {
