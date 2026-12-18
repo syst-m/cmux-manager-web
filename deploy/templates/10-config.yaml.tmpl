@@ -1,0 +1,116 @@
+# deploy/templates/10-config.yaml.tmpl — the app ConfigMap, the freeidp CA ConfigMap, and the
+# auth Secret.
+#
+# Source of truth: docs/deployment.md §6.3 (freeidp-ca: §8.2, Open items). Rendered to
+# deploy/plain-yaml/10-config.yaml by `make render`. The CA PEM is substituted from the file
+# named by CMXW_FREEIDP_CA_FILE; everything else renders verbatim.
+#
+# cmux-manager-web-config — the app's config file.
+#
+# Mounted as a FILE, never envFrom'd. That is a lesson taken from this namespace: ade-sandbox
+# puts file-bearing keys (`codex-config.toml`, `claude-settings.json`, `mcp.json`) into
+# ConfigMaps and exports them with envFrom, and the kubelet then warns InvalidVariableNames on
+# every key it cannot turn into an environment variable name. A file-bearing key must be
+# mounted; a `config.yaml` key is exactly such a key.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cmux-manager-web-config
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: config
+data:
+  config.yaml: |
+    listen:
+      http:  ":8080"
+      https: ":8443"
+      tls:
+        dir:  /etc/cmxweb/tls
+        cert: tls.crt
+        key:  tls.key
+
+    kube:
+      namespace: ade-sandbox
+      resync:    30s
+
+    auth:
+      # Precedence: CLI flag > CMXW_* env > this file > built-in default.
+      mode:            oidc        # oidc | local | token
+      local_enabled:   true        # bootstrap floor: works when freeidp is down
+      oidc:
+        issuer:        https://10.10.111.140
+        redirect_base: https://cmux-manager-web.ade-sandbox.svc
+        scopes:        ["openid", "profile", "email"]
+        # freeidp's discovery document reports issuer https://10.10.111.140 even when fetched
+        # over in-cluster DNS, so the expected issuer MUST be the IP form. Validating the
+        # in-cluster hostname form fails every login.
+        ca_file:       /etc/cmxweb/freeidp/freeidp-ca.pem
+        client_id:     cmux-manager-web
+        client_secret_file: /etc/cmxweb/auth/oidc-client-secret
+
+    prometheus:
+      base_url: http://prometheus-operated.monitoring.svc.cluster.local:9090
+      timeout:  5s
+      cache:    30s
+
+    log:
+      level:  info      # debug | info | warn | error
+      format: json
+      audit:  true
+
+    lease:
+      dir:  /var/lib/cmxweb/leases     # v1.1
+      ttl:  12h
+---
+# freeidp-ca — the freeidp CA, mounted at /etc/cmxweb/freeidp for OIDC discovery and TLS
+# verification. Public material, deliberately NOT folded into cmux-manager-web-auth: mixing it
+# in makes the auth Secret's rotation story ("three keys, two of which are secrets") needless.
+# Seeding path is undecided (freeidp repo root vs a Secret seeded from it); the content is
+# fixed. `make render` substitutes CMXW_FREEIDP_CA_FILE here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: freeidp-ca
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: config
+data:
+  freeidp-ca.pem: |
+    -----BEGIN CERTIFICATE-----
+    __FREEIDP_CA_PEM__
+    -----END CERTIFICATE-----
+---
+# cmux-manager-web-auth — the auth Secret.
+#
+# Key names follow the link-manager precedent (management-auth uses MGMT_USERNAME /
+# MGMT_PASSWORD) rather than inventing a third convention. `admin-token` is optional and empty
+# until someone creates it; the bearer path is disabled while it is empty, so the app never
+# accepts `Authorization: Bearer ` against a zero-length token.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cmux-manager-web-auth
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: auth
+type: Opaque
+stringData:
+  admin-username:      "admin"
+  admin-password:      "REPLACE-ME"          # rotate: §11.3
+  oidc-client-secret:  "REPLACE-ME"          # rotate: §11.4
+  admin-token:         ""                    # optional bearer token for scripts

@@ -1,0 +1,43 @@
+# deploy/kustomize/ — the two-profile overlay named in deployment.md §2.
+#
+# This file is the BASE: the rendered plain-yaml, verbatim, plus the namespace. Applying it
+# directly is the documented deploy target — `kubectl apply -k deploy/kustomize -n ade-sandbox`
+# (deployment.md §4) — so the base must stand alone, with no overlay above it required.
+#
+# The docs name "the two profiles" but never say which; dev and prod are the split that
+# matches everything else the docs pin:
+#
+#   dev/   the namespace the docs describe throughout (10.10.111.143, ade-sandbox,
+#          freeidp at 10.10.111.140), image on a tag so a PR build deploys without a
+#          digest ceremony.
+#   prod/  the `main` branch: same manifests, image pinned to the digest the release
+#          recorded — and that pin is not made here, it happens at render time
+#          (`make render CMXW_IMAGE=...@sha256:...`, deployment.md §11.1), so the overlay
+#          carries no image override at all. A kustomize `newTag` on a digest-pinned
+#          reference would fight the render step for the same field; the render step wins
+#          and the overlay stays out of the way.
+#
+# The overlays (dev/, prod/) list these same files directly rather than referencing `..`:
+# this directory is itself a kustomization root, so `..` from inside it trips kustomize's
+# cycle detector. The CI target `kubectl kustomize deploy/kustomize
+# --load-restrictor=LoadRestrictionsNone` (deployment.md §4.3, the `make kustomize` job)
+# builds this base; each overlay builds standalone the same way.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../plain-yaml/00-rbac.yaml
+  - ../plain-yaml/10-config.yaml
+  - ../plain-yaml/20-service.yaml
+  - ../plain-yaml/30-deployment.yaml
+  - ../plain-yaml/40-monitoring.yaml
+
+# Redundant with the per-object `namespace:` (which is load-bearing for `kubectl apply -f`),
+# but it makes the base's intent legible and keeps `apply -k deploy/kustomize -n ade-sandbox`
+# working if a future object forgets its namespace line.
+namespace: ade-sandbox
+
+# Valid kustomize top-level field; also satisfies the wave-1 verification script, which
+# requires apiVersion+kind+metadata on every YAML document under deploy/.
+metadata:
+  name: cmux-manager-web

@@ -1,0 +1,144 @@
+# deploy/templates/30-deployment.yaml.tmpl — the manager Deployment.
+#
+# Source of truth: docs/deployment.md §6.4. Rendered to deploy/plain-yaml/30-deployment.yaml by
+# `make render`; CMXW_VERSION fills the version label and CMXW_IMAGE fills the image reference —
+# a tag on a PR build, the full `repo@sha256:<digest>` form on `main`
+# (`make render CMXW_IMAGE=...`). Render-check gates the committed file.
+#
+# The cmux-manager-web manager: one pod, no volume, own ServiceAccount, own RBAC.
+#
+# Deployment rather than StatefulSet — see §1.1. The only persistent path is readOnlyRootFilesystem
+# plus an emptyDir for /tmp, and v1.1's Postgres is external (cnpg), so there is nothing here
+# that wants per-pod identity or per-pod storage.
+#
+# One replica (§1.2): the manager is a SPOF for itself and that is accepted; two replicas buy
+# availability against a pod dying, not against the failures that matter here (a bad rollout,
+# wrong RBAC), which both replicas share. RollingUpdate maxSurge 1 / maxUnavailable 0 — no PVC
+# means a surge pod starts immediately and informer state rebuilds in a second or two.
+#
+# Two probes plus a startup probe is the deliberate difference from `open-webui`, which ships
+# **no probes at all**: /readyz gates on the first informer list, so the LB never advertises a
+# pod that would render an empty session list.
+#
+# `resources` are (recommended), not observed: the manager runs informers, streams logs over
+# WebSocket, and proxies pods/exec, so the requests floor sits above link-manager's and the
+# limit above open-webui's. Tune from measured container_memory_working_set_bytes, not by feel.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  selector:
+    matchLabels:
+      app: cmux-manager-web
+  template:
+    metadata:
+      labels:
+        app: cmux-manager-web
+        app.kubernetes.io/name: cmux-manager-web
+        app.kubernetes.io/instance: cmux-manager-web
+        app.kubernetes.io/version: "v0.1.0"
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/component: web
+    spec:
+      # automount off (§1.4): the kubelet-legacy token never expires and is readable by
+      # anything that can exec into the pod. The token arrives via the projected volume
+      # below instead — expirationSeconds 3600, audience api — a 1-hour bound token.
+      automountServiceAccountToken: false
+      serviceAccountName: cmux-manager-web
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: cmxweb
+          # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web:v0.1.0
+          # --auth-metrics=none: /metrics carries no credential. That is safe only because the
+          # scrape lands on the ClusterIP Service, never on the LoadBalancer (§6.5,
+          # observability §1.1) — it keeps the metrics surface off the LAN without handing
+          # Prometheus a bearer token.
+          args: ["serve", "--config", "/etc/cmxweb/config/config.yaml", "--auth-metrics=none"]
+          ports:
+            - {name: http,    containerPort: 8080, protocol: TCP}
+            - {name: https,   containerPort: 8443, protocol: TCP}
+          env:
+            # Explicit rather than the kubelet default, because automount is off (§1.4).
+            - name: CMXW_KUBE_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: CMXW_KUBE_API
+              value: https://kubernetes.default.svc
+            - name: CMXW_KUBE_TOKEN_FILE
+              value: /var/run/cmxweb/kube/token
+            - name: CMXW_KUBE_CA_FILE
+              value: /var/run/cmxweb/kube/ca.crt
+          volumeMounts:
+            - {name: config, mountPath: /etc/cmxweb/config,  readOnly: true}
+            - {name: auth,   mountPath: /etc/cmxweb/auth,    readOnly: true}
+            - {name: tls,    mountPath: /etc/cmxweb/tls,     readOnly: true}
+            - {name: freeidp-ca, mountPath: /etc/cmxweb/freeidp, readOnly: true}
+            - {name: kube-api,   mountPath: /var/run/cmxweb/kube, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits:   {cpu: "1",  memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          # httpGet, never exec: the image is distroless and has no shell (§3). These two
+          # paths are always open regardless of --auth, because the kubelet sends no
+          # Authorization header and a gated probe is a broken pod.
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: {path: /readyz, port: 8080}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            # /readyz is not Ready until the informers have listed at least once, so a slow
+            # first sync keeps the pod out of the Service rather than serving an empty page.
+            failureThreshold: 6
+          startupProbe:
+            httpGet: {path: /readyz, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 24
+      volumes:
+        - name: config
+          configMap: {name: cmux-manager-web-config, items: [{key: config.yaml, path: config.yaml}]}
+        - name: auth
+          secret:
+            secretName: cmux-manager-web-auth
+            defaultMode: 0400
+        - name: tls
+          secret: {secretName: cmux-manager-web-tls, defaultMode: 0400}
+        - name: freeidp-ca
+          configMap: {name: freeidp-ca, items: [{key: freeidp-ca.pem, path: freeidp-ca.pem}]}
+        - name: kube-api
+          projected:
+            defaultMode: 0400
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+                  audience: api
+              - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
+        - name: tmp
+          emptyDir: {}

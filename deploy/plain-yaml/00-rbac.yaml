@@ -1,0 +1,126 @@
+# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, Role, RoleBinding.
+#
+# Source of truth: docs/deployment.md §6.2. Rendered to deploy/plain-yaml/00-rbac.yaml by
+# `make render` (scripts/render-manifests.py), which substitutes four render inputs:
+# CMXW_VERSION (→ app.kubernetes.io/version), CMXW_IMAGE, CMXW_LB_IP and
+# CMXW_FREEIDP_CA_FILE (see docs/deployment.md §4). Only this file's version label moves; the
+# others never appear here. The rendered file is committed; `make render-check` fails when a
+# template edit is committed without re-rendering.
+#
+# ServiceAccount + Role + RoleBinding for the cmux-manager-web manager.
+#
+# The manager gets its OWN identity rather than borrowing serviceaccount/cmux-dev, which the
+# pod it would otherwise run beside already has. Three reasons, in the order they matter:
+#
+#   1. Least privilege. cmux-dev's Role today is namespaced *.* [*] in ade-sandbox PLUS
+#      cluster-level clusterroles, clusterrolebindings and clusterissuers.cert-manager.io on
+#      [get list watch create update patch]. The manager needs none of that cluster surface.
+#      Borrowing the identity means the manager's compromise inherits cert-manager and
+#      ClusterRoleBinding *write* — the difference between "can patch a StatefulSet" and
+#      "can escalate to cluster-admin by rebinding a ClusterRole".
+#   2. Separate blast radius. Two identities means either can be tightened independently.
+#      When the manager grows an RBAC need the v1.1 wizard will create (it will want
+#      *services*, *endpoints*, possibly *events.k8s.io*), the edit lands on a Role that
+#      exists only for the manager and does not quietly widen the sandbox pod's.
+#   3. Attribution. Every audit record for a restart, a scale, a key rotation or an exec
+#      carries the acting user. With a borrowed identity the manager and cmuxd-remote share
+#      one `user`, and the audit log cannot tell "the operator restarted the sandbox" apart
+#      from "the manager restarted the sandbox". Its own SA makes `user.username` say which.
+#
+# automountServiceAccountToken is false on the Deployment (§1.4); the token arrives through the
+# explicit projected volume there describes, so it is a 1-hour bound token, not the kubelet
+# default.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+---
+# Role for the cmux-manager-web manager, namespaced to ade-sandbox.
+#
+# Read verbs cover the inventory, health, config-drift and log views. The write verbs are the
+# small allowlist plan.md Q3 settles:
+#
+#   pods/log (get)          the live-log viewer and the terminal's history pane
+#   pods/exec (create)      the browser terminal. THE dangerous one — exec runs arbitrary
+#                           commands in a peer pod, so it is role-gated in the app and every
+#                           use is audited ([observability](observability.md#6-telemetry-beyond-metrics))
+#   pods (delete)           restart. Under a StatefulSet there is nothing meaningful to patch
+#                           on the pod itself; the controller recreates whatever you delete.
+#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys
+#   statefulsets (patch)    the roll action — rewrite the image and the annotations
+#   statefulsets/scale      hibernate / wake, replicas 1 -> 0 -> 1. A separate rule because
+#                           the scale subresource is not covered by `statefulsets: patch`.
+#
+# Deliberately absent: `deployments`, `daemonsets`, `jobs`, `nodes`, `namespaces`,
+# `clusterroles`, `clusterrolebindings`, `certificates`. The manager does not create the
+# Certificate (cert-manager does, from §6.5) and it does not list nodes in v1 — `kubectl get
+# nodes` is Forbidden for the current identity today and nothing in v1 needs it; the node
+# name comes from pod spec.nodeName. v2 widens this by namespace opt-in label, not by going
+# cluster-wide.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "events", "persistentvolumeclaims",
+                "configmaps", "secrets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["apps"]
+    resources: ["statefulsets/scale"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+roleRef:
+  # No version in the group: the API server rejects `rbac.authorization.k8s.io/v1` here
+  # ("roleRef.apiGroup: Unsupported value") — the §6.2 block in the doc carries the version
+  # and is wrong; the fix was found by the wave-1 server dry-run and stays fixed here.
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cmux-manager-web
+subjects:
+  - kind: ServiceAccount
+    name: cmux-manager-web
+    namespace: ade-sandbox
