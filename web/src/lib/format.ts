@@ -9,7 +9,7 @@ export function compact(n: number): string {
   const abs = Math.abs(n);
   if (abs < 1000) return n.toLocaleString('en-US');
   if (abs < 1_000_000) return `${trim1(n / 1000)}K`;
-  if (abs < 1_000_000_000) return `$${trim1(n / 1_000_000)}M`;
+  if (abs < 1_000_000_000) return `${trim1(n / 1_000_000)}M`;
   return trim1(n / 1_000_000_000) + 'B';
 }
 
