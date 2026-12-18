@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Needs attention (mobile, light)</title>
+<link rel="stylesheet" href="mockups.css">
+</head>
+<body>
+<div class="phone-stage">
+
+  <div class="phone">
+    <div class="notch"></div>
+    <div class="phone-screen">
+
+      <div class="m-topbar">
+        <div class="brand">
+          <div class="mark">cm</div>
+          <div class="brand-name">cmux</div>
+        </div>
+        <a class="icon-btn" href="#">⋯</a>
+      </div>
+
+      <div class="m-body">
+        <div style="display:flex;align-items:center;gap:var(--s-3)">
+          <div class="m-title">Needs attention</div>
+          <button class="btn btn-sm btn-ghost" style="margin-left:auto">Mark read</button>
+        </div>
+
+        <!-- same inbox as overview-desktop.html, four rows — "All 4" per the mobile overview -->
+        <div class="inbox">
+          <div class="inbox-row">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="who">orca-dev-0</span>
+            <span class="what">idle 2h — waiting on a tool approval</span>
+            <span class="when">2h 14m</span>
+            <a class="btn btn-sm btn-ghost" href="terminal.html">Open</a>
+          </div>
+          <div class="inbox-row">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="who">brave-otter-0</span>
+            <span class="what">claude — needs input since 14:02</span>
+            <span class="when">1d 3h</span>
+            <a class="btn btn-sm btn-ghost" href="terminal.html">Open</a>
+          </div>
+          <div class="inbox-row">
+            <span class="dot dot-failed"><span class="glyph"></span></span>
+            <span class="who">orca-dev-0</span>
+            <span class="what">image drift — running v1.4.1, desired v1.4.3</span>
+            <span class="when">3d</span>
+            <a class="btn btn-sm btn-ghost" href="machine-desktop.html">Open</a>
+          </div>
+          <div class="inbox-row">
+            <span class="dot dot-failed"><span class="glyph"></span></span>
+            <span class="who">cmux-dev-0</span>
+            <span class="what">config drift — BUN_VERSION 1.4.1 on pod, 1.4.2 in ConfigMap</span>
+            <span class="when">3d</span>
+            <a class="btn btn-sm btn-ghost" href="config-desktop.html">Open</a>
+          </div>
+        </div>
+      </div>
+
+      <nav class="tabbar">
+        <a href="overview-mobile.html"><span class="ico">◧</span>Overview</a>
+        <a href="overview-mobile.html"><span class="ico">▤</span>Machines</a>
+        <a href="attention-mobile.html" aria-current="page"><span class="ico">⚠<span class="badge">2</span></span>Attention</a>
+        <a href="overview-mobile.html"><span class="ico">◐</span>You</a>
+      </nav>
+
+    </div>
+  </div>
+
+  <div class="mockup-note inline">mockup · Needs attention · 390px · light<button class="theme-toggle">Light</button></div>
+</div>
+<script src="mockups.js"></script>
+</body>
+</html>
