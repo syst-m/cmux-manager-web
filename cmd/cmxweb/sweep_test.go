@@ -201,6 +201,14 @@ func TestLeaseSweepExpiresLeasePastDeadline(t *testing.T) {
 		t.Errorf("state after the sweep = %q, want expired (api.md §8.2: expiry is a state transition, not inferred at read time)", got.State)
 	}
 
+	// Poll the log rather than the store: runLeaseSweep's Expire commits the state change to the
+	// store before it returns, and the "lease sweep" line is written after it returns, so a wait
+	// on StateExpired can release while the log line being counted below does not exist yet. The
+	// log line is the thing the assertions read, so it is the thing the wait must watch.
+	waitForSweep(t, logs, "the sweep success line to be logged", func() bool {
+		return countLines(logs, `msg="lease sweep"`) >= 1
+	})
+
 	// Idempotent: the next sweep changes nothing. The goroutine has already ticked many times by
 	// here; the direct call proves the second half in the only countable form, and the log proves
 	// it through the wiring — many ticks ran, exactly one logged, because every later tick found
@@ -266,11 +274,23 @@ func TestLeaseSweepErrorDoesNotStopTheSweep(t *testing.T) {
 	cancel, done := startSweep(t, iss, sweepTick, logger)
 	t.Cleanup(func() { cancel(); <-done })
 
-	waitForSweep(t, logs, "the sweep recovered and expired the lease despite the failing store", func() bool {
-		got, err := iss.Get(context.Background(), l.ID)
-		return err == nil && got.State == lease.StateExpired
+	// The wait watches the log content the assertions below count, not the store state: Expire
+	// commits the expiry before it returns and runLeaseSweep logs "lease sweep" after it returns,
+	// so a wait on StateExpired releases in the window where the store says expired but the log
+	// line does not exist yet — exactly the window this test used to count zero success lines.
+	// By the time the first success line exists, the three failures are behind it (the flaky Puts
+	// ran on the first three ticks) and no further success can follow (later ticks find n == 0),
+	// so both counts are settled the moment this condition releases.
+	waitForSweep(t, logs, "the recovered sweep to log its success line", func() bool {
+		return countLines(logs, `msg="lease sweep"`) >= 1
 	})
 
+	// The store agrees with the log: the recovered sweep did not merely write a line, it expired
+	// the lease. (This is also what the wait used to poll for; asserting it here keeps the state
+	// half of the proposition without making it the release condition.)
+	if got, err := iss.Get(context.Background(), l.ID); err != nil || got.State != lease.StateExpired {
+		t.Errorf("state after the recovered sweep = (%q, %v), want (expired, nil)", got.State, err)
+	}
 	if got, want := countLines(logs, `msg="lease sweep failed"`), 3; got != want {
 		t.Errorf(`sweep failure lines = %d, want %d: each failing sweep must log one warning, then the next tick retries`, got, want)
 	}
