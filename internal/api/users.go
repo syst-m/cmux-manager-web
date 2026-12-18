@@ -6,6 +6,7 @@ import (
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
 
 // users.go — api.md §9 (v1.1): the user list, the role write, and the API-token CRUD. §2.7's
@@ -183,6 +184,15 @@ func (r *Router) handleUserTokensCreate(w http.ResponseWriter, req *http.Request
 		WriteAuthError(w, req, err)
 		return
 	}
+	actor, mode := actorFrom(req)
+	r.recordAction(req, logx.AuditEvent{
+		Event:     "auth.token.create",
+		Action:    "auth.token.create",
+		Actor:     actor,
+		ActorMode: mode,
+		Target:    rec.ID,
+		Result:    "ok",
+	})
 	_ = writeDTO(w, req, http.StatusCreated, dto.TokenCreateResult{ApiToken: apiTokenDTO(rec), Token: raw})
 }
 
@@ -203,6 +213,15 @@ func (r *Router) handleUserTokenDelete(w http.ResponseWriter, req *http.Request)
 		WriteAuthError(w, req, err)
 		return
 	}
+	actor, mode := actorFrom(req)
+	r.recordAction(req, logx.AuditEvent{
+		Event:     "auth.token.delete",
+		Action:    "auth.token.delete",
+		Actor:     actor,
+		ActorMode: mode,
+		Target:    id,
+		Result:    "ok",
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

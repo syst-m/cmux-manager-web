@@ -326,11 +326,14 @@ func TestSessionStoreLookupRevokesExpiredSessions(t *testing.T) {
 }
 
 func TestSessionStoreRefresh(t *testing.T) {
-	// Refresh is api.md §2.5's refresh-on-use. Two properties are pinned: the cookie is re-sent on the
-	// response (a browser that never sees Set-Cookie again keeps the original MaxAge), and expiresAt is
-	// anchored to issued+Idle — not to now+Idle. The second is why repeated Refresh calls cannot extend a
-	// session forever, and it is also why the doc comment's "the idle window slides forward" is not what
-	// the code does (see the WP9 FOLLOW-UPS).
+	// Refresh is api.md §2.5's refresh-on-use. Three properties are pinned: the cookie is re-sent on the
+	// response (a browser that never sees Set-Cookie again keeps the original MaxAge); one use *slides*
+	// the idle window forward — newExpiry = min(now+Idle, issued+Absolute); and no sequence of uses can
+	// push the session past issued+Absolute.
+	//
+	// For the slide to be observable at all, Issue must seed expiresAt at min(Idle, Absolute) rather than
+	// at the absolute cap: a seed at the cap would make the cap comparison below inert forever, and the
+	// idle window would never move — the exact bug WP9's FOLLOW-UPS recorded at session.go:178.
 	store := NewSessionStoreConfig(SessionConfig{Idle: time.Hour, Absolute: 7 * 24 * time.Hour, Secure: true, SameSite: http.SameSiteLaxMode})
 	sub := Subject{ID: "u1", Username: "alice", Role: RoleMember, Credential: KindOIDC}
 	issueRec := httptest.NewRecorder()
@@ -339,9 +342,14 @@ func TestSessionStoreRefresh(t *testing.T) {
 		t.Fatalf("Issue: %v", err)
 	}
 	issuedAt := store.byID[id].issued
-	absolute := store.byID[id].expiresAt
-	if !absolute.Equal(issuedAt.Add(store.cfg.Absolute)) {
-		t.Fatalf("expiresAt = %v, want issued+Absolute (%v)", absolute, issuedAt.Add(store.cfg.Absolute))
+	idle := store.cfg.Idle
+	if store.cfg.Absolute < idle {
+		idle = store.cfg.Absolute
+	}
+	seed := issuedAt.Add(idle)
+	absolute := issuedAt.Add(store.cfg.Absolute)
+	if got := store.byID[id].expiresAt; !got.Equal(seed) {
+		t.Fatalf("expiresAt = %v at issue time, want min(Idle, Absolute) → %v — Issue must seed the window so Refresh has somewhere to slide it to", got, seed)
 	}
 
 	time.Sleep(time.Millisecond)
@@ -355,11 +363,11 @@ func TestSessionStoreRefresh(t *testing.T) {
 	if !sess.lastUsed.After(issuedAt) {
 		t.Errorf("lastUsed = %v, want it moved forward from the issue time %v", sess.lastUsed, issuedAt)
 	}
-	if want := issuedAt.Add(store.cfg.Idle); !sess.expiresAt.Equal(want) {
-		t.Errorf("expiresAt = %v, want issued+Idle (%v) — the idle window is measured from issue, not from now", sess.expiresAt, want)
+	if !sess.expiresAt.After(seed) {
+		t.Errorf("expiresAt = %v did not move past the seed %v after a use — the idle window never slid (finding 3 / WP9 FOLLOW-UP)", sess.expiresAt, seed)
 	}
-	if !sess.expiresAt.Before(absolute) {
-		t.Errorf("expiresAt = %v moved past the absolute cap %v", sess.expiresAt, absolute)
+	if sess.expiresAt.After(absolute) {
+		t.Errorf("expiresAt = %v moved past the absolute cap %v — min(now+Idle, issued+Absolute) must hold", sess.expiresAt, absolute)
 	}
 	// The cookie is re-sent with the same value and the same policy.
 	cookies := rec.Result().Cookies()
@@ -370,11 +378,15 @@ func TestSessionStoreRefresh(t *testing.T) {
 		t.Errorf("refreshed cookie = %+v, want the store's cookie policy", cookies[0])
 	}
 
-	// Refresh is idempotent: a second call cannot push the session past issued+Idle.
+	// Extend, never shorten: a second call may only move expiresAt forward, and still not past the cap.
 	before := store.byID[id].expiresAt
 	store.Refresh(bearerlessCookieRequest(t, id), httptest.NewRecorder())
-	if after := store.byID[id].expiresAt; !after.Equal(before) {
-		t.Errorf("a second Refresh moved expiresAt from %v to %v, want it clamped at issued+Idle", before, after)
+	after := store.byID[id].expiresAt
+	if after.Before(before) {
+		t.Errorf("a second Refresh shortened expiresAt from %v to %v — Refresh extends, never shortens", before, after)
+	}
+	if after.After(absolute) {
+		t.Errorf("a second Refresh pushed expiresAt to %v, past the absolute cap %v", after, absolute)
 	}
 
 	// A request with no cookie, or an unknown one, refreshes nothing and writes no cookie.
@@ -391,6 +403,37 @@ func TestSessionStoreRefresh(t *testing.T) {
 	// The nil-request and nil-w guards.
 	store.Refresh(nil, httptest.NewRecorder())
 	store.Refresh(bearerlessCookieRequest(t, id), nil)
+}
+
+func TestSessionStoreRefreshCapsAtAbsolute(t *testing.T) {
+	// The cap is the other half of §2.5: with an Idle window longer than the remaining absolute
+	// budget, a use must clamp the new expiry at issued+Absolute — and once there, the
+	// extend-never-shorten rule makes it a fixed point. The policy here (Idle 40ms > remaining budget)
+	// is the interesting case the hour-scale policy above cannot reach.
+	store := NewSessionStoreConfig(SessionConfig{Idle: 40 * time.Millisecond, Absolute: 100 * time.Millisecond})
+	id, err := store.Issue(Subject{ID: "u1", Username: "alice", Role: RoleAdmin, Credential: KindLocal}, nil)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	issuedAt := store.byID[id].issued
+	absolute := issuedAt.Add(store.cfg.Absolute)
+
+	time.Sleep(60 * time.Millisecond)
+	store.Refresh(bearerlessCookieRequest(t, id), httptest.NewRecorder())
+	if got := store.byID[id].expiresAt; !got.Equal(absolute) {
+		t.Errorf("expiresAt = %v, want exactly issued+Absolute (%v) — now+Idle overshoots the cap by 65ms−40ms", got, absolute)
+	}
+
+	// A second use past the cap: min(now+Idle, issued+Absolute) is still the cap, and the cap is not
+	// later than the current expiry, so the window stops sliding for good.
+	time.Sleep(5 * time.Millisecond)
+	store.Refresh(bearerlessCookieRequest(t, id), httptest.NewRecorder())
+	if got := store.byID[id].expiresAt; !got.Equal(absolute) {
+		t.Errorf("expiresAt = %v after the second Refresh, want it fixed at issued+Absolute (%v)", got, absolute)
+	}
+	if _, ok := store.LookupLocal(bearerlessCookieRequest(t, id)); !ok {
+		t.Error("the session expired early: 65ms after issue is within the 100ms absolute budget")
+	}
 }
 
 func TestSessionStoreRevoke(t *testing.T) {

@@ -9,6 +9,7 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/kube"
 	"github.com/syst-m/cmux-manager-web/internal/lease"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
 	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
@@ -66,6 +67,15 @@ func (r *Router) handleLeaseIssue(w http.ResponseWriter, req *http.Request) {
 		writeLeaseError(w, req, sessionID, err)
 		return
 	}
+	r.recordAction(req, logx.AuditEvent{
+		Event:     "lease.issue",
+		Action:    "lease.issue",
+		Actor:     actor,
+		ActorMode: mode,
+		Session:   doc.SessionID,
+		Target:    doc.ID,
+		Result:    "ok",
+	})
 	// DTOWithToken, not DTO: this is one of the two responses allowed to show the cleartext.
 	_ = writeDTO(w, req, http.StatusCreated, doc.DTOWithToken())
 }
@@ -136,6 +146,15 @@ func (r *Router) handleLeaseRevoke(w http.ResponseWriter, req *http.Request) {
 		writeLeaseError(w, req, pathParam(req, "leaseId"), err)
 		return
 	}
+	r.recordAction(req, logx.AuditEvent{
+		Event:     "lease.revoke",
+		Action:    "lease.revoke",
+		Actor:     actor,
+		ActorMode: mode,
+		Session:   doc.SessionID,
+		Target:    doc.ID,
+		Result:    "ok",
+	})
 	_ = writeDTO(w, req, http.StatusOK, doc.DTO())
 }
 
@@ -157,12 +176,21 @@ func (r *Router) handleLeaseRotate(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ttl: %v", err)
 		return
 	}
-	actor, _ := actorFrom(req)
+	actor, mode := actorFrom(req)
 	doc, err := r.deps.Issuer.Rotate(req.Context(), pathParam(req, "leaseId"), ttl, actor)
 	if err != nil {
 		writeLeaseError(w, req, pathParam(req, "leaseId"), err)
 		return
 	}
+	r.recordAction(req, logx.AuditEvent{
+		Event:     "lease.rotate",
+		Action:    "lease.rotate",
+		Actor:     actor,
+		ActorMode: mode,
+		Session:   doc.SessionID,
+		Target:    doc.ID,
+		Result:    "ok",
+	})
 	_ = writeDTO(w, req, http.StatusOK, doc.DTOWithToken())
 }
 

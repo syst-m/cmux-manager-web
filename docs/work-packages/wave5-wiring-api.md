@@ -98,3 +98,47 @@ make cover
 
 Report the coverage number before and after — this is the wave's own metric and both fixes add called code
 that was previously dead.
+
+## FOLLOW-UPS
+
+Written by the WP16 implementer.
+
+1. **`internal/auth/session.go` — the frozen idle window (WP9 follow-up, fixed in this commit).**
+   Coordinator scope change mid-WP16: `Refresh` recomputed `expiresAt` from nothing (and before this
+   wave had no caller at all), while `Issue` seeded it at the absolute cap. Both now go through
+   `sessionDeadline(now, issued, cfg) = min(now+Idle, issued+Absolute)`, applied on Refresh only when
+   later than the current value — extend, never shorten. **The Issue-side seed change
+   (`min(now+Idle, now+Absolute)` instead of the cap) is load-bearing and easy to miss:** with the cap
+   as the seed, `exp.After(expiresAt)` is never true and the extend guard makes Refresh permanently
+   inert. Anyone re-deriving this code from the spec should know both halves must move.
+
+2. **`metrics.IncAction` is wired into five handlers; the 501-stub families are not audited yet.**
+   `recordAction` sits in lease issue/rotate/revoke and token create/delete — the five mutations v1
+   actually implements. When M3 fills the stubs (session restart/rollout/scale, key operations,
+   config writes, role change, secret reveal), each body owes a `recordAction` call, and the §6.2
+   action spelling needs fixing per family. Also un-audited today: the login handlers'
+   `Sessions.Issue` — a session mint leaves no audit event.
+
+3. **§6.2 bare-verb vs api.md §10 dotted action names.** observability.md §6.2's table lists the
+   action namespace with bare verbs; api.md §10 and the audit rows use dotted strings (`lease.issue`).
+   The implementation follows the dotted form (api.md wins); the §6.2 table is stale.
+
+4. **`make cover` was failing at 61.6% before WP16.** The gate lives in the Makefile and reads
+   `internal/...` in its comment but the recipe runs `./...`. `internal/api` was the entire gap;
+   the stubs suite added in this commit closes it (61.6% → 79.6%). Worth knowing in case any earlier
+   wave's report claimed the gate was green.
+
+5. **`go.mod` churn (nominally WP4's file this wave).** The `testutil` import in the new wiring test
+   promoted `github.com/prometheus/client_model` to the direct require block and added
+   `github.com/kylelemons/godebug` as indirect. `go mod tidy` output; `go.sum` unchanged;
+   `make tidy-check` passes.
+
+6. **Bearer-on-open-group is a 401, found while testing.** `authenticate` checks the Bearer branch
+   first and `ModeOff.Accepts(KindToken)` is false, so a script that sends `Authorization: Bearer`
+   to `/readyz` or `/login` gets 401 rather than the open route's answer. Defensible reading of
+   §2.6 ("no credential is a 401"), but no test pins either reading; the stubs suite sidesteps it by
+   probing the open routes tokenless.
+
+7. **The stubs suite pins today's 501s — M3 breaks them on purpose.** ~26 rows assert
+   `not_implemented` on routes M3 will fill. When the bodies land, those rows must flip to the
+   real assertions; the file's header comment says so.
