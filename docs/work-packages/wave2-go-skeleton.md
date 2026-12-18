@@ -49,12 +49,29 @@ guess. Quote them as given; a local rename here is the thing M3 will have to und
    var OpenAPIYAML []byte
    ```
    Import as `api.OpenAPIYAML`. Do not re-read the file at runtime and do not re-marshal it.
-2. **The SPA assets** — from `web/embed.go` (WP5): `Assets()` and `Index`.
-   _Fill both in from WP5's report at launch; the exact signatures are in `web/embed.go` on `main`._
-3. **The ldflags** — from the `Makefile`'s `build` target (WP2): the `-X` flags injecting
-   Version/Commit. `internal/version` must declare **exactly** those symbol names and types, or
-   `make build` silently produces a binary that reports an empty version.
-   _Fill in from WP2's report at launch; the Makefile is on `main`._
+2. **The SPA assets** — from `web/embed.go` (WP5):
+   ```go
+   func Assets() (fs.FS, error)  // fs.Sub(dist, "dist") — index.html and assets/ at the top level
+   func Index() (string, error)  // the built index.html source, for the /assets/* URL rewrite
+   ```
+   Import as `web.Assets()` / `web.Index()`. Two things the signature will bite you on: the
+   `fs.FS` is rooted *inside* `dist/`, so the path to serve is `/index.html`, not
+   `/dist/index.html`; and both return an `error` that a handler which discards it turns
+   into a blank 200 rather than a failure.
+3. **The ldflags** — from the `Makefile`'s `build` target (WP2):
+   ```make
+   MODULE := github.com/syst-m/cmux-manager-web
+   LDFLAGS := -s -w -X $(MODULE)/internal/version.Version=$(VERSION) \
+              -X $(MODULE)/internal/version.Commit=$(COMMIT)
+   ```
+   So `internal/version` declares exactly two package-level `string` variables, `Version`
+   and `Commit`, at import path `github.com/syst-m/cmux-manager-web/internal/version`.
+   Both must be `string` — an `-X` onto any other type is silently dropped — and neither may
+   be assigned in code, or the initialiser overwrites the linker value and `make build`
+   ships a binary that reports an empty version. `VERSION` there is
+   `git describe --tags --always --dirty`, *not* the release version: the Makefile splits
+   those two roles deliberately (see its `RELEASE_VERSION` block) — `make build` stamps the
+   SHA into the binary, `make render` stamps the release version into the manifests.
 4. **The flag set** — from `deploy/plain-yaml/30-deployment.yaml`'s `args:` (WP3):
    ```
    ["serve", "--config", "/etc/cmxweb/config/config.yaml", "--auth-metrics=none"]
