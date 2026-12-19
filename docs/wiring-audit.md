@@ -115,14 +115,15 @@ each entry is a defect the package's own tests prove, with the fix's owner named
 - **Fixed:** `web/src/lib/format.ts:12` — `compact()`'s millions branch returned `$${trim1(n/1e6)}M`
   while the K and B branches return bare figures, contradicting the function's own doc comment
   (`1,284 / 12.9K / 4.2M`). So a stat tile showed `12.9K` for thousands and `$4.2M` for millions. The
-  `$` is gone; `web/dist` rebuilt in the same commit. WP14's `lib/format.test.ts` should pin
-  `compact(2_500_000) === '2.5M'` so it cannot regress.
+  `$` is gone; `web/dist` rebuilt in the same commit. WP14 did ship the pin — but its branch predated
+  `7e72621`, so `format.test.ts` asserted `'$2.5M'` and merging it broke main's suite one test.
+  Corrected to the audit's wording (`'1M' / '2.5M' / '4.2M' / '-2.5M'`) in the WP14 merge follow-up.
 - **Open, by-design candidates for review:** `SegmentedBar` sums `total` over *all* segments but renders
   only the first four, so a five-segment bar's visible flex shares do not fill the row. `ErrorPanel`
   prints the message twice for a plain `Error` (the div and the `.code` span both fall back to
   `errorName`'s rendering).
-- **Doc drift:** `docs/design.md:236`'s StatTile example shows `$4.2M`, which the fix above makes
-  inconsistent with the code's documented contract.
+- **Doc drift — resolved:** `docs/design.md:236`'s StatTile example showed `$4.2M`, inconsistent with
+  the code's documented contract. Corrected to `4.2M`.
 
 **From WP10 (`internal/kube` + `internal/metrics` tests — merged in the same wave):**
 

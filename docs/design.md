@@ -233,7 +233,7 @@ Small set, each defined once:
 | Component | Spec notes |
 |---|---|
 | **StatusDot** | 8px, `--r-full`, glyph + label beside it. The only animated dot is `Needs input`. |
-| **StatTile** | label (sentence case, no colon) · value (`--fs-2xl`, semibold, auto-compact: `1,284` / `12.9K` / `$4.2M`) · optional signed delta (colour = direction × whether up is good) · optional 12-point sparkline in the **de-emphasis** hue with the current period in the accent. |
+| **StatTile** | label (sentence case, no colon) · value (`--fs-2xl`, semibold, auto-compact: `1,284` / `12.9K` / `4.2M`) · optional signed delta (colour = direction × whether up is good) · optional 12-point sparkline in the **de-emphasis** hue with the current period in the accent. |
 | **Sparkline** | 12 points, 2px line, no axes, no dots. Current period in `--accent`, history in `--ink-3`. |
 | **Meter** | 6px bar, `--r-full`, fill carries severity, track is the same ramp's step. |
 | **SegmentedBar** | 8px (4px in dense rows), fully rounded, no text, 2px surface gap between segments. Tall variant: 28px max, 4px corners, share printed inside at the leading edge — and a block too narrow for its label prints none. |

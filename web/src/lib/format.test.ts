@@ -1,8 +1,12 @@
 /**
  * Direct unit tests for the figure language — every number on the dashboard
- * flows through these helpers (docs/design.md §1: the StatTile spec literally
- * names the compact form `1,284 / 12.9K / $4.2M`, so the `$` on the M tier is
- * the documented figure, not a typo). A wrong suffix is a wrong dashboard.
+ * flows through these helpers (docs/design.md §1). A wrong suffix is a wrong
+ * dashboard. The M tier is bare — `4.2M`, not design.md:236's `$4.2M`: the K and
+ * B tiers have no `$`, format.ts's own header says "1,284 / 12.9K / 4.2M", and
+ * compactDelta's −-strip only makes sense on bare figures (with the `$` it
+ * renders `$-2.5M`, a `$` outside the sign). WP13 removed the stray `$` in
+ * `7e72621` and docs/wiring-audit.md named this file as the thing that must pin
+ * it; the assertions below are that pin.
  *
  * Boundaries are asserted, not vibes: 999 vs 1000, 999_999 vs 1_000_000,
  * 59_999ms vs 60_000ms, and the empty/NaN arms every optional spec field can
@@ -42,10 +46,11 @@ describe('compact', () => {
     expect(compact(-1500)).toBe('-1.5K');
   });
 
-  it('compacts the M tier — the $ is the design.md §1 figure form', () => {
-    expect(compact(1_000_000)).toBe('$1M');
-    expect(compact(4_200_000)).toBe('$4.2M');
-    expect(compact(-2_500_000)).toBe('$-2.5M'); // the $ prefix, then the signed figure
+  it('compacts the M tier — bare, like the K and B tiers', () => {
+    expect(compact(1_000_000)).toBe('1M');
+    expect(compact(2_500_000)).toBe('2.5M'); // the exact pin wiring-audit.md asks for
+    expect(compact(4_200_000)).toBe('4.2M');
+    expect(compact(-2_500_000)).toBe('-2.5M');
   });
 
   it('compacts the B tier', () => {
