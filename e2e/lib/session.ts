@@ -1,0 +1,175 @@
+/**
+ * session.ts — how a spec gets an authenticated page, and why it is not a form fill.
+ *
+ * The obvious version — goto('/'), type the credentials, click Sign in — is what the component layer
+ * does against a stubbed api client, and it cannot run against the real server in `auth.mode: local`.
+ * auth/routes.go:84 puts `/` in GroupApp and auth.go's `authenticate` returns ErrUnauthenticated for
+ * ModeLocal with no cookie, so an anonymous GET / answers with the error envelope
+ *   {"error":{"code":"unauthenticated","message":"auth: unauthenticated",…}}
+ * instead of index.html — there is no form to fill until a session exists. That is api.md §3's
+ * contract ("app: `/` (embedded SPA), `/assets/*`, /api/v1/** — cookie session *or* Bearer token"),
+ * and the consequence is worth stating plainly: the login form is unreachable in a browser in every
+ * mode but `off`, so its client-side rules belong to the component test and this layer tests the
+ * endpoint behind it instead. docs/testing/matrix.md carries the row as gap G4.
+ *
+ * So the login goes through the API, inside the browser's own context. That choice buys two things a
+ * component test can never have: the POST is the one the route actually answers (the route 405-ing in
+ * every auth mode until 3ef5c9b is exactly what this layer would have caught), and the Set-Cookie it
+ * returns lands in a real cookie jar, so every later request carries it the way a browser carries it.
+ *
+ * The cookie's attributes are asserted rather than assumed. A `Secure` cookie over plain http is
+ * accepted by Chromium on 127.0.0.1 because localhost counts as a secure context — but if a future
+ * change broke that, the failure would otherwise surface as "the login page appeared again", three
+ * lines and one navigation away from the cause.
+ */
+
+import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
+import { credentials, sessionRole } from './fixtures';
+
+/** The cookie internal/auth/session.go:54 issues (name fixed, Path=/). */
+export const SESSION_COOKIE = 'cmxweb_session';
+
+/** What context.cookies() reports for one stored cookie — attributes included, not just the value. */
+export type StoredCookie = Awaited<ReturnType<BrowserContext['cookies']>>[number];
+
+/** GET /api/v1/me's body — api.md §5's identity projection. */
+export interface MeBody {
+  id: string;
+  username: string;
+  role: string;
+  source: string;
+  sub?: string;
+  tokenCount?: number;
+}
+
+/**
+ * POST /api/v1/login/local's body: `{username, role}` and nothing else. It is a narrower shape than
+ * /api/v1/me's (no id, no source, no tokenCount), which is why it is its own type — a spec that
+ * reaches for MeBody here reads `undefined` and concludes the login is broken.
+ */
+export interface LoginBody {
+  username: string;
+  role: string;
+}
+
+/** The error envelope every failing endpoint returns (api.md §2.2). */
+interface ErrorBody {
+  error?: { code?: string; message?: string; requestId?: string };
+}
+
+/** One API call through the page's own request context: status, headers, and a parsed body. */
+export async function callApi<T>(
+  request: APIRequestContext,
+  path: string,
+  options: { method?: string; data?: unknown } = {},
+): Promise<{ status: number; body: T; headers: Record<string, string> }> {
+  const method = options.method ?? 'GET';
+  // The headers web/src/api/client.ts:138-145 sets on every call. `Accept` is what makes the server
+  // answer with the JSON envelope rather than a plain-text variant, and `X-Cmxweb: 1` is api.md §2.5's
+  // CSRF marker: internal/auth refuses any cookie-authenticated *write* without it, 403
+  // "auth: missing X-Cmxweb header on a cookie-authenticated write". Omitting it here would make every
+  // POST/PUT/DELETE the specs probe look broken in a way the browser never sees.
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers['X-Cmxweb'] = '1';
+    if (options.data !== undefined) headers['Content-Type'] = 'application/json';
+  }
+  const res = await request.fetch(path, { method, data: options.data, headers });
+  const text = await res.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text) as unknown;
+  } catch {
+    throw new Error(`e2e/lib/session: ${method} ${path} → ${res.status()}, non-JSON body: ${text.slice(0, 200)}`);
+  }
+  return { status: res.status(), body: body as T, headers: res.headers() };
+}
+
+/**
+ * An API call that must have succeeded. Every leg uses it: a page's DOM is a rendering of an endpoint
+ * the fixture already predicts, so reading the endpoint directly separates "the page rendered the
+ * wrong thing" from "the server served the wrong thing".
+ */
+export async function apiBody<T>(page: Page, path: string): Promise<T> {
+  const { status, body } = await callApi<T>(page.request, path);
+  if (status >= 400) {
+    const err = (body as ErrorBody | null)?.error;
+    throw new Error(`e2e/lib/session: GET ${path} → ${status}${err ? ` ${err.code}: ${err.message}` : ''}`);
+  }
+  return body;
+}
+
+/** The session cookie stored in `context`, if any. */
+export async function sessionCookie(context: BrowserContext): Promise<StoredCookie | undefined> {
+  return (await context.cookies()).find((c) => c.name === SESSION_COOKIE);
+}
+
+/** The result of a login attempt: what the server answered, and what the browser kept. */
+export interface LoginResult {
+  status: number;
+  body: LoginBody & ErrorBody;
+  cookie?: StoredCookie;
+  setCookie?: string;
+}
+
+/**
+ * POST /api/v1/login/local with the fixture credentials (or `password`, for the negative case) through
+ * the page's own request context, so the response's Set-Cookie lands in the browser's jar.
+ *
+ * A non-200 throws rather than returning: every caller that is not deliberately testing the failure
+ * path wants to stop at the first line, and a login that silently failed otherwise shows up as a
+ * confusing rendering failure later. 01-login's negative case calls callApi directly.
+ */
+export async function logInViaApi(page: Page, password: string = credentials.password): Promise<LoginResult> {
+  const { status, body, headers } = await callApi<LoginBody & ErrorBody>(page.request, '/api/v1/login/local', {
+    method: 'POST',
+    data: { username: credentials.username, password },
+  });
+  if (status !== 200) {
+    throw new Error(
+      `e2e/lib/session: POST /api/v1/login/local as ${credentials.username} → ${status}: ` +
+        `${JSON.stringify(body).slice(0, 240)} (credentials come from e2e/fixtures/kube.json's .credentials)`,
+    );
+  }
+  const cookie = await sessionCookie(page.context());
+  if (!cookie) {
+    throw new Error(
+      `e2e/lib/session: POST /api/v1/login/local → 200 but no ${SESSION_COOKIE} in the context jar ` +
+        `(Set-Cookie: ${headers['set-cookie'] ?? '<none>'})`,
+    );
+  }
+  // The identity the session was issued for, checked here rather than per spec: every leg logs in
+  // through this function, so a server that authenticated the wrong user — or the wrong role — fails
+  // the leg that noticed, with the fixture's own values in the diff.
+  expect(body.username, 'login body username').toBe(credentials.username);
+  expect(body.role, 'login body role').toBe(sessionRole);
+  return { status, body, cookie, setCookie: headers['set-cookie'] };
+}
+
+/** Log in through the API, then load `/` and wait for the shell the cookie unlocks. */
+export async function logIn(page: Page): Promise<void> {
+  await logInViaApi(page);
+  await page.goto('/');
+  // The sidebar is the proof the session took: App.tsx renders the login card while anon/checking and
+  // the shell only once /api/v1/me has answered for a subject the cookie names.
+  await expect(page.locator('aside.sidebar')).toBeVisible();
+}
+
+/** logIn, then navigate to `path`. A goto is a real document load — the SPA ships as a real file. */
+export async function open(page: Page, path: string): Promise<void> {
+  await logIn(page);
+  await page.goto(path);
+}
+
+/** Install the fixture session in a bare context (a page-less one, or a second context). */
+export async function loggedInContext(context: BrowserContext): Promise<StoredCookie> {
+  const res = await context.request.post('/api/v1/login/local', {
+    data: { username: credentials.username, password: credentials.password },
+  });
+  if (!res.ok()) {
+    throw new Error(`e2e/lib/session: POST /api/v1/login/local → ${res.status()}: ${(await res.text()).slice(0, 200)}`);
+  }
+  const cookie = await sessionCookie(context);
+  if (!cookie) throw new Error(`e2e/lib/session: no ${SESSION_COOKIE} in the context after a 200 login`);
+  return cookie;
+}

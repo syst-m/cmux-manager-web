@@ -1,0 +1,491 @@
+{
+  "_comment": [
+    "The e2e fixture namespace, in the shape the Kubernetes API serves it.",
+    "",
+    "This file is the single source of truth for two consumers, and that sharing is the point of the",
+    "e2e layer: e2e/fake-kube-api.mjs serves these objects as the API server so cmd/cmxweb's",
+    "informers sync against them, and e2e/lib/fixtures.ts loads the same bytes to compute what every",
+    "page is *expected* to render. A page that renders fine but shows the wrong number — the bug class",
+    "a component test cannot see, because a component test supplies its own props — is caught here,",
+    "where the number on screen and the number seeded are checked against one file.",
+    "",
+    "Namespace is ade-sandbox (internal/kube.DefaultNamespace). The informer factory is",
+    "namespace-scoped, so an object in another namespace is invisible to the app and a fixture set",
+    "spread across namespaces silently renders a shorter list than the one being asserted.",
+    "",
+    "Secret data values are base64, because that is how JSON encodes Go's map[string][]byte. The",
+    "cmxweb-admin Secret is what makes the login journey work: cmd/cmxweb/main.go seeds the bearer",
+    "token store and the local users from it (WP8's fix), so admin / e2e-fixture-password authenticates",
+    "against the real binary rather than a mocked client."
+  ],
+
+  "namespace": "ade-sandbox",
+  "credentials": { "username": "admin", "password": "e2e-fixture-password", "token": "cmxweb-e2e-bearer-token" },
+
+  "pods": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "cmux-dev-0",
+        "namespace": "ade-sandbox",
+        "uid": "7c1f0a11-0000-4000-8000-000000000001",
+        "resourceVersion": "4101",
+        "creationTimestamp": "2026-12-15T09:12:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "cmux-dev",
+          "app.kubernetes.io/instance": "cmux-dev",
+          "statefulset.kubernetes.io/pod-name": "cmux-dev-0"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cmux-dev", "uid": "7c1f0a11-0000-4000-8000-000000000101", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-0",
+        "terminationGracePeriodSeconds": 30,
+        "containers": [
+          {
+            "name": "cmux",
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2",
+            "resources": {
+              "requests": { "cpu": "500m", "memory": "1Gi" },
+              "limits": { "cpu": "2", "memory": "4Gi" }
+            },
+            "volumeMounts": [
+              { "name": "config", "mountPath": "/etc/cmx" },
+              { "name": "auth", "mountPath": "/etc/cmxweb/auth" },
+              { "name": "volume-cmux-dev-0", "mountPath": "/data" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "config", "configMap": { "name": "ade-agent-config" } },
+          { "name": "auth", "secret": { "secretName": "cmux-dev-auth" } },
+          { "name": "volume-cmux-dev-0", "persistentVolumeClaim": { "claimName": "volume-cmux-dev-0" } }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.42.7.11",
+        "hostIP": "10.10.111.139",
+        "startTime": "2026-12-15T09:12:04Z",
+        "conditions": [
+          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-15T09:12:10Z" },
+          { "type": "PodScheduled", "status": "True", "lastTransitionTime": "2026-12-15T09:12:01Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "cmux",
+            "ready": true,
+            "restartCount": 2,
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2",
+            "imageID": "10.10.111.134:5000/ade-sandbox/cmux-dev@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "started": true
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "cmux-web-1",
+        "namespace": "ade-sandbox",
+        "uid": "7c1f0a11-0000-4000-8000-000000000002",
+        "resourceVersion": "4102",
+        "creationTimestamp": "2026-12-16T11:40:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "cmux-web",
+          "app.kubernetes.io/instance": "cmux-web",
+          "statefulset.kubernetes.io/pod-name": "cmux-web-1"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cmux-web", "uid": "7c1f0a11-0000-4000-8000-000000000102", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-1",
+        "terminationGracePeriodSeconds": 30,
+        "containers": [
+          {
+            "name": "cmux",
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-web:0.9.7",
+            "resources": {
+              "requests": { "cpu": "250m", "memory": "512Mi" },
+              "limits": { "cpu": "1", "memory": "2Gi" }
+            },
+            "volumeMounts": [
+              { "name": "config", "mountPath": "/etc/cmx" },
+              { "name": "auth", "mountPath": "/etc/cmxweb/auth" },
+              { "name": "volume-cmux-web-1", "mountPath": "/data" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "config", "configMap": { "name": "ade-agent-config" } },
+          { "name": "auth", "secret": { "secretName": "cmux-web-auth" } },
+          { "name": "volume-cmux-web-1", "persistentVolumeClaim": { "claimName": "volume-cmux-web-1" } }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.42.7.19",
+        "hostIP": "10.10.111.139",
+        "startTime": "2026-12-16T11:40:03Z",
+        "conditions": [
+          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-16T11:40:09Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "cmux",
+            "ready": true,
+            "restartCount": 0,
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-web:0.9.7",
+            "imageID": "10.10.111.134:5000/ade-sandbox/cmux-web@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "started": true
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "cmux-api-2",
+        "namespace": "ade-sandbox",
+        "uid": "7c1f0a11-0000-4000-8000-000000000003",
+        "resourceVersion": "4103",
+        "creationTimestamp": "2026-12-18T07:55:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "cmux-api",
+          "app.kubernetes.io/instance": "cmux-api",
+          "statefulset.kubernetes.io/pod-name": "cmux-api-2"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cmux-api", "uid": "7c1f0a11-0000-4000-8000-000000000103", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-1",
+        "terminationGracePeriodSeconds": 60,
+        "containers": [
+          {
+            "name": "cmux",
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-api:2.1.0",
+            "resources": {
+              "requests": { "cpu": "1", "memory": "2Gi" },
+              "limits": { "cpu": "4", "memory": "8Gi" }
+            },
+            "volumeMounts": [
+              { "name": "config", "mountPath": "/etc/cmx" },
+              { "name": "auth", "mountPath": "/etc/cmxweb/auth" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "config", "configMap": { "name": "ade-agent-config" } },
+          { "name": "auth", "secret": { "secretName": "cmux-api-auth" } }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.42.7.24",
+        "hostIP": "10.10.111.139",
+        "startTime": "2026-12-18T07:55:02Z",
+        "conditions": [
+          { "type": "Ready", "status": "False", "reason": "ContainersNotReady", "lastTransitionTime": "2026-12-18T07:55:02Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "cmux",
+            "ready": false,
+            "restartCount": 5,
+            "image": "10.10.111.134:5000/ade-sandbox/cmux-api:2.1.0",
+            "imageID": "10.10.111.134:5000/ade-sandbox/cmux-api@sha256:3333333333333333333333333333333333333333333333333333333333333333",
+            "started": true
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "orca-ml-0",
+        "namespace": "ade-sandbox",
+        "uid": "7c1f0a11-0000-4000-8000-000000000004",
+        "resourceVersion": "4104",
+        "creationTimestamp": "2026-12-17T18:03:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "orca-ml",
+          "app.kubernetes.io/instance": "orca-ml",
+          "statefulset.kubernetes.io/pod-name": "orca-ml-0"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "orca-ml", "uid": "7c1f0a11-0000-4000-8000-000000000104", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-0",
+        "terminationGracePeriodSeconds": 30,
+        "containers": [
+          {
+            "name": "orca",
+            "image": "10.10.111.134:5000/ade-sandbox/orca-ml:0.3.1",
+            "resources": {
+              "requests": { "cpu": "2", "memory": "4Gi" },
+              "limits": { "cpu": "8", "memory": "16Gi" }
+            },
+            "volumeMounts": [
+              { "name": "auth", "mountPath": "/etc/orca/auth" },
+              { "name": "volume-orca-ml-0", "mountPath": "/workspace" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "auth", "secret": { "secretName": "orca-ml-auth" } },
+          { "name": "volume-orca-ml-0", "persistentVolumeClaim": { "claimName": "volume-orca-ml-0" } }
+        ]
+      },
+      "status": {
+        "phase": "Failed",
+        "podIP": "10.42.7.31",
+        "hostIP": "10.10.111.139",
+        "startTime": "2026-12-17T18:03:05Z",
+        "conditions": [
+          { "type": "Ready", "status": "False", "reason": "CrashLoopBackOff", "lastTransitionTime": "2026-12-17T18:04:00Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "orca",
+            "ready": false,
+            "restartCount": 7,
+            "image": "10.10.111.134:5000/ade-sandbox/orca-ml:0.3.1",
+            "imageID": "10.10.111.134:5000/ade-sandbox/orca-ml@sha256:4444444444444444444444444444444444444444444444444444444444444444",
+            "started": false
+          }
+        ]
+      }
+    }
+  ],
+
+  "statefulSets": [
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": { "name": "cmux-dev", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000101", "resourceVersion": "5101", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-dev" } },
+      "spec": {
+        "replicas": 1,
+        "serviceName": "cmux-dev",
+        "selector": { "matchLabels": { "app.kubernetes.io/name": "cmux-dev" } },
+        "template": { "metadata": { "labels": { "app.kubernetes.io/name": "cmux-dev" } } }
+      },
+      "status": { "replicas": 1, "readyReplicas": 1, "currentReplicas": 1, "updatedReplicas": 1, "availableReplicas": 1, "currentRevision": "cmux-dev-6d9b8c7f5b", "updateRevision": "cmux-dev-6d9b8c7f5b" }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": { "name": "cmux-web", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000102", "resourceVersion": "5102", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-web" } },
+      "spec": {
+        "replicas": 1,
+        "serviceName": "cmux-web",
+        "selector": { "matchLabels": { "app.kubernetes.io/name": "cmux-web" } },
+        "template": { "metadata": { "labels": { "app.kubernetes.io/name": "cmux-web" } } }
+      },
+      "status": { "replicas": 1, "readyReplicas": 1, "currentReplicas": 1, "updatedReplicas": 1, "availableReplicas": 1, "currentRevision": "cmux-web-7c8d9e0f1a", "updateRevision": "cmux-web-7c8d9e0f1a" }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": { "name": "cmux-api", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000103", "resourceVersion": "5103", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-api" } },
+      "spec": {
+        "replicas": 1,
+        "serviceName": "cmux-api",
+        "selector": { "matchLabels": { "app.kubernetes.io/name": "cmux-api" } },
+        "template": { "metadata": { "labels": { "app.kubernetes.io/name": "cmux-api" } } }
+      },
+      "status": { "replicas": 1, "readyReplicas": 0, "currentReplicas": 1, "updatedReplicas": 1, "availableReplicas": 0, "currentRevision": "cmux-api-1a2b3c4d5e", "updateRevision": "cmux-api-1a2b3c4d5e" }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": { "name": "orca-ml", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000104", "resourceVersion": "5104", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "orca-ml" } },
+      "spec": {
+        "replicas": 1,
+        "serviceName": "orca-ml",
+        "selector": { "matchLabels": { "app.kubernetes.io/name": "orca-ml" } },
+        "template": { "metadata": { "labels": { "app.kubernetes.io/name": "orca-ml" } } }
+      },
+      "status": { "replicas": 1, "readyReplicas": 0, "currentReplicas": 1, "updatedReplicas": 1, "availableReplicas": 0, "currentRevision": "orca-ml-9f8e7d6c5b", "updateRevision": "orca-ml-9f8e7d6c5b" }
+    }
+  ],
+
+  "services": [
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": { "name": "cmux-manager-web", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000201", "resourceVersion": "6101", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-manager-web" } },
+      "spec": { "type": "LoadBalancer", "clusterIP": "10.43.0.143", "ports": [ { "name": "http", "port": 8080, "protocol": "TCP", "targetPort": 8080 }, { "name": "https", "port": 8443, "protocol": "TCP", "targetPort": 8443 } ], "selector": { "app.kubernetes.io/name": "cmux-manager-web" } },
+      "status": { "loadBalancer": { "ingress": [ { "ip": "10.10.111.143" } ] } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": { "name": "cmux-dev", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000202", "resourceVersion": "6102", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-dev" } },
+      "spec": { "type": "ClusterIP", "clusterIP": "None", "ports": [ { "name": "ssh", "port": 22, "protocol": "TCP", "targetPort": 22 } ], "selector": { "app.kubernetes.io/name": "cmux-dev" } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Service",
+      "metadata": { "name": "cmux-web", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000203", "resourceVersion": "6103", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-web" } },
+      "spec": { "type": "ClusterIP", "clusterIP": "None", "ports": [ { "name": "http", "port": 3000, "protocol": "TCP", "targetPort": 3000 } ], "selector": { "app.kubernetes.io/name": "cmux-web" } }
+    }
+  ],
+
+  "configMaps": [
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": { "name": "ade-agent-env", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000301", "resourceVersion": "7101", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "ade-agent-env" } },
+      "data": {
+        "CMUX_LOG_LEVEL": "info",
+        "CMUX_REGION": "lab-nuremberg-1",
+        "CMUX_TELEMETRY": "off",
+        "TZ": "Europe/Berlin"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": { "name": "ade-agent-files", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000302", "resourceVersion": "7102", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "ade-agent-files" } },
+      "data": {
+        "codex-config.toml": "# e2e fixture\nmodel = \"gpt-5-codex\"\n",
+        "claude-settings.json": "{\"e2e\":true}\n",
+        "mcp.json": "{\"mcpServers\":{}}\n"
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "ConfigMap",
+      "metadata": { "name": "cmux-manager-web-config", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000303", "resourceVersion": "7103", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-manager-web" } },
+      "data": {
+        "config.yaml": "listen:\n  http: \":8080\"\n  https: \":8443\"\nkube:\n  namespace: ade-sandbox\n  resync: 30s\nauth:\n  mode: local\n  local_enabled: true\n"
+      }
+    }
+  ],
+
+  "secrets": [
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "cmux-manager-web-auth", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000401", "resourceVersion": "8101", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-manager-web" } },
+      "type": "Opaque",
+      "data": {
+        "admin-username": "YWRtaW4=",
+        "admin-password": "ZTJlLWZpeHR1cmUtcGFzc3dvcmQ=",
+        "admin-token": "Y214d2ViLWUyZS1iZWFyZXItdG9rZW4=",
+        "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA=="
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "cmux-dev-auth", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000402", "resourceVersion": "8102", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-dev" } },
+      "type": "Opaque",
+      "data": {
+        "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA==",
+        "host-key": "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUUyZUZpeHR1cmVLZXlGb3JDbXV4RGV2IGUyZQ=="
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "cmux-web-auth", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000403", "resourceVersion": "8103", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-web" } },
+      "type": "Opaque",
+      "data": { "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA==" }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "cmux-api-auth", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000404", "resourceVersion": "8104", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-api" } },
+      "type": "Opaque",
+      "data": { "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA==" }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "orca-ml-auth", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000405", "resourceVersion": "8105", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "orca-ml" } },
+      "type": "Opaque",
+      "data": {
+        "host-key": "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUUyZUZpeHR1cmVLZXlGb3JPcmNhTUwgZTJl"
+      }
+    }
+  ],
+
+  "persistentVolumeClaims": [
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": { "name": "volume-cmux-dev-0", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000501", "resourceVersion": "9101", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-dev" } },
+      "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "20Gi" } }, "volumeName": "pvc-0a0b0c0d-0001", "storageClassName": "local-path", "volumeMode": "Filesystem" },
+      "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "20Gi" } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": { "name": "volume-cmux-web-1", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000502", "resourceVersion": "9102", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-web" } },
+      "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "5Gi" } }, "volumeName": "pvc-0a0b0c0d-0002", "storageClassName": "local-path", "volumeMode": "Filesystem" },
+      "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "5Gi" } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": { "name": "volume-orca-ml-0", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000504", "resourceVersion": "9104", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "orca-ml" } },
+      "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "100Gi" } }, "volumeName": "pvc-0a0b0c0d-0004", "storageClassName": "local-path", "volumeMode": "Filesystem" },
+      "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "100Gi" } }
+    }
+  ],
+
+  "events": [
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "cmux-dev-0.18ed0000000000a1", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000601", "resourceVersion": "10101", "creationTimestamp": "2026-12-15T09:12:04Z" },
+      "involvedObject": { "kind": "Pod", "namespace": "ade-sandbox", "name": "cmux-dev-0", "uid": "7c1f0a11-0000-4000-8000-000000000001", "apiVersion": "v1" },
+      "reason": "Pulled",
+      "message": "Successfully pulled image \"10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2\"",
+      "type": "Normal",
+      "firstTimestamp": "2026-12-15T09:12:04Z",
+      "lastTimestamp": "2026-12-15T09:12:04Z",
+      "count": 1,
+      "source": { "component": "kubelet" }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "cmux-api-2.18ed0000000000b2", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000602", "resourceVersion": "10102", "creationTimestamp": "2026-12-18T07:56:00Z" },
+      "involvedObject": { "kind": "Pod", "namespace": "ade-sandbox", "name": "cmux-api-2", "uid": "7c1f0a11-0000-4000-8000-000000000003", "apiVersion": "v1" },
+      "reason": "Unhealthy",
+      "message": "Readiness probe failed: HTTP probe failed with statuscode: 503",
+      "type": "Warning",
+      "firstTimestamp": "2026-12-18T07:56:00Z",
+      "lastTimestamp": "2026-12-18T08:11:00Z",
+      "count": 12,
+      "source": { "component": "kubelet" }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Event",
+      "metadata": { "name": "orca-ml-0.18ed0000000000c3", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000603", "resourceVersion": "10103", "creationTimestamp": "2026-12-17T18:04:00Z" },
+      "involvedObject": { "kind": "Pod", "namespace": "ade-sandbox", "name": "orca-ml-0", "uid": "7c1f0a11-0000-4000-8000-000000000004", "apiVersion": "v1" },
+      "reason": "BackOff",
+      "message": "Back-off restarting failed container",
+      "type": "Warning",
+      "firstTimestamp": "2026-12-17T18:04:00Z",
+      "lastTimestamp": "2026-12-17T19:22:00Z",
+      "count": 7,
+      "source": { "component": "kubelet" }
+    }
+  ]
+}

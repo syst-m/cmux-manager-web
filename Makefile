@@ -81,7 +81,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check web typecheck dist-check palette-check first-paint-check \
+        licenses licenses-check web typecheck dist-check palette-check first-paint-check e2e \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
 
@@ -235,6 +235,34 @@ first-paint-check:
 	echo "first-paint set: $$raw raw / $$gz gzipped bytes"; \
 	awk -v g="$$gz" -v m="$(FIRST_PAINT_MAX_KB)" 'BEGIN { exit (g <= m*1024 ? 0 : 1) }' || { \
 		echo "FAIL: $$gz gzipped bytes exceeds the $(FIRST_PAINT_MAX_KB) KB budget"; exit 1; }
+
+# ---- e2e -------------------------------------------------------------------------
+
+## e2e: run the Playwright journeys (e2e/) against the real bin/cmxweb (e2e/** is WP12's this wave).
+# Three preflight checks, one per thing that can make the suite pass without testing anything:
+#   1. e2e/ and its config — the package itself. Without them `playwright test` reports 0 tests and 0
+#      failures, which reads as green, and a green run over an absent suite is the failure mode this
+#      target exists to refuse (the Makefile's own header rule: never a silent pass).
+#   2. @playwright/test resolvable from web/ — the runner. Checked with require.resolve rather than by
+#      reading package.json, so a declared-but-not-installed dependency fails too.
+#   3. the Chromium binary the config's chromium project launches — printed through
+#      chromium.executablePath() and then tested, so the message names the exact path Playwright would
+#      have used. A missing browser is the classic "installed the package, forgot the browser" state.
+# The server is deliberately not preflighted here: e2e/server.sh is the better judge of its own health
+# (it builds the binary, waits for /readyz 200, and prints the captured logs on any failure), and
+# duplicating its checks in the Makefile would only let the two drift apart.
+e2e:
+	@test -d e2e || { echo "FAIL: e2e/ is absent — the e2e framework (WP12) owns it"; exit 1; }
+	@test -f e2e/playwright.config.ts || { echo "FAIL: e2e/playwright.config.ts missing — the e2e framework (WP12) owns it"; exit 1; }
+	@cd web && node -e "require.resolve('@playwright/test/package.json')" >/dev/null 2>&1 || { \
+		echo "FAIL: @playwright/test does not resolve from web/ — run 'cd web && npm install'"; exit 1; }
+	@bin=$$(cd web && node -e "process.stdout.write(require('@playwright/test').chromium.executablePath())" 2>/dev/null); \
+	if [ -z "$$bin" ]; then \
+		echo "FAIL: Playwright resolved no Chromium path — run 'cd web && npx playwright install chromium'"; exit 1; \
+	fi; \
+	test -x "$$bin" || { echo "FAIL: no Chromium for Playwright at $$bin — run 'cd web && npx playwright install chromium'"; exit 1; }; \
+	echo "e2e: chromium $$bin"; \
+	cd web && npx playwright test --config ../e2e/playwright.config.ts
 
 # ---- deploy ---------------------------------------------------------------------
 
