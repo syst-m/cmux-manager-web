@@ -74,7 +74,9 @@ resource's own version (`kube.Client.ETag`, which prefixes the informer generati
 `resourceVersion`). The informer generation is not part of the shared writer's formula: it is
 undefined for the bodies no informer owns — the SPA shell, the embedded OpenAPI document,
 `/version` — and a counter that moves on any cluster delta would re-validate bodies whose bytes
-never changed. `If-None-Match` with a match yields a bare **304**. Writes take `If-Match` as
+never changed. `If-None-Match` with a match yields a bare **304**. A response the writer sends in
+full carries `Cache-Control: no-store` — the value is live, so only the ETag caches; this is what
+`internal/api`'s `writeBody` emits on every 200 it writes. Writes take `If-Match` as
 optimistic concurrency: a config write racing `ade-sandbox-deploy` fails 409 instead of clobbering.
 ETags over Secret-bearing resources use the **redacted projection** (§12.3) — an ETag must not
 become a per-value oracle.
