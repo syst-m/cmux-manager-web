@@ -1,0 +1,92 @@
+/**
+ * Drawer — the side sheet. The accessibility contract of ux.md §5 is the whole
+ * test plan: focus moves into the panel on open and returns to the invoking
+ * element on close; scrim and Escape close it; and a closed drawer renders
+ * *nothing* — its content must be unreachable DOM, not a hidden overlay, so a
+ * page cannot accidentally tab into it.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { Drawer } from './Drawer';
+import { click, render } from '../test/harness';
+
+describe('Drawer', () => {
+  function openOnClose(onClose = vi.fn()) {
+    const trigger = document.createElement('button');
+    trigger.textContent = 'Open quick-view';
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    const r = render(
+      <>
+        <Drawer open onClose={onClose} title="Machine quick-view">
+          <p>Body copy.</p>
+        </Drawer>
+      </>,
+    );
+    return { r, trigger, onClose };
+  }
+
+  it('a closed drawer renders nothing — content is unreachable, not hidden', () => {
+    const r = render(
+      <Drawer open={false} onClose={vi.fn()} title="Machine quick-view">
+        <p>Body copy.</p>
+      </Drawer>,
+    );
+    expect(r.container.innerHTML).toBe('');
+    r.unmount();
+  });
+
+  it('focus moves into the panel on open, into its dialog element', () => {
+    const { r } = openOnClose();
+    const panel = r.container.querySelector('.drawer') as HTMLElement;
+    expect(panel.getAttribute('role')).toBe('dialog');
+    expect(panel.getAttribute('aria-modal')).toBe('true');
+    expect(panel.getAttribute('aria-labelledby')).toBeTruthy();
+    expect(document.activeElement).toBe(panel);
+    r.unmount();
+  });
+
+  it('focus returns to the invoking element on close', () => {
+    const { r, trigger } = openOnClose();
+    expect(document.activeElement).toBe(r.container.querySelector('.drawer'));
+    r.unmount(); // the drawer's cleanup restores focus…
+    expect(document.activeElement).toBe(trigger);
+    trigger.remove();
+  });
+
+  it('the close button closes it', () => {
+    const onClose = vi.fn();
+    const r = render(
+      <Drawer open onClose={onClose} title="T">
+        <p>x</p>
+      </Drawer>,
+    );
+    click(r.container.querySelector('.icon-btn') as HTMLElement);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    r.unmount();
+  });
+
+  it('Escape closes it', () => {
+    const onClose = vi.fn();
+    const r = render(
+      <Drawer open onClose={onClose} title="T">
+        <p>x</p>
+      </Drawer>,
+    );
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    r.unmount();
+  });
+
+  it('the title and the close button are labelled for the screen reader', () => {
+    const r = render(
+      <Drawer open onClose={vi.fn()} title="Machine quick-view">
+        <p>Body copy.</p>
+      </Drawer>,
+    );
+    expect(r.container.querySelector('h3')?.textContent).toBe('Machine quick-view');
+    expect(r.container.querySelector('.icon-btn')?.getAttribute('aria-label')).toBe('Close');
+    r.unmount();
+  });
+});

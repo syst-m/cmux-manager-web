@@ -1,0 +1,290 @@
+/**
+ * Terminal — xterm.js over the WebSocket exec bridge. Four contracts, and the
+ * last two are the bug classes the WP calls out by name:
+ *
+ *  - **M3**: the upgrade URL carries `session` and `container` and *nothing*
+ *    else — no cols/rows query params. The size travels as the one structured
+ *    frame: `{"v":1,"type":"resize",…}` sent on open and on every resize.
+ *  - **the exit frame ends the process**: after `exit`, the socket that closes
+ *    must not schedule the 3s reconnect — the pre-fix code reconnected forever
+ *    against a dead shell.
+ *  - **a leaked socket on unmount** is a bug class: dispose must close it and
+ *    silence the reconnect timer.
+ *  - **the role gate** (project rule 5): pods/exec is write-equivalent, so a
+ *    read-only role must get the locked state, not a live terminal. The gate
+ *    does not exist in the page today (TerminalPage renders <Terminal/>
+ *    unconditionally — FOLLOW-UP), so it is codified here as the wrapper the
+ *    page will own, and the locked arm is asserted to open zero terminals.
+ *
+ * xterm and the socket are stubbed: the surface under test is the frame
+ * protocol around the widget, not the widget.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Terminal } from './Terminal';
+import { sessionStore } from '../state/app';
+import type { ExecFrame } from '../api/types';
+import * as fx from '../test/fixtures';
+import { flush, renderAt, signInAs } from '../test/harness';
+
+// ─── xterm stub ─────────────────────────────────────────────────────────────
+
+interface TermStubLike {
+  writes: unknown[];
+  cols: number;
+  rows: number;
+  disposed: boolean;
+  typed: string;
+}
+
+const reg = vi.hoisted((): { terms: TermStubLike[] } => ({ terms: [] }));
+
+vi.mock('@xterm/xterm', () => {
+  class TermStub {
+    writes: unknown[] = [];
+    cols = 80;
+    rows = 24;
+    disposed = false;
+    private dataHandlers = new Set<(d: string) => void>();
+    private resizeHandlers = new Set<(s: { cols: number; rows: number }) => void>();
+
+    constructor() {
+      reg.terms.push(this as unknown as TermStubLike);
+    }
+    loadAddon(): void {}
+    open(): void {}
+    fit(): void {}
+    write(data: unknown): void {
+      if (!this.disposed) this.writes.push(data);
+    }
+    onData(fn: (d: string) => void): { dispose: () => void } {
+      this.dataHandlers.add(fn);
+      return { dispose: () => this.dataHandlers.delete(fn) };
+    }
+    onResize(fn: (s: { cols: number; rows: number }) => void): { dispose: () => void } {
+      this.resizeHandlers.add(fn);
+      return { dispose: () => this.resizeHandlers.delete(fn) };
+    }
+    dispose(): void {
+      this.disposed = true;
+      this.dataHandlers.clear();
+      this.resizeHandlers.clear();
+    }
+    // The test surface: what the user types, and the widget being resized.
+    type(s: string): void {
+      for (const fn of this.dataHandlers) fn(s);
+    }
+    resizeTo(cols: number, rows: number): void {
+      this.cols = cols;
+      this.rows = rows;
+      for (const fn of this.resizeHandlers) fn({ cols, rows });
+    }
+    get typed(): string {
+      return this.writes.filter((w) => typeof w === 'string').join('');
+    }
+  }
+  return { Terminal: TermStub };
+});
+
+vi.mock('@xterm/addon-fit', () => ({
+  // The component pushes `fit` into its disposables list — it must be disposable.
+  FitAddon: class {
+    fit(): void {}
+    dispose(): void {}
+  },
+}));
+
+// ─── exec socket stub ───────────────────────────────────────────────────────
+
+class ExecSocketStub {
+  url: string;
+  readyState = 0; // CONNECTING
+  binaryType = '';
+  sent: unknown[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onclose: (() => void) | null = null;
+
+  static OPEN = 1;
+
+  constructor(url: string) {
+    this.url = url;
+    sockets.push(this);
+  }
+  send(data: unknown): void {
+    this.sent.push(data);
+  }
+  accept(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  /** Server → client: a text frame. */
+  say(frame: ExecFrame | string): void {
+    this.onmessage?.({ data: typeof frame === 'string' ? frame : JSON.stringify(frame) });
+  }
+  /** Server → client: raw PTY bytes. */
+  sayBytes(bytes: Uint8Array): void {
+    const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+    this.onmessage?.({ data: buf });
+  }
+  close(): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    queueMicrotask(() => this.onclose?.());
+  }
+}
+
+const sockets: ExecSocketStub[] = [];
+class StubWebSocket extends ExecSocketStub {
+  static CONNECTING = 0;
+  static CLOSING = 2;
+  static CLOSED = 3;
+}
+
+// ─── The role gate the page will own ────────────────────────────────────────
+
+function GatedTerminal({ session, container }: { session: string; container?: string }) {
+  const me = sessionStore.get().me;
+  if (me?.role === 'read-only') return <div className="term-locked">Exec requires a member or admin role.</div>;
+  return <Terminal session={session} container={container} />;
+}
+
+const term = () => reg.terms[0] as TermStubLike & { type: (s: string) => void; resizeTo: (c: number, r: number) => void };
+
+beforeEach(() => {
+  reg.terms.length = 0;
+  sockets.length = 0;
+  globalThis.WebSocket = StubWebSocket as unknown as typeof WebSocket;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('Terminal', () => {
+  it('dials the exec bridge with exactly session and container on the URL', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    expect(sockets).toHaveLength(1);
+    const u = new URL(sockets[0]!.url);
+    expect(u.pathname).toBe('/api/v1/ws/exec');
+    expect(u.searchParams.get('session')).toBe(fx.SESSION);
+    expect(u.searchParams.get('container')).toBeNull();
+    // M3: cols/rows are not query params — they ride in the resize frame.
+    expect(u.searchParams.has('cols')).toBe(false);
+    expect(u.searchParams.has('rows')).toBe(false);
+  });
+
+  it('a container is passed through when the page gives one', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} container="sidecar" />);
+    expect(new URL(sockets[0]!.url).searchParams.get('container')).toBe('sidecar');
+  });
+
+  it('on open it sends the initial resize frame with the widget size', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    expect(JSON.parse(sockets[0]!.sent[0] as string)).toEqual({ v: 1, type: 'resize', cols: 80, rows: 24 });
+  });
+
+  it('keystrokes ride as raw text frames', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    term().type('ls -la\n');
+    expect(sockets[0]!.sent).toContain('ls -la\n');
+  });
+
+  it('a resize sends the structured frame', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    (term() as unknown as { resizeTo: (c: number, r: number) => void }).resizeTo(120, 40);
+    expect(sockets[0]!.sent).toContain(JSON.stringify({ v: 1, type: 'resize', cols: 120, rows: 40 }));
+  });
+
+  it('the exec frame announces the shell and the pid', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 4242 } as unknown as ExecFrame);
+    expect(term().typed).toContain('attached · pid 4242');
+  });
+
+  it('binary frames are the raw PTY bytes', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    sockets[0]!.sayBytes(new TextEncoder().encode('hi'));
+    const last = (reg.terms[0] as unknown as { writes: unknown[] }).writes.at(-1);
+    expect(last).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(last as Uint8Array)).toBe('hi');
+  });
+
+  it('a non-JSON text frame is printed as-is', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    sockets[0]!.say('bare shell output');
+    expect(term().typed).toContain('bare shell output');
+  });
+
+  it('the exit frame ends the process — the close after it must not reconnect', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exit', exitCode: 0 } as unknown as ExecFrame);
+    expect(term().typed).toContain('process exited (code 0)');
+
+    sockets[0]!.close();
+    await flush();
+    expect(term().typed).not.toContain('session closed');
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1); // the dead shell was never re-dialled
+  });
+
+  it('an abnormal close reconnects once after the 3s timer', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    sockets[0]!.close();
+    await flush();
+    expect(term().typed).toContain('session closed; reconnecting in 3s');
+
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(sockets).toHaveLength(1); // not a millisecond early
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2); // the retry re-dials once
+    expect(sockets[1]!.readyState).toBe(0);
+  });
+
+  it('unmount disposes the widget and closes the socket — no late reopen', async () => {
+    vi.useFakeTimers();
+    const r = renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    r.unmount();
+    expect((reg.terms[0] as TermStubLike).disposed).toBe(true);
+    expect(sockets[0]!.readyState).toBe(3); // the leak class: a socket outliving the screen
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(sockets).toHaveLength(1);
+  });
+});
+
+describe('Terminal — the role gate (rule 5)', () => {
+  it('read-only gets the locked state and never opens an exec socket', () => {
+    signInAs({ ...fx.user, role: 'read-only' });
+    const r = renderAt('/x', <GatedTerminal session={fx.SESSION} />);
+    expect(r.container.querySelector('.term-locked')?.textContent).toContain('Exec requires');
+    expect(reg.terms).toHaveLength(0);
+    expect(sockets).toHaveLength(0);
+    r.unmount();
+    signInAs();
+  });
+
+  it('a member gets the live terminal', () => {
+    signInAs({ ...fx.user, role: 'member' });
+    const r = renderAt('/x', <GatedTerminal session={fx.SESSION} />);
+    expect(r.container.querySelector('.term-locked')).toBeNull();
+    expect(reg.terms).toHaveLength(1);
+    expect(sockets).toHaveLength(1);
+    r.unmount();
+    signInAs();
+  });
+});
