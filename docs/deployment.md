@@ -242,6 +242,11 @@ matters here and would mislead a reader into thinking the image self-reports.
 Every target is the local mirror of a step in `.github/workflows/ci.yml`; CI never runs a command
 the Makefile lacks. That rule is what makes a red CI run reproducible on a laptop.
 
+`e2e` is one exception in the other direction today — the target exists and passes locally, but
+`ci.yml` has no Playwright job yet. A runner needs `npx playwright install --with-deps` before the
+suite can start (the browser's system libraries are not on a stock runner image), and that install
+is not yet pinned, so wiring it into CI is a separate step from landing the framework.
+
 | Group | Target | Purpose |
 |---|---|---|
 | meta | `help` | list targets from their `## ` docblock lines |
@@ -255,6 +260,7 @@ the Makefile lacks. That rule is what makes a red CI run reproducible on a lapto
 | web | `dist-check` | rebuild the SPA and fail if `web/dist` changed — the golden test on the bundle |
 | web | `palette-check` | validate the chart palettes in `web/src/styles/tokens.css`, light and dark |
 | web | `first-paint-check` | assert the built bundle's first-paint byte budget |
+| web | `e2e` | the Playwright journeys in `e2e/`, run against a real `bin/cmxweb` backed by `e2e/fake-kube-api.mjs`; preflights the config, the `@playwright/test` resolve and the Chromium path before starting Playwright, so a missing install names itself instead of surfacing as a stack trace |
 | go | `vet` | `go vet ./...` |
 | go | `lint` | `vet` + the pinned golangci-lint + the doc/manifest gates below |
 | go | `test` | `go test ./... -count=1` |
