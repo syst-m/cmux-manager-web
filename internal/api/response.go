@@ -96,9 +96,28 @@ func writeDTO(w http.ResponseWriter, r *http.Request, status int, v any) error {
 	return writeBody(w, r, status, "application/json; charset=utf-8", body)
 }
 
-// weakETag renders api.md §1.5's weak ETag over a response body. kube.ETag builds the same shape from
-// an informer generation and a resource version; this is the general form for any response body, so
-// every endpoint's ETag is derived the same way.
+// weakETag renders api.md §1.5's weak ETag: W/"<the first 8 bytes of sha256(body), hex>".
+//
+// WP20 finding 2 decided this formula deliberately. §1.5 parenthesises it as "informer generation
+// + content hash", and the repo had been running two formulas — this one (the content half only)
+// and kube.Client.ETag's W/"<generation>-<resourceVersion>". The content half is the shared
+// writer's formula; the generation half belongs to the object-scoped twin, and §1.5's
+// parenthetical is the one being corrected. Three reasons, any of them decisive on its own:
+//
+//   - The shared writer answers bodies no informer owns — the embedded SPA shell, the OpenAPI
+//     bytes, /version. "Informer generation" is undefined for those, and the content hash is the
+//     only half every response it writes can carry.
+//   - Stability. §1.5's validator must not move on an unchanged read — kube's own pin
+//     (TestETagIsTheGenerationAndResourceVersion) says a validator that moves is worse than none.
+//     A generation counter moved by any cluster delta re-validates bodies whose bytes never
+//     changed; a content hash moves exactly when the bytes do.
+//   - §1.5's own second sentence already locates the ETag over the **redacted projection** — the
+//     marshalled response body this function hashes.
+//
+// So the two formulas agree as one contract rather than one input set: every ETag in the repo is
+// a weak W/"…" validator carrying a content-derived version — kube's is the object's
+// resourceVersion, the shared writer's is the body's hash. response_test.go pins the formula so
+// the two cannot drift apart silently again; that is how they got here.
 func weakETag(body []byte) string {
 	sum := sha256.Sum256(body)
 	return fmt.Sprintf("W/%q", strconv.FormatUint(truncate64(sum), 16))

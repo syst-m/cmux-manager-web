@@ -178,6 +178,81 @@ func TestActionCounterTracksTheAuditWritePath(t *testing.T) {
 	}
 }
 
+// TestRecordActionNilStoreKeepsTheSinksConsistent is WP20 finding 3's test: recordAction
+// incremented cmxweb_actions_total before its `r.deps.Store == nil` check, so a nil-Store
+// configuration counted actions the audit log never carried — the drift the
+// "matches the audit event's action field exactly" contract exists to prevent. The decision this
+// package took: the metric is gated on the same store as the audit append, so the pair of sinks
+// agrees in every configuration — every counted action is an audited one, and vice versa.
+//
+// The test drives the three lease mutations through a router wired with Issuer and Kube but no
+// Store. Pre-fix, each mutation moved the counter by one while the log stayed empty. Post-fix the
+// deltas must be zero — and the 501 on /api/v1/audit at the end is what makes that zero a
+// consistent pair of absent sinks rather than a lost increment: the audit surface is provably not
+// there to carry the events the counter (correctly) no longer counts.
+func TestRecordActionNilStoreKeepsTheSinksConsistent(t *testing.T) {
+	router, token := newNoStoreRouter(t)
+
+	before := map[string]float64{}
+	for _, action := range []string{"lease.issue", "lease.rotate", "lease.revoke"} {
+		before[action] = actionTotal("tester", action, wp20NoStoreSession)
+	}
+
+	issued := doBody(router, http.MethodPost, "/api/v1/sessions/"+wp20NoStoreSession+"/leases", token, `{"ttl":"12h"}`)
+	if issued.Code != http.StatusCreated {
+		t.Fatalf("POST …/leases = %d, want 201: %s", issued.Code, truncate(issued.Body.String()))
+	}
+	var first dto.Lease
+	if err := json.Unmarshal(issued.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode issue response: %v", err)
+	}
+
+	rotated := doBody(router, http.MethodPost, "/api/v1/leases/"+first.LeaseID+":rotate", token, `{"ttl":"24h"}`)
+	if rotated.Code != http.StatusOK {
+		t.Fatalf("POST …:rotate = %d, want 200: %s", rotated.Code, truncate(rotated.Body.String()))
+	}
+	var second dto.Lease
+	if err := json.Unmarshal(rotated.Body.Bytes(), &second); err != nil {
+		t.Fatalf("decode rotate response: %v", err)
+	}
+
+	revoked := doBody(router, http.MethodPost, "/api/v1/leases/"+second.LeaseID+":revoke", token, `{"reason":"wp20"}`)
+	if revoked.Code != http.StatusOK {
+		t.Fatalf("POST …:revoke = %d, want 200: %s", revoked.Code, truncate(revoked.Body.String()))
+	}
+
+	// The three mutations really happened (the status codes above), so the counter deltas over
+	// the same window pin the gate: with no store behind the audit append, none of the three
+	// actions may be counted anywhere.
+	for _, action := range []string{"lease.issue", "lease.rotate", "lease.revoke"} {
+		delta := actionTotal("tester", action, wp20NoStoreSession) - before[action]
+		if delta != 0 {
+			t.Errorf("cmxweb_actions_total{action=%q, actor=%q, session=%q} moved by %v on the nil-Store router, want 0 — "+
+				"the metric must be gated on the same store as the audit append (WP20 finding 3)",
+				action, "tester", wp20NoStoreSession, delta)
+		}
+	}
+
+	// The control that makes the zero consistent: the audit surface is absent by its own guard,
+	// so there is no log the counter could be drifting from.
+	auditRec := doBody(router, http.MethodGet, "/api/v1/audit", token, "")
+	if auditRec.Code != http.StatusNotImplemented {
+		t.Fatalf("GET /api/v1/audit on the nil-Store router = %d, want 501: %s",
+			auditRec.Code, truncate(auditRec.Body.String()))
+	}
+	var env struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(auditRec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("decode audit envelope: %v", err)
+	}
+	if env.Error.Code != "not_implemented" {
+		t.Errorf("audit envelope code = %q, want not_implemented", env.Error.Code)
+	}
+}
+
 // TestAuthenticatedRequestsSlideTheIdleWindow is finding 3's test. A session store on a 1s/5s policy
 // backs the router; the slider session is hit every 400ms for two seconds, which is six *uses*.
 // Refresh-on-use means the window slides on each use, so:
@@ -273,6 +348,35 @@ func newWiringRouter(t *testing.T, extra ...runtime.Object) (*Router, string) {
 // list tests use it directly so their pod set is exactly the one they declare.
 func newRouterFixture(t *testing.T, objects ...runtime.Object) (*Router, string) {
 	t.Helper()
+	return buildFixture(t, store.NewMemory(), objects...)
+}
+
+// wp20NoStoreSession is the session the nil-Store configuration (finding 3's test) targets. Its
+// own name keeps the actions_total series clear of wp16Series's, so the two tests can each read
+// deltas over the shared process registry under any run order.
+const wp20NoStoreSession = "sess-wp20"
+
+// newNoStoreRouter is finding 3's fixture: the same token-authenticated router over the sess-wp20
+// pod, with the Issuer wired so the lease mutations are real — but the Store dep left nil, the
+// configuration Deps allows and NewRouter accepts. The audit sink is then absent by the same
+// check recordAction makes, and the lease routes answer from the Issuer's own repository.
+func newNoStoreRouter(t *testing.T) (*Router, string) {
+	t.Helper()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:       wp20NoStoreSession,
+		Namespace:  kube.DefaultNamespace,
+		UID:        "uid-" + wp20NoStoreSession,
+		Generation: 1,
+	}}
+	return buildFixture(t, nil, pod)
+}
+
+// buildFixture is the shared body of the two fixtures: the token-authenticated router over the
+// objects the caller declares. st is the router's Store dep — the memory Store in the write-path
+// fixtures, nil in the nil-Store configuration. The lease issuer always runs over its own memory
+// repository, so the lease routes are real in both configurations.
+func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Router, string) {
+	t.Helper()
 
 	tokens := auth.NewMemoryTokenStore()
 	raw, err := auth.NewToken()
@@ -296,8 +400,8 @@ func newRouterFixture(t *testing.T, objects ...runtime.Object) (*Router, string)
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
-	mem := store.NewMemory()
-	issuer, err := lease.NewIssuer(lease.Config{}, mem.Leases())
+	issuerRepo := store.NewMemory()
+	issuer, err := lease.NewIssuer(lease.Config{}, issuerRepo.Leases())
 	if err != nil {
 		t.Fatalf("lease.NewIssuer: %v", err)
 	}
@@ -311,7 +415,7 @@ func newRouterFixture(t *testing.T, objects ...runtime.Object) (*Router, string)
 	if err := clientset.Start(ctx); err != nil {
 		t.Fatalf("kube.Client.Start: %v", err)
 	}
-	router, err := NewRouter(Deps{Auth: authenticator, Kube: clientset, Issuer: issuer, Store: mem})
+	router, err := NewRouter(Deps{Auth: authenticator, Kube: clientset, Issuer: issuer, Store: st})
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}

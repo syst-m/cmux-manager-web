@@ -201,7 +201,9 @@ func (i *Issuer) Issue(ctx context.Context, req IssueRequest) (Lease, error) {
 	if err := i.repo.Put(ctx, l); err != nil {
 		return Lease{}, fmt.Errorf("lease: store issued lease %s: %w", l.ID, err)
 	}
-	i.observe(l, req.Actor, string(reason))
+	// The post-mutation set is the pre-read the reissue check already paid for, plus the new
+	// lease: no extra store read on the hot path (WP20 finding 1).
+	i.observe(l, append(existing, l), req.Actor, string(reason))
 	i.log.Info("lease issued",
 		slog.String("session", l.SessionID),
 		slog.String("lease_id", l.ID),
@@ -279,7 +281,14 @@ func (i *Issuer) Revoke(ctx context.Context, req RevokeRequest) (Lease, error) {
 	if err := i.repo.Put(ctx, l); err != nil {
 		return Lease{}, fmt.Errorf("lease: store revoked lease %s: %w", l.ID, err)
 	}
-	i.observe(l, req.Actor, string(req.Reason))
+	// The revocation is recorded; the gauge describes the session's set as it now stands (WP20
+	// finding 1). Revoke is not the hot path Issue is, so this is the one caller pair that pays
+	// for the post-mutation snapshot itself.
+	set, err := i.repo.ListBySession(ctx, l.SessionID)
+	if err != nil {
+		return Lease{}, fmt.Errorf("lease: list after revoke for %s: %w", l.SessionID, err)
+	}
+	i.observe(l, set, req.Actor, string(req.Reason))
 	i.log.Info("lease revoked",
 		slog.String("session", l.SessionID),
 		slog.String("lease_id", l.ID),
@@ -331,7 +340,13 @@ func (i *Issuer) Rotate(ctx context.Context, leaseID string, ttl time.Duration, 
 	if err := i.repo.Put(ctx, old); err != nil {
 		return Lease{}, fmt.Errorf("lease: record rotation on %s: %w", old.ID, err)
 	}
-	i.observe(fresh, actor, string(IssueRotation))
+	// Both puts are done, so the session's set is complete and current: the revoked old lease,
+	// the fresh one, and any others (WP20 finding 1).
+	set, err := i.repo.ListBySession(ctx, old.SessionID)
+	if err != nil {
+		return Lease{}, fmt.Errorf("lease: list after rotate for %s: %w", old.SessionID, err)
+	}
+	i.observe(fresh, set, actor, string(IssueRotation))
 	i.log.Info("lease rotated",
 		slog.String("session", old.SessionID),
 		slog.String("lease_id", old.ID),
@@ -379,7 +394,7 @@ func (i *Issuer) Expire(ctx context.Context) (int, error) {
 		if err != nil {
 			return changed, fmt.Errorf("lease: sweep session %s: %w", session, err)
 		}
-		for _, l := range leases {
+		for j, l := range leases {
 			// The sweep's two transitions: an active lease past expiresAt becomes expired
 			// (api.md §8.2), and a lease whose pod UID moved becomes orphaned. The second needs the
 			// live pod, which the Issuer does not hold, so the sweep checks the first and
@@ -395,11 +410,15 @@ func (i *Issuer) Expire(ctx context.Context) (int, error) {
 			if err := i.repo.Put(ctx, l); err != nil {
 				return changed, fmt.Errorf("lease: store swept lease %s: %w", l.ID, err)
 			}
+			// Keep the iterated slice current with the store so each observation publishes the
+			// session's set as it stands after the transitions applied so far (WP20 finding 1):
+			// no extra read, and the final observation of the session sees the swept set whole.
+			leases[j] = l
 			reason := RevokeExpiry
 			if want == StateOrphaned {
 				reason = RevokeRotation
 			}
-			i.observe(l, "sweep", string(reason))
+			i.observe(l, leases, "sweep", string(reason))
 			changed++
 		}
 	}
@@ -426,7 +445,15 @@ type sessionLister interface {
 // observe records the three lease families for one lease: the counters with the reason it was
 // issued or revoked for, and the two gauges (active count, seconds remaining) observability.md
 // §1.2 defines for v1.1.
-func (i *Issuer) observe(l Lease, actor, reason string) {
+//
+// `set` is the session's lease set as it stands after the mutation this observation reports — the
+// whole session, not the touched lease. WP20 finding 1: this used to be the synthesised
+// []Lease{l}, and observeSet — documented to set the gauge from a session's lease set — could
+// only ever publish 0 or 1. Each caller hands over the set it already has: Issue appends the new
+// lease to the pre-read its reissue check paid for (no extra store read on the hot path), the
+// sweep keeps its iterated slice current as it transitions leases, and Revoke and Rotate take the
+// post-mutation snapshot ListBySession returns after their puts.
+func (i *Issuer) observe(l Lease, set []Lease, actor, reason string) {
 	if actor == "" {
 		actor = "anonymous"
 	}
@@ -438,7 +465,7 @@ func (i *Issuer) observe(l Lease, actor, reason string) {
 	}
 	metrics.LeaseSecondsRemaining.WithLabelValues(l.SessionID, actor).
 		Set(float64(max(0, int(time.Until(l.ExpiresAt).Seconds()))))
-	i.observeSet(l.SessionID, []Lease{l})
+	i.observeSet(l.SessionID, set)
 }
 
 // observeSet sets cmxweb_leases_active{session} from a session's lease set.

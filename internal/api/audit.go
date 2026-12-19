@@ -74,11 +74,21 @@ func (r *Router) handleAudit(w http.ResponseWriter, req *http.Request) {
 //
 // The transport fields the §6.2 schema declares but the handler does not know are stamped here from
 // the request; the sink mints ID and At when they are empty.
+//
+// The nil-Store guard gates BOTH sinks (WP20 finding 3). It used to sit after the increment, so a
+// nil-Store configuration counted actions the audit log never carried — the counter was the only
+// sink left running and the two drifted, the exact failure the contract above exists to prevent.
+// The §6.1 precedent that cmxweb_http_requests_total may overlap the request log "by design" does
+// not rescue the ungated order: that overlap is total in both directions, because the log pipeline
+// is not a nil-able dependency and nothing gates the counter on it. Here both sinks are fed from
+// this one function and only one of them was gated. So the invariant is configuration-independent:
+// every counted action is an audited one, and every audited action is counted — in a nil-Store
+// deployment the pair is consistently empty, the same deployment whose /api/v1/audit answers 501.
 func (r *Router) recordAction(req *http.Request, ev logx.AuditEvent) {
-	metrics.IncAction(ev.Action, ev.Actor, ev.Session)
 	if r.deps.Store == nil {
 		return
 	}
+	metrics.IncAction(ev.Action, ev.Actor, ev.Session)
 	if ev.RequestID == "" {
 		ev.RequestID = RequestID(req)
 	}

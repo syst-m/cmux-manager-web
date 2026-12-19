@@ -68,10 +68,16 @@ the SPA's primary copy comes from the WS stream (§13.1) and never polls.
 
 ### 1.5 ETag and `If-None-Match`
 
-Cacheable GETs return a weak `ETag` (informer generation + content hash); `If-None-Match`
-with a match yields a bare **304**. Writes take `If-Match` as optimistic concurrency: a config
-write racing `ade-sandbox-deploy` fails 409 instead of clobbering. ETags over Secret-bearing
-resources use the **redacted projection** (§12.3) — an ETag must not become a per-value oracle.
+Cacheable GETs return a weak `ETag` — a content-derived validator. The shared response writer
+hashes the bytes it is about to send (`api.weakETag`); object-scoped reads may instead carry the
+resource's own version (`kube.Client.ETag`, which prefixes the informer generation to the
+`resourceVersion`). The informer generation is not part of the shared writer's formula: it is
+undefined for the bodies no informer owns — the SPA shell, the embedded OpenAPI document,
+`/version` — and a counter that moves on any cluster delta would re-validate bodies whose bytes
+never changed. `If-None-Match` with a match yields a bare **304**. Writes take `If-Match` as
+optimistic concurrency: a config write racing `ade-sandbox-deploy` fails 409 instead of clobbering.
+ETags over Secret-bearing resources use the **redacted projection** (§12.3) — an ETag must not
+become a per-value oracle.
 
 ### 1.6 `?watch=true`
 
