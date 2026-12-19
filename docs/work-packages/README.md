@@ -4,7 +4,8 @@ Read this before your package file. It restates the binding rules verbatim so yo
 guess whether opening `docs/` was optional. It is not.
 
 **Project:** `cmux-manager-web` · Go module `github.com/syst-m/cmux-manager-web` · binary `cmxweb`
-**Base commit for this wave:** `ece5703`
+**Base commit for wave 9:** `140462a` (wave 1 was cut at `ece5703`; every later wave records its own
+base in its package file, and each wave-9 package repeats it in its own header)
 **Authoritative layout:** `docs/deployment.md` §2 "Repo layout" — the tree there is the contract.
 
 ## Non-negotiables
@@ -90,6 +91,38 @@ manifest's header — the npm manifest is not purely a function of `web/package-
 A **seam** wave, not a feature wave. `GET /api/v1/me` is declared by the SPA client and by nothing
 else, so closing B1 means editing five files that four earlier packages own — which is exactly the
 case the ownership rule exists for. One agent, all five files, one commit.
+
+## Waves 4–6 packages
+
+Briefs exist in this directory as `wave4-*.md` (7 files), `wave5-*.md` (3) and `wave6-*.md` (2), and
+all of their branches are merged — `main` carries their work through `WP20`. The README tabulates
+waves 1–3 by package because those were cut from a single plan; waves 4–6 were cut as follow-on
+waves off the audit and each brief records its own base commit in its header, which is the more
+durable record. The table above is not the index of everything that has merged; `git log` is.
+
+## Wave 9 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave9-go-correctness](wave9-go-correctness.md) | `internal/api/sessions.go`+test, `internal/metrics/registry.go`+test, `api/openapi.yaml`, `scripts/check-openapi.py`, `web/src/api/types.ts` | strong |
+| [wave9-docs-derivation](wave9-docs-derivation.md) | `docs/observability.md` `docs/deployment.md` `docs/api.md` `docs/ux.md` | fast |
+| [wave9-e2e-second-stab](wave9-e2e-second-stab.md) | `e2e/**` `Makefile` `.github/workflows/ci.yml` `web/package.json` `web/package-lock.json` `docs/licenses/web-dependencies.txt` `docs/testing/matrix.md` `.gitignore` | strong |
+| [wave9-ui-options](wave9-ui-options.md) | `docs/mockups/**` `docs/design.md` `scripts/palette-check.sh` `scripts/palette-search.mjs` `scripts/validate_palette.js` | strong |
+| [wave9-deploy-ade-sandbox](wave9-deploy-ade-sandbox.md) | `deploy/**` `docs/deploy-log.md` (new) | strong |
+
+All five own disjoint path sets, verified against `140462a`. The seams and their single owners:
+`Makefile`, `web/package.json`, `web/package-lock.json`, `.gitignore`, `.github/workflows/ci.yml`
+and `docs/licenses/web-dependencies.txt` all go to **WP23**, because the e2e target and the CI job
+are the things actually changing there and a second edit to any of them this wave would conflict.
+`api/openapi.yaml` and `scripts/check-openapi.py` go to **WP21**. `scripts/palette-*` go to **WP24**.
+`docs/wiring-audit.md`, `docs/plan.md` and `docs/work-packages/**` stay with the orchestrator — no
+package this wave edits them, because every one of them is a status document that only the
+orchestrator is allowed to re-derive.
+
+`deploy/**` going to **WP25** is the one deliberate exception to the rule that deploying is
+orchestrator work: a first-ever deploy means editing the manifests until they apply, and editing
+`deploy/**` while an agent owns it produces a merge nobody understands. So the deploy is a package
+this wave and the orchestrator reads its report instead of driving `kubectl`.
 
 ## Decision log
 
