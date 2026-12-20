@@ -16,6 +16,7 @@ package api
 // was visible in the JSON and invisible in the struct.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -159,5 +160,73 @@ func TestAuditSubjectSeamIsANoOpOutsideTheWrapper(t *testing.T) {
 	}
 	if seen.ID != subject.ID || seen.Credential != subject.Credential {
 		t.Errorf("sink resolved %+v, want the login subject {ID:frank, Credential:local}", *seen)
+	}
+}
+
+// TestGenericRowMarksPlanVersusExecution is WP41 item 4: the router-built audit row must be able to
+// answer "did this happen or was it priced?". It reads the flag off the response's X-DryRun header —
+// writeGate's plan-arm marker — and the end-to-end arm pins the case that proves the response is the
+// right source: a probe to the one write row that stages nothing, login/local. Login never went
+// through writeGate, so ?dryRun=true is a wish it ignores and the login executes; a row keyed off
+// the request's parameter would record that execution as a price. The wire cannot show the flag yet
+// — dto.AuditEntry has no dryRun field and store.AuditDTO drops it — so the assertions read the
+// store's own rows, where logx.AuditEvent still carries it. WP40's next-wave question is the schema
+// half.
+func TestGenericRowMarksPlanVersusExecution(t *testing.T) {
+	st := store.NewMemory()
+	hash, err := auth.HashPassword("hunter2")
+	if err != nil {
+		t.Fatalf("auth.HashPassword: %v", err)
+	}
+	a, err := auth.New(auth.Config{
+		Auth: "local", AuthMetrics: "none", OnAuthError: WriteAuthError,
+		Local: auth.LocalConfig{Users: []auth.LocalUser{
+			{Username: "frank", Role: auth.RoleAdmin, PasswordHash: hash},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	router, err := NewRouter(Deps{Auth: a, Kube: newTestKube(t), Store: st})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	// The direct arms: the row's DryRun mirrors the response's header, nothing else.
+	planned := &responseRecorder{ResponseWriter: httptest.NewRecorder(), status: http.StatusOK}
+	planned.Header().Set("X-DryRun", "true")
+	ev := router.routerAuditEvent(httptest.NewRequest(http.MethodPut, "/api/v1/config/env/CMXW_X", nil), planned)
+	if !ev.DryRun {
+		t.Error("routerAuditEvent on a response carrying X-DryRun: true produced DryRun=false, want true")
+	}
+	performed := &responseRecorder{ResponseWriter: httptest.NewRecorder(), status: http.StatusOK}
+	ev = router.routerAuditEvent(httptest.NewRequest(http.MethodPut, "/api/v1/config/env/CMXW_X", nil), performed)
+	if ev.DryRun {
+		t.Error("routerAuditEvent on a plain 200 produced DryRun=true, want false")
+	}
+
+	// The end-to-end arm: the SPA-style probe to login/local. The handler ignores the parameter and
+	// the login executes, so the generic row must read DryRun=false.
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/login/local?dryRun=true",
+		strings.NewReader(`{"username":"frank","password":"hunter2"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/login/local?dryRun=true = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if rec.Header().Get("X-DryRun") == "true" {
+		t.Error("login/local answered X-DryRun: true — it has no plan arm, so the fixture no longer proves the point")
+	}
+	events, _, err := st.Audit().List(context.Background(), store.AuditQuery{Action: "login.local"})
+	if err != nil {
+		t.Fatalf("list the audit rows: %v", err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("audit rows for login.local = %d, want 1", len(events))
+	}
+	if events[0].DryRun {
+		t.Error("the generic row for an executed probe to login/local carries DryRun=true — " +
+			"the row was built from the request's wish instead of the response it produced")
 	}
 }

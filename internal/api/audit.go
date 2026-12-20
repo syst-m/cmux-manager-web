@@ -223,7 +223,7 @@ func (r *Router) auditWrite(next http.Handler) http.Handler {
 		next.ServeHTTP(rec, req)
 		events := sink.drain()
 		if len(events) == 0 && is2xx(rec.statusOr()) {
-			events = []logx.AuditEvent{r.routerAuditEvent(req)}
+			events = []logx.AuditEvent{r.routerAuditEvent(req, rec)}
 		}
 		r.commitAudit(ctx, events)
 	})
@@ -233,7 +233,18 @@ func (r *Router) auditWrite(next http.Handler) http.Handler {
 // no event of its own: the action derived from the request path ("sessions.restart", "config.env"),
 // the actor from the auth subject — or from the subject the handler resolved via setAuditSubject,
 // when the request itself cannot carry one (WP36) — the concrete path as the target.
-func (r *Router) routerAuditEvent(req *http.Request) logx.AuditEvent {
+//
+// WP41 item 4: the row also carries DryRun, read off the response's X-DryRun header — the marker
+// writeGate sets on §1.7's plan arm. Since WP38 the SPA makes two calls per gated action, the
+// dry-run probe and the confirmed replay, and a row that cannot tell a price from an execution
+// makes the log unable to answer "did this actually happen?". The response header is the source,
+// not the request's ?dryRun parameter: the parameter is the client's wish, and a handler that
+// ignores it and executes anyway (login/local today — it never went through writeGate) would be
+// recorded as priced. The response says what the handler did. This is data logx.AuditEvent already
+// carried; the half that needs a schema change is the wire's — dto.AuditEntry has no dryRun field
+// and store.AuditDTO drops the flag, so GET /audit cannot yet show it, which is WP40's next-wave
+// question.
+func (r *Router) routerAuditEvent(req *http.Request, rec *responseRecorder) logx.AuditEvent {
 	actor, mode := actorFrom(req)
 	if sink := auditSinkFrom(req.Context()); sink != nil {
 		if sub := sink.resolved(); sub != nil {
@@ -248,6 +259,7 @@ func (r *Router) routerAuditEvent(req *http.Request) logx.AuditEvent {
 		ActorMode: mode,
 		Target:    req.URL.Path,
 		Result:    "ok",
+		DryRun:    rec.Header().Get("X-DryRun") == "true",
 	}
 	if id := pathParam(req, "id"); id != "" {
 		ev.Session = id
