@@ -255,9 +255,22 @@ is the fix the merge itself produced.
 | [wave13-audit-actor](wave13-audit-actor.md) | `internal/api/leases.go` `audit.go` `dto/dto.go` (by regeneration), `api/openapi.yaml`, `docs/api.md`, their tests | standard |
 | [wave13-allowlist-render](wave13-allowlist-render.md) | `internal/collector/allowlist.go` `named.go` `prometheus.go` + their tests | standard |
 | [wave13-client-dist-seam](wave13-client-dist-seam.md) | `web/src/api/client.ts`, `web/src/components/MachineDetail.tsx`, `web/dist/**`, the specs those changes move | standard |
+| [wave13-ws-error-shape](wave13-ws-error-shape.md) | `web/src/pages/Logs.tsx`, `web/dist/**`, `e2e/journeys/05-logs.spec.ts` | standard |
 
-Plus the fix in flight, not a package file: branch `fix-spec13-post-merge`, owning
-`e2e/journeys/13-confirm-dialog.spec.ts` alone.
+Plus the fix that was in flight when the wave was written, since merged as `775367d`: branch
+`fix-spec13-post-merge`, owning `e2e/journeys/13-confirm-dialog.spec.ts` alone.
+
+`wave13-ws-error-shape` is a **sixth** package, added after WP35 merged rather than partitioned up
+front, and it is the second instance of the same failure mode. WP35's merge made `/ws/logs` reachable,
+which changed what the logs page renders, and `e2e/journeys/05-logs.spec.ts` — owned by nobody in this
+wave — went red on merged main. The spec was asserting the REST arm's error code and the page had
+started rendering the WebSocket's instead, in a shape that duplicates the message into the slot meant for
+the code. Two things follow from that and both are recorded in the package: the rendering is a real
+defect and not a stale assertion, and **WP35's own report attributed the failure to the wrong package**
+because its "identical failures at base" control run reused a server (`reuseExistingServer: !CI`) and so
+graded its own patched binary twice. The control experiment was not a control. That is the same
+`ss`-vs-curl class of mistake the wave had already been warned about, one tier up: a control run has to
+be verified to be running the thing it claims to be running, too.
 
 All four are verified disjoint — no file appears in two owned lists, and none of them needs
 `internal/api/sessions.go`, which is where wave 11's largest file sits. The partition rule that

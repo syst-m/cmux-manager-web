@@ -44,6 +44,12 @@ merged:
   `13-confirm-dialog.spec.ts` — but claim only what your change actually moves, and list each one in
   your report.
 
+**Amended after WP35 merged.** `web/dist/**` and `e2e/journeys/05-logs.spec.ts` are **WP39's** now
+([wave13-ws-error-shape.md](wave13-ws-error-shape.md)), because making `/ws/*` reachable changed what the
+logs page renders and that fix needs a bundle rebuild of its own. If WP39 merges before you, the bundle
+you rebuild already contains its `Logs.tsx` change — take it as given and do not restate it. If you are
+somehow live at the same time, `web/dist` is contested and the two of you need an order.
+
 ## You do not touch
 
 **Contested — nothing, if you are running when the rest of the wave has merged.** If any of WP34–WP37 is
