@@ -26,6 +26,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp39-ws-error-shape` | `74071c0` | `413c1ff` |
 | `wp37-allowlist-render` | `6c06a59` | `7a2485e` |
 | `wp38-client-dist-seam` | `7b0ba6d` | `947eaca` |
+| `wp42-collector-cache` | `da24e84` | `736e305` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

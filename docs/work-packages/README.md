@@ -334,6 +334,21 @@ rule, and the code enforces a grammar — alphanumerics plus `- . _`, max 63 —
 WP42 owns that as a decide-which-side-is-wrong item, with refusing the finding listed as a legitimate
 outcome, and the citation fix belongs to WP40's citation-integrity item.
 
+**WP42 merged as `736e305` (`da24e84`) and refused the finding — correctly.** The rule the code
+enforces is Kubernetes' own label-value character set, which has no leading-character rule; adding one
+would import the DNS-1123 *name* rule into a *value* guard and reject `-a` and `.` that the cluster
+accepts. The citation was the defect, in three places, not one. The sentence `docs/api.md` needs went
+to WP40, which owns that file this wave, rather than being placed under it.
+
+Two of its mutants were the author's; two were mine and deliberately different — stamping `time`
+*unconditionally* kills `TestQueryCacheAtTheClient` (the caller-supplied half, which the author's
+mutants leave green), and keying on the path alone kills three tests including
+`TestNamedQueriesReachUpstream`. Four mutants, four distinct failures, each naming its defect. It also
+reported a defect it chose not to fix — `named.go:62` derives `end` from `time.Now()` and hands it to
+the range path as caller-supplied, reintroducing the instant problem through the range door — because
+fixing it moves every sparkline's last datapoint by up to 59 s, which is a product decision and not a
+cache fix. That is now queued rather than buried.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
