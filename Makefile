@@ -57,12 +57,27 @@ GO_LICENSES_VERSION   ?= v1.6.0
 # the SHA. This separates the two roles wave-1's WP2 had on one variable.
 RELEASE_VERSION ?= v0.1.0
 CMXW_VERSION      ?= $(RELEASE_VERSION)
-CMXW_IMAGE        ?= $(IMAGE_REPO):$(RELEASE_VERSION)
-CMXW_IMAGE_DIGEST ?=            # 64-hex, sha256: prefix optional; empty → tag-space ref
+# No `:$(RELEASE_VERSION)` here on purpose. render-manifests.py:14-17 documents that when a
+# digest is given the reference is `repo@sha256:…` — the roll-runbook form — and the committed
+# 30-deployment.yaml follows it. Appending the tag as well renders `repo:v0.1.0@sha256:…`,
+# which is valid syntax but is not the documented form and not the golden, so a default render
+# could not reproduce the committed file. The release version still rides on the manifest's
+# version label via CMXW_VERSION; the image ref is pinned by digest alone.
+CMXW_IMAGE        ?= $(IMAGE_REPO)
+# 64-hex, sha256: prefix optional; empty → tag-space ref. Empty was not a workable default
+# once WP25 pushed a real image: the committed 30-deployment.yaml pins the digest form, so a
+# default render produced the tag form and render-check failed on it. WP25 had to pass the
+# digest on the command line to prove its own render, which is the same class of defect as
+# the LB IP below — a golden file whose inputs the Makefile does not carry.
+CMXW_IMAGE_DIGEST ?= 5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
-# LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139, which is
-# why `make render` with defaults could not reproduce the committed 20-service.yaml.
-CMXW_LB_IP        ?= 10.10.111.143
+# LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
+# it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
+# SAN (.143) disagreeing with the address the Service actually carries. .144 is what the live
+# Service reports and what its cert now SANs, so it is the value that makes a default render
+# reproduce the committed manifest. An address in a manifest survives neither a pool change nor
+# a renumber — the wart 20-service.yaml's own header calls out, now written down in the log.
+CMXW_LB_IP        ?= 10.10.111.144
 # Longer than the aligned names above, so it gets its own line rather than breaking the
 # column. Public material committed in-repo (10-config.yaml.tmpl's __FREEIDP_CA_PEM__
 # slot); §11.2 lists the seeding path as undecided and vendoring the PEM is one answer.
