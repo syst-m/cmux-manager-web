@@ -119,8 +119,12 @@ func TestAllowlistRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if want := `cmxweb_session_ready{namespace="ade-sandbox",session="cmux-dev-0"}`; out != want {
-		t.Errorf("Render = %q\nwant     %q", out, want)
+	if want := `cmxweb_session_ready{namespace="ade-sandbox",session="cmux-dev-0"}`; out.Expr != want {
+		t.Errorf("Render = %q\nwant     %q", out.Expr, want)
+	}
+	if out.Name != "session_ready" {
+		t.Errorf("Render carried the name %q, want %q — the rendered value has to remember where it came from",
+			out.Name, "session_ready")
 	}
 
 	// An expression needing only the namespace is validated for the namespace alone.
@@ -128,8 +132,8 @@ func TestAllowlistRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render(build_info): %v", err)
 	}
-	if out != "cmxweb_build_info" {
-		t.Errorf("build_info rendered %q", out)
+	if out.Expr != "cmxweb_build_info" {
+		t.Errorf("build_info rendered %q", out.Expr)
 	}
 
 	if _, err := list.Render("not_on_the_table", "ns", "s"); err == nil || !IsAllowlisted(err) {
@@ -146,13 +150,13 @@ func TestAllowlistRender(t *testing.T) {
 	} {
 		out, err := list.Render("session_ready", args[0], args[1])
 		if args[0] == "ade-sandbox" && args[1] == "cmux-dev-0" {
-			if err != nil || out == "" {
-				t.Fatalf("control render failed: (%q, %v)", out, err)
+			if err != nil || out.Expr == "" {
+				t.Fatalf("control render failed: (%q, %v)", out.Expr, err)
 			}
 			continue
 		}
 		if err == nil {
-			t.Errorf("Render(%q, %q) produced %q — the injection went through", args[0], args[1], out)
+			t.Errorf("Render(%q, %q) produced %q — the injection went through", args[0], args[1], out.Expr)
 		}
 	}
 }
@@ -192,6 +196,96 @@ func TestAllowlistValidate(t *testing.T) {
 	}
 	if err := validateExpr(tmplOf("sessions_ready_total")); err != nil {
 		t.Errorf("validateExpr rejected a good expression: %v", err)
+	}
+}
+
+// TestAllowlistRenderThenValidate is WP37's reproduction, and it is the test the two above could
+// not be. Render substitutes {{.Namespace}} and {{.Session}} into the template, and what it returns
+// is therefore a *different string* from the one byExpr is keyed on: the index is built from the
+// unrendered template. So a templated entry has to be validated after Render, never on the
+// template — and the template is the one form that always passed. A test that used it graded the
+// bug green (prometheus_test.go's fixtures passed raw template strings to Query until WP37, which
+// is why 37 entries of table coverage never caught this).
+//
+// Two halves, both required: every entry must survive Render → validation, and non-member text must
+// still be refused. The second half is what stops the fix from widening §11.2's tunnel.
+func TestAllowlistRenderThenValidate(t *testing.T) {
+	list := DefaultAllowlist()
+	const ns, session = "ade-sandbox", "cmux-dev-0"
+
+	templated := 0
+	for _, q := range namedQueries {
+		rendered, err := list.Render(q.Name, ns, session)
+		if err != nil {
+			t.Fatalf("Render(%q, %q, %q): %v", q.Name, ns, session, err)
+		}
+		if rendered.Name != q.Name {
+			t.Errorf("Render(%q) carried the name %q", q.Name, rendered.Name)
+		}
+		if rendered.Expr != q.Expr {
+			templated++
+		}
+		if err := list.ValidateNamed(rendered); err != nil {
+			t.Errorf("ValidateNamed(Render(%q)) failed: %v — rendered as %q", q.Name, err, truncate(rendered.Expr, 72))
+		}
+		// The asymmetry that is the defect's shape: the arbitrary-text gate still misses a rendered
+		// template, because byExpr holds templates. /stats and /metrics used to arrive here, and
+		// after WP37 nothing should.
+		if rendered.Expr != q.Expr {
+			if err := list.Validate(rendered.Expr); !IsAllowlisted(err) {
+				t.Errorf("Validate(%q) passed: a rendered template must not be a row in byExpr — "+
+					"the two gates have stopped being the same check", truncate(rendered.Expr, 72))
+			}
+		}
+	}
+	if templated == 0 {
+		t.Fatal("not one entry changed under Render: the table has no templates, so this proves nothing")
+	}
+	t.Logf("%d of %d entries are templated — the rest are the vacuous control the template form always passed",
+		templated, len(namedQueries))
+}
+
+// TestAllowlistRejectsRenderedLookalikes: §11.2's half. The named path stops re-deriving
+// membership from text; the arbitrary path (/api/v1/query) must not start accepting it. A
+// rendered-looking query is still text, and text is legal only by being on the table.
+func TestAllowlistRejectsRenderedLookalikes(t *testing.T) {
+	list := DefaultAllowlist()
+
+	control, err := list.Render("session_ready", "ade-sandbox", "cmux-dev-0")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	other, err := list.Render("session_ready", "kube-system", "cmux-dev-0")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if control.Expr == other.Expr {
+		t.Fatal("the two renders are the same string; the fixture cannot tell them apart")
+	}
+
+	rejects := []struct {
+		why  string
+		expr string
+	}{
+		{"a rendered query in another namespace", other.Expr},
+		{"a rendered query with the injection smuggled into the tail",
+			control.Expr + ` OR rate(injected[5m])`},
+		{"the injection on its own", `cmxweb_session_ready{namespace="ade-sandbox",session=""} OR rate(injected[5m])`},
+		{"a foreign expression", `rate(nope_total[5m])`},
+		{"a bare metric", `up`},
+		{"an allowlisted name given as text, without its template", `"session_ready"`},
+	}
+	for _, r := range rejects {
+		if err := list.Validate(r.expr); !IsAllowlisted(err) {
+			t.Errorf("Validate(%q) — %s: %v, want the allowlist sentinel", truncate(r.expr, 72), r.why, err)
+		}
+	}
+
+	// The control the other direction: an untemplated entry is its own template, so the arbitrary
+	// path still admits it. Without this the test above could pass on a Validate that rejects
+	// everything.
+	if err := list.Validate(tmplOf("build_info")); err != nil {
+		t.Errorf("Validate(build_info) — an untemplated entry is legal arbitrary text: %v", err)
 	}
 }
 

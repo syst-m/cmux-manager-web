@@ -169,10 +169,29 @@ func (c *Client) Config() Config { return c.cfg }
 //
 // The returned error is a *UpstreamError whenever Prometheus itself answered badly or not at all —
 // the case api.md §11.3 wants rendered as a degraded 200 rather than a 503.
+//
+// The query is arbitrary text: the caller wrote it, and the allowlist is what makes it legal. The
+// collector's own named queries arrive through queryRendered, which checks the name instead of
+// re-deriving membership from rendered text; both then fall into the same body below.
 func (c *Client) Query(ctx context.Context, query string, at time.Time) (*Result, error) {
 	if err := c.cfg.Allowlist.Validate(query); err != nil {
 		return nil, err
 	}
+	return c.instantQuery(ctx, query, at)
+}
+
+// queryRendered runs an instant query the allowlist rendered. Its gate is ValidateNamed, not
+// Validate: the rendered expression is not a row in the template-keyed index byExpr holds, and
+// asking it was what made every templated named query answer 422 until WP37.
+func (c *Client) queryRendered(ctx context.Context, q RenderedQuery, at time.Time) (*Result, error) {
+	if err := c.cfg.Allowlist.ValidateNamed(q); err != nil {
+		return nil, err
+	}
+	return c.instantQuery(ctx, q.Expr, at)
+}
+
+// instantQuery is the body both instant paths share, past the point where the two differ.
+func (c *Client) instantQuery(ctx context.Context, query string, at time.Time) (*Result, error) {
 	if at.IsZero() {
 		at = time.Now().UTC()
 	}
@@ -180,11 +199,24 @@ func (c *Client) Query(ctx context.Context, query string, at time.Time) (*Result
 	return c.do(ctx, "api/v1/query", q, query, c.cfg.InstantTTL)
 }
 
-// QueryRange runs a range query (GET /api/v1/query_range).
+// QueryRange runs a range query (GET /api/v1/query_range). Arbitrary text, validated as Query's is.
 func (c *Client) QueryRange(ctx context.Context, query string, start, end time.Time, step time.Duration) (*Result, error) {
 	if err := c.cfg.Allowlist.Validate(query); err != nil {
 		return nil, err
 	}
+	return c.rangeQuery(ctx, query, start, end, step)
+}
+
+// queryRenderedRange is queryRendered's range half, for the named path named.go takes.
+func (c *Client) queryRenderedRange(ctx context.Context, q RenderedQuery, start, end time.Time, step time.Duration) (*Result, error) {
+	if err := c.cfg.Allowlist.ValidateNamed(q); err != nil {
+		return nil, err
+	}
+	return c.rangeQuery(ctx, q.Expr, start, end, step)
+}
+
+// rangeQuery is the body both range paths share.
+func (c *Client) rangeQuery(ctx context.Context, query string, start, end time.Time, step time.Duration) (*Result, error) {
 	if step <= 0 {
 		return nil, fmt.Errorf("collector: query_range needs a positive step")
 	}
@@ -425,11 +457,28 @@ func (e *UpstreamError) Unwrap() error { return e.Cause }
 
 // Reason is the human-readable cause the `degraded.reason` field carries (api.md §11.3's
 // "prometheus unreachable").
+//
+// A transport failure arrives as Cause wrapped in an *url.Error, whose own Error() is
+// `Get "<upstream URL>": <cause>` — and that URL carries the query plus a per-request nanosecond
+// `time=`. Two reads of the same broken Prometheus therefore produce two different reasons, which is
+// what 04-machine-detail.spec.ts:145 caught once the named path stopped answering 422: the panel is
+// rendered from one /stats read and the expectation comes from another. Error() keeps the URL
+// because the log line wants it; the degraded block wants the cause, so the wrapper is peeled here —
+// which also stops a long query from eating the 256-byte cap and truncating the cause out of the
+// reason entirely.
 func (e *UpstreamError) Reason() string {
 	if e.Cause == nil {
 		return "prometheus unreachable"
 	}
-	return truncate(e.Cause.Error(), 256)
+	cause := e.Cause
+	var ue *url.Error
+	for errors.As(cause, &ue) {
+		if ue.Err == nil {
+			break
+		}
+		cause = ue.Err
+	}
+	return truncate(cause.Error(), 256)
 }
 
 // IsUpstream reports whether err is a Prometheus-side failure — the predicate a handler uses to

@@ -109,36 +109,60 @@ func (a *Allowlist) Names() []string {
 	return names
 }
 
-// Render fills a named query's template with the namespace and session it applies to.
+// RenderedQuery is a query the allowlist itself produced: the expression with {{.Namespace}} and
+// {{.Session}} substituted, and the name it was rendered from.
+//
+// It is a type rather than a bare string because the fact it carries cannot be recovered from the
+// text. Render substitutes the arguments, so the result is not the template — and `byExpr` is keyed
+// on the template. A rendered query therefore has no row in that index *by construction*, and
+// Validate's membership test can never succeed on one. A string could not tell the two kinds of
+// query apart at a call site: caller text from /api/v1/query, which api.md §11.2 makes legal by
+// membership, and the collector's own output, which is legal because its name is on the list.
+// Running the second through the first is what made /stats and /metrics answer 422 until WP37.
+type RenderedQuery struct {
+	// Name is the allowlist entry this was rendered from.
+	Name string
+	// Expr is the rendered PromQL — what goes to Prometheus, and what the API echoes back so the
+	// UI can build its "open in Prometheus" link.
+	Expr string
+}
+
+// Render fills a named query's template with the namespace and session it applies to and returns
+// the result as a RenderedQuery: allowlisted by its name, its arguments checked below.
 //
 // The arguments are validated before substitution, not after: an unvalidated session name is how
 // `{"} OR rate(x[5m])` turns a parameter into a query, and the label-value pattern below is the
-// same one api.md §1.4 gives the session id.
-func (a *Allowlist) Render(name, namespace, session string) (string, error) {
+// same one api.md §1.4 gives the session id. Nothing needs to re-check the rendered text against
+// the table afterwards — that is the category error the type exists to end.
+func (a *Allowlist) Render(name, namespace, session string) (RenderedQuery, error) {
 	q, ok := a.byName[name]
 	if !ok {
-		return "", fmt.Errorf("collector: query %q is not on the allowlist: %w", name, ErrNotAllowlisted)
+		return RenderedQuery{}, fmt.Errorf("collector: query %q is not on the allowlist: %w", name, ErrNotAllowlisted)
 	}
 	tmpl, ok := a.templates[name]
 	if !ok {
-		return "", fmt.Errorf("collector: query %q has no compiled template", name)
+		return RenderedQuery{}, fmt.Errorf("collector: query %q has no compiled template", name)
 	}
 	args := struct{ Namespace, Session string }{Namespace: namespace, Session: session}
 	if strings.Contains(q.Expr, "{{.Namespace}}") && !validLabelValue(namespace) {
-		return "", fmt.Errorf("collector: query %q: invalid namespace %q", name, namespace)
+		return RenderedQuery{}, fmt.Errorf("collector: query %q: invalid namespace %q", name, namespace)
 	}
 	if strings.Contains(q.Expr, "{{.Session}}") && !validLabelValue(session) {
-		return "", fmt.Errorf("collector: query %q: invalid session %q", name, session)
+		return RenderedQuery{}, fmt.Errorf("collector: query %q: invalid session %q", name, session)
 	}
 	var sb strings.Builder
 	if err := tmpl.Execute(&sb, args); err != nil {
-		return "", fmt.Errorf("collector: render query %q: %w", name, err)
+		return RenderedQuery{}, fmt.Errorf("collector: render query %q: %w", name, err)
 	}
-	return sb.String(), nil
+	return RenderedQuery{Name: name, Expr: sb.String()}, nil
 }
 
 // Validate is api.md §11.2's gate for a query string arriving on /api/v1/query: it must be an
 // allowlisted expression, and it must parse.
+//
+// It is the *arbitrary-text* gate — the caller supplied the string, so membership is the only thing
+// that makes it legal. The collector's named path does not come through here; ValidateNamed is its
+// gate, and a RenderedQuery must not be run through Validate (WP37: it answered 422).
 //
 // The allowlist half is exact membership. The parse half is structural here — balanced brackets and
 // quotes, no stray semicolons, a length bound — because a real PromQL parser means depending on
@@ -154,6 +178,29 @@ func (a *Allowlist) Validate(query string) error {
 		return fmt.Errorf("collector: query %s is not on the allowlist: %w", truncate(query, 128), ErrNotAllowlisted)
 	}
 	return validateExpr(query)
+}
+
+// ValidateNamed is Validate's named twin: the same two halves, but membership is checked by the name
+// the render carries rather than by looking the text up in byExpr.
+//
+// The distinction is the whole of WP37. Validate answers "is this *text* on the allowlist", which is
+// the right question for a query a caller typed and the wrong one for a query the allowlist itself
+// rendered — byExpr is keyed on the unrendered template, so a substituted expression is not a row in
+// it, and every templated named query came back ErrNotAllowlisted and answered 422. Validating by
+// name asks the question that has an answer: is `session_ready` on the table? It is.
+//
+// It re-checks the name Render already checked, and that is deliberate rather than redundant: it is
+// what makes the collector's hand-forward contract hold on its own — "a query the collector returns
+// was validated by the allowlist" — instead of resting on the Render call one line above it.
+func (a *Allowlist) ValidateNamed(q RenderedQuery) error {
+	expr := strings.TrimSpace(q.Expr)
+	if _, ok := a.byName[q.Name]; !ok {
+		return fmt.Errorf("collector: query %q is not on the allowlist: %w", q.Name, ErrNotAllowlisted)
+	}
+	if expr == "" {
+		return fmt.Errorf("collector: query %q rendered empty: %w", q.Name, ErrNotAllowlisted)
+	}
+	return validateExpr(expr)
 }
 
 // ErrNotAllowlisted is the "query is not on the allowlist" sentinel. api.md maps it to a 422

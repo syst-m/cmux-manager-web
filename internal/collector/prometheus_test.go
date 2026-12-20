@@ -17,6 +17,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -373,6 +374,49 @@ func TestUpstreamErrorReasonWithoutCause(t *testing.T) {
 	ue := &UpstreamError{Query: testVectorExpr, URL: "http://prom.test"}
 	if ue.Reason() != "prometheus unreachable" {
 		t.Errorf("Reason() = %q, want %q", ue.Reason(), "prometheus unreachable")
+	}
+}
+
+// TestUpstreamErrorReasonPeelsTheURLWrapper is WP37's second defect, and the one the fix
+// un-masked. http.Client wraps a transport failure in an *url.Error, whose Error() reads
+// `Get "<url>": <cause>` — so Reason() used to hand the degraded block a string containing the whole
+// upstream URL, `time=` at nanosecond precision included. Two /stats reads never agree, and
+// 04-machine-detail.spec.ts:145 (which renders the panel from one read and expects the reason from
+// another) failed on every machine row. The URL belongs in Error(), the log line; Reason() wants the
+// cause. The table's "transport failure" row exercises the same wrapping through the real client.
+func TestUpstreamErrorReasonPeelsTheURLWrapper(t *testing.T) {
+	const dial = "dial tcp 10.0.0.9:9090: connect: connection refused"
+	// The URL exactly as http.Client builds it for an instant read: the query, and `time=`.
+	u := `http://prom.test/api/v1/query?query=rate(container_cpu_usage_seconds_total%5B5m%5D)` +
+		`&time=2026-12-20T17%3A52%3A25.074344679Z`
+
+	ue := &UpstreamError{Query: testVectorExpr, URL: u, Cause: &url.Error{Op: "Get", URL: u, Err: errors.New(dial)}}
+	if got := ue.Reason(); got != dial {
+		t.Errorf("Reason() = %q, want the bare cause %q — the url.Error wrapper is not a cause", got, dial)
+	}
+	for _, part := range []string{"Get \"", "time=", "http://"} {
+		if strings.Contains(ue.Reason(), part) {
+			t.Errorf("Reason() = %q still carries %q, which the degraded block renders verbatim", ue.Reason(), part)
+		}
+	}
+	if !strings.Contains(ue.Error(), "time=") {
+		t.Errorf("Error() = %q, want it to keep the upstream URL — a log line without it is half a report", ue.Error())
+	}
+	// Two layers (http.Client can wrap twice) peel in one pass.
+	twice := &UpstreamError{Query: testVectorExpr, URL: u, Cause: &url.Error{
+		Op: "Get", URL: u, Err: &url.Error{Op: "Get", URL: u, Err: errors.New(dial)},
+	}}
+	if got := twice.Reason(); got != dial {
+		t.Errorf("Reason() over two url.Error layers = %q, want %q", got, dial)
+	}
+	// And the cap earns its keep now: 240 bytes of wrapper used to fit inside Reason()'s 256 and push
+	// the cause out of the string entirely, so the degraded block said nothing a reader could act on.
+	long := &UpstreamError{Query: testVectorExpr, URL: u, Cause: &url.Error{
+		Op: "Get", URL: u, Err: errors.New(strings.Repeat("x", 240) + ": " + dial),
+	}}
+	got := long.Reason()
+	if !strings.Contains(got, "dial tcp") || !strings.HasSuffix(got, "…") || len(got) != 256+len("…") {
+		t.Errorf("Reason() = %q (%d bytes), want the cause truncated at the cap with the dial error still visible", got, len(got))
 	}
 }
 
