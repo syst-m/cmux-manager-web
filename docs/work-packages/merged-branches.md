@@ -24,6 +24,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp35-ws-reachability` | `1bd60f3` | `f64ce38` |
 | `wp36-audit-actor` | `7076f74` | `76349ca` |
 | `wp39-ws-error-shape` | `74071c0` | `413c1ff` |
+| `wp37-allowlist-render` | `6c06a59` | `7a2485e` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -40,6 +41,15 @@ which the package's **You own** list does not name — though its scope item 2 s
 call site", so the instruction implies the file and the do-not-touch list does not name it either. The
 agent flagged it rather than implementing it silently, which is the behaviour the package's
 "you may refuse an instruction" clause exists to produce. The merge message records the acceptance.
+
+`wp37-allowlist-render` has two commits and the second is a verification artefact, not a fix.
+`2a9b7c4` passed `go test ./...`; the orchestrator's mutation — `ValidateNamed` stubbed to
+`return nil` — passed `internal/collector` *and* `internal/api`, which showed the named gate's
+reject direction had nothing behind it. `TestNamedUnknownName` grades `Render`, not the gate:
+`QueryNamed` renders first and `Render` refuses an unknown name before `ValidateNamed` is reached.
+`6c06a59` adds `TestValidateNamedRejects`, which hands the gate a `RenderedQuery` a caller
+assembled — the only way in. The tip recorded above is the second commit, so the verification of the
+first still names a real object.
 
 `wp28-api-readpath` carries one orchestrator-authored resolution rather than a follow-on commit.
 `internal/api/stubs_test.go` conflicted because WP28 and WP29 deleted rows from opposite bases:

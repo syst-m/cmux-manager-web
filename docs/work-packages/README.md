@@ -41,6 +41,11 @@ Violating one of these is a failed package, not a style preference.
 - **Work only inside your assigned worktree.** Use absolute paths in every command; the shell's
   working directory resets between calls in some harnesses, and `go build ./...` run in the wrong
   tree describes someone else's code.
+- **Do not use `git stash` — commit instead.** Stash refs live in the shared git *common* directory,
+  so two agents stashing in parallel worktrees swap change sets: `wp36-audit-actor` and
+  `wp37-allowlist-render` both reported finding the other's files in their own tree, and one pair of
+  change sets had to be reconstructed from snapshots. A commit is per-worktree; a stash is not. The
+  file-ownership rule does not cover git's shared state, and this is the one that bites.
 - **Touch only the paths in your `You own` list.** If a file you need is owned by someone else and
   is missing, record it in `FOLLOW-UPS` — do not create it, and do not edit it.
 - **You may refuse an instruction.** If something in your package is wrong — a path that doesn't
