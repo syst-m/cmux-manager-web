@@ -343,8 +343,18 @@ kustomize:
 	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone > /dev/null
 
 ## deploy: apply the overlay into ade-sandbox
+#
+# Not `kubectl apply -k deploy/kustomize`. The base lists `../plain-yaml/*.yaml`, and kubectl
+# (v1.37.1 / kustomize v5.8.1) refuses to load a resource above the kustomization root:
+# "security; file '…/deploy/plain-yaml/00-rbac.yaml' is not in or below
+# '…/deploy/kustomize'". That restriction is lifted by `--load-restrictor=LoadRestrictionsNone`,
+# which `kubectl kustomize` accepts and `kubectl apply` does not — so the two-step form below is
+# the same build `make kustomize` and the CI job already validate, piped into apply. The command
+# as written here had never succeeded: WP25's deploy-log records applying the plain-yaml files one
+# by one with `-f`, and `make deploy` was never the route that deployed it.
 deploy:
-	kubectl apply -k deploy/kustomize -n ade-sandbox
+	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone \
+		| kubectl apply -n ade-sandbox -f -
 
 ## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
 ## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
