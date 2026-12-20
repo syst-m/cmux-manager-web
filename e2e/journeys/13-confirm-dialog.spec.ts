@@ -7,13 +7,18 @@
  * raises it as a planned write: `plan` is a PlanState, Confirm is disabled while the plan is
  * loading, and a failed plan says so instead of silently blocking (B7). ConfirmDialog.test.tsx tests
  * the component against a stub, which means the stub decides all of this — it answers the reveal with
- * a value and answers the dry run with a ready plan, so the two arms neither spec exercises are
- * exactly the two the real endpoints produce.
+ * a value and answers the dry run with a ready plan.
  *
- * At 402182f both call sites fail. `/sessions/{id}/restart` and `/sessions/{id}/secrets/{key}:reveal`
- * are M2 scaffolds returning 501 (internal/api/sessions.go), so the honest assertion is the failure
- * the UI surfaces — the same division of labour 08-secrets documents for the reveal. The strings the
- * assertions use are therefore read rather than typed:
+ * Written on base 9718174, every assertion here was pinned to a failure: `/sessions/{id}/restart`
+ * and `/sessions/{id}/secrets/{key}:reveal` were M2 scaffolds returning 501, and the dry run 501'd
+ * with them. WP28 (6d7886e) implemented all three, so the stub's two answers became what the real
+ * endpoints produce — and this file was rewritten in the merge's wake to assert the arms the real
+ * endpoints produce. The reveal leg now probes the endpoint the way 08-secrets does — 200,
+ * `revealed: true`, the value, and the headers §12.1 makes load-bearing. The machine leg asserts
+ * *both* plan arms: the failed one by manufacturing it — the dry run is held open and answered with
+ * an error envelope — and the successful one by letting the real planner answer. Arm B7 survives the
+ * planner becoming real by injection rather than by accident. The strings the assertions use are
+ * still read rather than typed, with one deliberate exception:
  *
  *   - the **title** is composed from the row or page the dialog was raised from — the ledger row's
  *     own cells for the secrets call site, `.page-head h1` for the machine one — and cross-checked
@@ -21,12 +26,18 @@
  *   - the **confirm label** is derived from the trigger that raised the dialog: `Reveal…` → `Reveal`,
  *     `Restart` → `Restart`. That is the call site passing the action's name to the component, and it
  *     fails from either side if the two ever drift;
- *   - the **error string** in the plan-failed hint and in the toast after Confirm is `errorName(e)`,
- *     i.e. the code the server returned, read back out of the endpoint directly with `callApi`.
+ *   - the **plan-failed hint** in the outage leg prints `errorName(e)` — the code the failure
+ *     envelope carries. That one is typed rather than read back, because this file is what
+ *     manufactures the envelope; the reveal's outcome is read back out of the endpoint with
+ *     `callApi`, exactly as 08-secrets reads it.
  *
  * The MachineDetail leg holds the dry-run POST open with `page.route` for long enough to observe the
  * loading arm — Confirm disabled, "Computing the server-side plan…", no plan lines. Without the hold
- * the 501 lands in the same millisecond as the click and the arm is sampled at random.
+ * the answer lands in the same millisecond as the click and the arm is sampled at random. The hold
+ * does double duty now: the same route answers the held request with the outage's error envelope,
+ * which is how the failed-plan arm is reached deterministically. The route is lifted after the
+ * first Cancel, so the second opening asks the real planner — the success arm, the one the
+ * component stub could never produce.
  *
  * One thing this file had to learn the hard way: ConfirmDialog registers its Escape handler and takes
  * its initial focus in the *same* mount effect (ConfirmDialog.tsx:40-46), so a keypress delivered in
@@ -52,10 +63,21 @@ import { callApi, open } from '../lib/session';
 /** Secrets.tsx:33 — the gate's floor, which is api.md §12.1's `minLength: 8` on the reveal reason. */
 const MIN_REASON = 8;
 
-/** The server's error envelope (api.md §2.2), narrowed to the code the UI prints. */
-interface ErrorBody {
-  error?: { code?: string; message?: string };
+/** POST …/secrets/{key}:reveal (api.md §12.1) — the body the revealed card renders from. */
+interface RevealBody {
+  revealed?: boolean;
+  key?: string;
+  value?: string;
+  revealedAt?: string;
+  expiresIn?: string;
 }
+
+/**
+ * The code the injected planner outage answers with. The outage leg manufactures the failed plan, so
+ * this is the one code in the file typed rather than read back: the hint prints `errorName(e)`, i.e.
+ * the code the failure envelope carries, and this file is what wrote the envelope.
+ */
+const PLAN_OUTAGE_CODE = 'plan_outage';
 
 const dialog = (page: Page): Locator => page.locator('.dialog[role="dialog"]');
 const titleOf = (page: Page): Locator => dialog(page).locator('h2#confirm-title');
@@ -73,25 +95,29 @@ function triggerText(text: string | null): string {
   return (text ?? '').replace(/\s*…\s*$/, '');
 }
 
-/** The code an unimplemented write answers with, read out of the endpoint rather than typed. */
-async function failureCodeOf(page: Page, path: string, body: unknown): Promise<string> {
-  const probe = await callApi<ErrorBody>(page.request, path, { method: 'POST', data: body });
-  expect(probe.status, `POST ${path} during the run`).toBe(501);
-  const code = probe.body.error?.code;
-  expect(code, `POST ${path} answered 501 with no error code — the UI cannot print one`).toBeTruthy();
-  return code as string;
-}
-
 /** The Lifecycle card's action buttons, as the page renders them. */
 function lifecycleOf(page: Page): Locator {
   return page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Lifecycle' }) });
 }
 
-/** Hold the page's dry-run POSTs open so the dialog's loading arm is observable rather than racy. */
+const DRY_RUN_GLOB = '**/api/v1/**';
+
+/**
+ * The injected planner outage. Each dry-run POST is held open for `ms` — so the dialog's loading arm
+ * is observable rather than sampled at random — and then answered with a §2.2 error envelope instead
+ * of a plan, which lands MachineDetail's `dryPlan` in its failed arm (B7). The route stays
+ * installed for the whole test; `page.unroute` lifts the outage when the real planner should answer
+ * again.
+ */
 async function holdDryRuns(page: Page, ms: number): Promise<void> {
-  await page.route('**/api/v1/**', async (route) => {
-    if (route.request().url().includes('dryRun')) await new Promise((resolve) => setTimeout(resolve, ms));
-    await route.continue();
+  await page.route(DRY_RUN_GLOB, async (route) => {
+    if (!route.request().url().includes('dryRun')) return route.continue();
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    await route.fulfill({
+      status: 503,
+      contentType: 'application/json',
+      body: JSON.stringify({ error: { code: PLAN_OUTAGE_CODE, message: 'planner probe failed' } }),
+    });
   });
 }
 
@@ -173,6 +199,9 @@ test.describe('13-confirm-dialog', () => {
     await open(page, '/secrets');
     const ledger = secretLedger[1];
     const { name, session, trigger } = await raiseReveal(page, 1);
+    // The row's own cells, cross-checked with the mirror — as in the leg above.
+    expect(session, 'the row the dialog names').toBe(ledger.session);
+    expect(name, 'the key the dialog names').toBe(ledger.name);
     await expect(titleOf(page), "the second row’s dialog names the second row").toHaveText(`Reveal ${name} on ${session}`);
 
     const reason = dialog(page).locator('#reveal-reason');
@@ -202,27 +231,46 @@ test.describe('13-confirm-dialog', () => {
     await reason.fill('a'.repeat(MIN_REASON));
     await expect(planHint(page), 'the hint clears the moment the gate is satisfied').toHaveCount(0);
 
-    // Confirm now fires. The code the app toasts is the code the endpoint answers with — read back
-    // out of the endpoint directly, so the assertion carries the reason for the string.
-    const code = await failureCodeOf(
-      page,
+    // Confirm now fires. The reveal endpoint is real (WP28), so the request the satisfied gate fires
+    // is the one 08-secrets grades: probe it directly, in 08's own idiom — 200, `revealed: true`,
+    // the value it carries, and the two headers §12.1 makes load-bearing on a response that carries
+    // a secret: no-store, and no ETag a conditional GET could replay.
+    const probe = await callApi<RevealBody>(
+      page.request,
       `/api/v1/sessions/${encodeURIComponent(session)}/secrets/${encodeURIComponent(name)}:reveal`,
-      { reason: 'a'.repeat(MIN_REASON) },
+      { method: 'POST', data: { reason: 'a'.repeat(MIN_REASON) } },
     );
+    expect(probe.status, 'POST …/:reveal during the run').toBe(200);
+    expect(probe.body.revealed, 'the probed reveal completed').toBe(true);
+    expect(probe.headers['cache-control']).toBe('no-store');
+    expect(probe.headers.etag, 'a revealed secret must not be cacheable').toBeUndefined();
+
+    // The gate let the request through — which is what the old leg graded by its absence. The page
+    // answers with the card a completed reveal produces; the toast is the catch's only output
+    // (Secrets.tsx:110), so a successful reveal raises no toast at all.
     await confirm.click();
     await expect(dialog(page), 'a satisfied gate confirms and the dialog closes').toHaveCount(0);
-    await expect(page.locator('.toasts .toast-msg'), "the failure the app reports is the endpoint’s own code").toHaveText(
-      code,
+    await expect(
+      page.locator('.toasts .toast-msg'),
+      'a completed reveal toasts nothing — the toast only carries the catch',
+    ).toHaveCount(0);
+    const card = page.locator('.card', { has: page.locator('.card-head h3', { hasText: /^Revealed ·/ }) });
+    await expect(card, 'the satisfied gate let the reveal through').toHaveCount(1);
+    await expect(card.locator('.card-head h3').first()).toHaveText(`Revealed · ${probe.body.key ?? name} on ${session}`);
+    await expect(card.locator('.access-row .v').first()).toHaveText(probe.body.value ?? '');
+    await expect(page.locator('table.table.stacks tbody tr'), 'the ledger is intact after the reveal').toHaveCount(
+      secretLedger.length,
     );
-    await expect(page.locator('.card-head h3', { hasText: /^Revealed ·/ }), 'a 501 reveals nothing').toHaveCount(0);
   });
 
-  test('the machine-detail call site: the plan is computed, fails, and says so — then Confirm still fires', async ({ page }) => {
+  test('the machine-detail call site: the plan fails and says so, then succeeds — and Confirm still fires at both ends', async ({
+    page,
+  }) => {
     const m = machines[0];
     await open(page, `/machines/${encodeURIComponent(m.id)}`);
-    const code = await failureCodeOf(page, `/api/v1/sessions/${encodeURIComponent(m.id)}/restart`, {});
 
-    // Hold the dry run open so the loading arm is sampled deterministically instead of by luck.
+    // Hold the dry run open so the loading arm is sampled deterministically instead of by luck —
+    // and let the same hold deliver the outage, so the failed arm is manufactured rather than found.
     await holdDryRuns(page, 1_500);
     await lifecycleOf(page).locator('button.btn-sm', { hasText: /^Restart$/ }).click();
     const confirm = confirmOf(page);
@@ -236,9 +284,11 @@ test.describe('13-confirm-dialog', () => {
     await expect(confirm, 'and it is already labelled').toHaveText('Restart');
     await expect(dialog(page).locator('.diff'), 'no plan lines are rendered yet').toHaveCount(0);
 
-    // The dry run comes back 501. PlanState keeps the three outcomes distinct, so the failed arm
-    // speaks rather than blocking forever — and Confirm unlocks.
-    await expect(planHint(page), 'the failed plan says so in its own words').toHaveText(`Plan unavailable — ${code}`);
+    // The outage lands. PlanState keeps the three outcomes distinct, so the failed arm speaks
+    // rather than blocking forever — and Confirm unlocks.
+    await expect(planHint(page), 'the failed plan says so in its own words').toHaveText(
+      `Plan unavailable — ${PLAN_OUTAGE_CODE}`,
+    );
     await expect(confirm, 'a failed plan does not disable Confirm — that is the whole of B7').toBeEnabled();
     await expect(
       dialog(page).locator('.diff'),
@@ -254,13 +304,27 @@ test.describe('13-confirm-dialog', () => {
       m.stateLabel,
     );
 
-    // Confirm: the same failure, now on the write rather than the plan.
+    // The outage is lifted: the second opening asks the real planner, which now answers — the
+    // success arm, the half of the three outcomes the component stub could only fake. The plan area
+    // shows the server-computed lines instead of a hint, and Confirm fires the real write.
+    await page.unroute(DRY_RUN_GLOB);
     await lifecycleOf(page).locator('button.btn-sm', { hasText: /^Restart$/ }).click();
-    await expect(planHint(page), 'the second opening reaches the same failed plan').toHaveText(`Plan unavailable — ${code}`);
+    await expect(planHint(page), 'the second opening reaches the real plan').toHaveCount(0);
+    await expect(dialog(page).locator('.diff'), 'a ready plan renders its lines instead of the hint').toBeVisible();
+
+    // The write succeeds, so the page reloads its truth and — unlike the failure the 501 era
+    // produced — nothing toasts: the toast is the catch's only output (MachineDetail.tsx).
     await confirm.click();
     await expect(dialog(page), 'Confirm closes the dialog').toHaveCount(0);
-    await expect(page.locator('.toasts .toast-msg'), "the app reports the endpoint’s code").toHaveText(code);
+    await expect(
+      page.locator('.toasts .toast-msg'),
+      'a successful restart toasts nothing — the toast only carries the catch',
+    ).toHaveCount(0);
     await expect(page.locator('.page-head h1')).toHaveText(m.id);
+    await expect(
+      page.locator('.page-head .dot .txt'),
+      'the page reloaded its truth and still names the machine',
+    ).toHaveText(m.stateLabel);
   });
 
   test('the scale and rollout call sites: the title and the danger class are derived from the trigger and the fixture state', async ({
@@ -299,9 +363,14 @@ test.describe('13-confirm-dialog', () => {
       await expect(bodyOf(page), `${m.id}: the scale body`).toHaveText(
         dangerous ? 'Scaled to zero: the machine pauses until resumed.' : 'Scaled back up on its committed spec.',
       );
-      await expect(planHint(page), `${m.id}: the plan area is the same failed arm as the restart call site`).toHaveText(
-        /^Plan unavailable — /,
-      );
+      // The plan area is no longer the failed arm it was pinned to on 9718174 — the planner is real,
+      // so it resolves to the ready arm: the hint clears and the diff block renders the plan the
+      // server computed, row by row.
+      await expect(planHint(page), `${m.id}: the plan resolved — the ready arm leaves no hint`).toHaveCount(0);
+      await expect(
+        dialog(page).locator('.diff > div').first(),
+        `${m.id}: the plan names the replicas change the trigger asked for`,
+      ).toHaveText(`replicas: ${paused ? 0 : 1} → ${dangerous ? 0 : 1}`);
 
       await cancelOf(page).click();
       await expect(dialog(page), `${m.id}: Cancel dismisses the scale dialog`).toHaveCount(0);
@@ -321,7 +390,7 @@ test.describe('13-confirm-dialog', () => {
       // Escape in the gap between the dialog mounting and that effect flushing sends the key to a
       // document with no listener on it, and the dialog survives. Both assertions are ones this spec
       // wants anyway; together they are the barrier that makes the keypress deterministic.
-      await expect(planHint(page), `${m.id}: the rollout plan reaches the same failed arm`).toHaveText(/^Plan unavailable — /);
+      await expect(planHint(page), `${m.id}: the plan resolved — the ready arm leaves no hint`).toHaveCount(0);
       await expect(confirmOf(page), `${m.id}: Confirm takes the focus once the plan resolves`).toBeFocused();
       await page.keyboard.press('Escape');
       await expect(dialog(page), `${m.id}: Escape dismisses the rollout dialog`).toHaveCount(0);
