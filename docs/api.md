@@ -576,7 +576,8 @@ type is a courtesy, not a control.
 
 - `GET /api/v1/users` → `{"users": [{"id": "u_1", "username": "alice", "source": "freeidp",
   "sub": "…", "groups": ["freeidp.admin"], "role": "admin", "tokenCount": 2,
-  "lastSeenAt": "2026-12-16T22:41:09Z"}]}`. `source` is `oidc|local|both`.
+  "lastSeenAt": "2026-12-16T22:41:09Z"}], "nextCursor": null, "totalCount": 1}`. `source` is
+  `oidc|local|both`.
 - `PUT /api/v1/users/{id}/role` — `{"role": "member", "message": "…"}`; the message feeds the
   audit entry. Role resolution: freeidp group claims (`freeidp.admin` → admin) propose a
   default; the stored role overrides.
@@ -597,7 +598,7 @@ type is a courtesy, not a control.
   "action": "session.scale", "sessionId": "cmux-dev-0",
   "before": {"replicas": 1}, "after": {"replicas": 0},
   "idempotencyKey": "7d3e0a92-…", "requestId": "req_01JH2Z7C", "userAgent": "…"}],
- "nextCursor": "…"}
+ "nextCursor": "…", "totalCount": 1421}
 ```
 
 Audited: every lifecycle action (§4.7), key op (§6), config write and role change (§7.3, §9.2),

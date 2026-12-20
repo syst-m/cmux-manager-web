@@ -199,8 +199,10 @@ func TestTheCacheIsScopedToOneNamespace(t *testing.T) {
 //
 // The last assertion is the one worth its keep: the manager's own pods carry
 // app.kubernetes.io/name: cmux-manager-web, so a discriminator written as a substring test for
-// "cmux" classifies the manager itself as a session. internal/api's podRuntime does exactly that
-// substring test, and the manifest in §6.1 supplies the label that trips it.
+// "cmux" classifies the manager itself as a session. The `byNaiveSubstring` loop below is that
+// substring test, kept here as the thing internal/api's podRuntime used to be before WP21 replaced
+// it with an exact lookup over api.labelRuntime; the manifest in §6.1 still supplies the label that
+// trips it, so the trap has to stay demonstrated somewhere.
 func TestHouseLabelsSayWhichObjectsAreMachines(t *testing.T) {
 	ns := DefaultNamespace
 	client, _ := startedTestClient(t, Config{},
