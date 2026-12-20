@@ -17,6 +17,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp30-jwks` | `f76947a` | `6b6a479` |
 | `wp30-client-secret` | `c36c709` | `1476dbc` — WP30's follow-on (the dead `client_secret_file`), not a separate package |
 | `wp29-ws-kube` | `ca44a08` | `d613075` |
+| `wp32-secrets-informer` | `6855581` | `8b9aeeb` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

@@ -191,6 +191,29 @@ list must include every gate its merge can break.* WP28 additionally owns the si
 **assert the 501s it is removing**, because a handler implemented without updating its spec is the
 WP27 failure mode repeated.
 
+## Wave 12 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave12-secrets-informer](wave12-secrets-informer.md) | `internal/kube/informers.go` `client.go` `cache.go` + their tests, `deploy/templates/00-rbac.yaml.tmpl`, `deploy/plain-yaml/00-rbac.yaml`, `docs/data-flow.md` | standard |
+
+Opened while WP28 was still running, because the v0.1.1 deploy failed and the cause was in
+`internal/kube`, which WP28 does not own — so it could run in parallel rather than queue behind
+WP28. Merged as `8b9aeeb` (branch tip `6855581`); the finding and the rejected alternatives are in
+the package file rather than restated here.
+
+Still queued for this wave, in dependency order:
+
+- **`responseRecorder.Unwrap()`** — the `/ws/*` Hijack fix. `middleware.go` is WP28's file, so this
+  waits for WP28's merge; see the decision-log row
+  [above](#wave-11-packages) for why it is not WP29's to make.
+- **The audit-row fix** — `leases.go`/`audit.go`, also WP28's, also waiting on it.
+- **The contract/client/dist/e2e seam** for the endpoints WP28 and WP29 make real: `api/openapi.yaml`
+  deltas, the generated client, the committed `web/dist/`, and the e2e journeys that currently assert
+  501s for routes that no longer return them.
+- **`stubs_test.go` union** — WP29 deleted the three `/ws/*` rows from a table WP28 owns, and WP28
+  will delete its own 18 rows from the same base. The resolution is the union, not either side.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
