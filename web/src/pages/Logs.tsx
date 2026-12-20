@@ -3,11 +3,16 @@
  * (which also works with the stream down); the /ws/logs stream appends live
  * lines while Follow is on. Container switching re-reads both. A container
  * with no logs yet shows the stream's own "waiting" instead of a dead page.
+ *
+ * A failure from either transport is stored in the same error shape — an
+ * ApiError, built by client.ts from a REST envelope or by the WS arm below from
+ * a §13.2 error frame — so the error panel's two slots always hold the kind of
+ * content each one is for: the message in the div, the code in `.code`.
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
-import { api } from '../api/client';
+import { api, ApiError } from '../api/client';
 import type { ContainerStatus, LogLine, LogsFrame } from '../api/types';
 import { LogRow } from '../components/LogRow';
 import { ErrorPanel } from '../components/EmptyState';
@@ -83,7 +88,13 @@ export function Logs() {
             setFollow(false);
             break;
           case 'error':
-            setErr(new Error(`${frame.code}: ${frame.message}`));
+            // §13.2's error frame — `code` and `message`, the same two things §1.3's error
+            // envelope carries — becomes an ApiError, not a bare Error. A bare Error has no
+            // `code`, so errorName (client.ts:468) falls back to its message and the panel's
+            // code slot re-renders the message (the pre-WP39 defect: the slot's contents
+            // depended on which transport failed). status 0 says what a frame has none of —
+            // an HTTP status: the socket's upgrade already succeeded when this arrived.
+            setErr(new ApiError({ code: frame.code, message: frame.message }, 0));
             break;
         }
       };
