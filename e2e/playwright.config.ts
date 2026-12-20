@@ -138,9 +138,16 @@ export default defineConfig({
     // The build is cached by Go but not instant, and a cold `go build` of this module plus the
     // informer sync is the slow part of a first run.
     timeout: 180_000,
-    // Local runs reuse a server already on the port (fast iteration); CI always starts its own, so
-    // a stale bin/cmxweb from an earlier job can never be what "passed".
-    reuseExistingServer: !process.env.CI,
+    // Reuse is decided *before* `command` runs, so a server already on the port is adopted without
+    // being rebuilt: the run grades whatever binary is resident, prints a pass count, and the
+    // `[WebServer] … built …` line that would have named it never prints. `!process.env.CI` — the old
+    // rule — made that the normal local experience, and three greens have been retracted here after
+    // a run graded a stale bin/cmxweb and reported it as the new one. CI's rule was the correct one.
+    //
+    // E2E_REUSE is now the knob instead of CI: `make e2e` sets it to 0 (and kills its own checkout's
+    // leftover servers first, so the port is free and the build always happens). Set E2E_REUSE=1 to
+    // iterate against a server you started on purpose; the CI default stays "never reuse".
+    reuseExistingServer: (process.env.E2E_REUSE ?? (process.env.CI ? '0' : '1')) === '1',
     stdout: 'pipe',
     stderr: 'pipe',
   },

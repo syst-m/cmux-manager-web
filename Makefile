@@ -224,7 +224,16 @@ openapi-check:
 ## web: npm ci + tsc --noEmit + vite build into web/dist (web/** is WP5's this wave)
 web:
 	@test -d web || { echo "FAIL: web/ missing — the web-app package (WP5) owns it this wave"; exit 1; }
-	cd web && npm ci --no-audit --no-fund && npm run build
+	# `npm ci` deletes node_modules before reinstalling, and in a git worktree `web/node_modules` is a
+	# *symlink* to the primary checkout's install — so npm ci follows it and empties the checkout that
+	# is not even being built (this has happened: a worktree's dist-check took 94 packages out from
+	# under the main checkout). Skip the install when the link is there; the linked install resolves.
+	if [ -L web/node_modules ]; then \
+		echo "web: web/node_modules is a symlink (worktree) — skipping npm ci, building against the linked install"; \
+		cd web && npm run build; \
+	else \
+		cd web && npm ci --no-audit --no-fund && npm run build; \
+	fi
 
 ## typecheck: tsc --noEmit over web/src and vite.config.ts
 typecheck:
@@ -236,7 +245,14 @@ typecheck:
 # rebuilding fails loudly here instead of silently shipping a stale bundle.
 dist-check:
 	@test -d web/dist || { echo "FAIL: web/dist missing — the web-app package (WP5) owns it this wave"; exit 1; }
-	@cd web && npm ci --no-audit --no-fund >/dev/null && npm run build >/dev/null
+	# Same rule as `web:` above: npm ci is what keeps this build comparable to CI's, so it still runs
+	# whenever node_modules is a real directory or missing — only the worktree symlink skips it.
+	@if [ -L web/node_modules ]; then \
+		echo "dist-check: web/node_modules is a symlink (worktree) — skipping npm ci, building against the linked install"; \
+	else \
+		(cd web && npm ci --no-audit --no-fund >/dev/null) || exit 1; \
+	fi
+	@cd web && npm run build >/dev/null
 	@test -z "$$(git status --porcelain -- web/dist)" || { \
 		echo "FAIL: web/dist drifted after a rebuild — run 'make web' and commit the result"; \
 		git status --porcelain -- web/dist | head -20; exit 1; }
@@ -262,7 +278,7 @@ first-paint-check:
 # ---- e2e -------------------------------------------------------------------------
 
 ## e2e: run the Playwright journeys (e2e/) against the real bin/cmxweb (e2e/** is WP12's this wave).
-# Three preflight checks, one per thing that can make the suite pass without testing anything:
+# Four preflight checks, one per thing that can make the suite pass without testing anything:
 #   1. e2e/ and its config — the package itself. Without them `playwright test` reports 0 tests and 0
 #      failures, which reads as green, and a green run over an absent suite is the failure mode this
 #      target exists to refuse (the Makefile's own header rule: never a silent pass).
@@ -271,9 +287,26 @@ first-paint-check:
 #   3. the Chromium binary the config's chromium project launches — printed through
 #      chromium.executablePath() and then tested, so the message names the exact path Playwright would
 #      have used. A missing browser is the classic "installed the package, forgot the browser" state.
-# The server is deliberately not preflighted here: e2e/server.sh is the better judge of its own health
-# (it builds the binary, waits for /readyz 200, and prints the captured logs on any failure), and
-# duplicating its checks in the Makefile would only let the two drift apart.
+#   4. the port. playwright decides whether to reuse a server *before* it runs server.sh, so a server
+#      already on the port is adopted unbuilt and the run grades whatever binary is resident while
+#      still printing a pass count (see e2e/playwright.config.ts's reuseExistingServer comment — three
+#      greens have been retracted for exactly that). The target now kills its own checkout's leftover
+#      e2e servers first, matched on the absolute binary path so a sibling worktree's server is never
+#      collateral. Two rules inside that loop, both learned by shipping a broken version:
+#        - the recipe's own shell is excluded by pid. `pgrep -f <pattern>` matches every process whose
+#          argv *contains* the pattern, and the recipe shell's argv is the recipe. Writing `self=$$` in
+#          a recipe does not work — make consumes one pair, the shell receives a lone `$`, and a single
+#          `$` is a literal dollar, not the pid — so the comparison never matched and the loop killed its
+#          own parent: the target printed one line and died with "Terminated". `$$$$` is what reaches the
+#          shell as `$$`.
+#        - the probe reads curl's own answer and defaults it with `${code:-000}` rather than appending
+#          `|| echo 000`. `-w '%{http_code}'` already prints `000` on a refused connection *and* exits
+#          non-zero, so the `||` branch ran too and produced `000000`, which made every free port look
+#          occupied and burned all ten retries before failing.
+#      If the port still answers after that, the target refuses rather than proceeding: a server owned by
+#      another checkout is not the binary under test, and E2E_PORT is how two runs get their own port.
+#      Occupancy is probed with curl because this box has no `ss`, `lsof`, or `fuser` — a missing `ss`
+#      reads as "no sockets" and has already fooled one run into thinking a port was free.
 e2e:
 	@test -d e2e || { echo "FAIL: e2e/ is absent — the e2e framework (WP12) owns it"; exit 1; }
 	@test -f e2e/playwright.config.ts || { echo "FAIL: e2e/playwright.config.ts missing — the e2e framework (WP12) owns it"; exit 1; }
@@ -285,7 +318,25 @@ e2e:
 	fi; \
 	test -x "$$bin" || { echo "FAIL: no Chromium for Playwright at $$bin — run 'cd web && npx playwright install chromium'"; exit 1; }; \
 	echo "e2e: chromium $$bin"; \
-	cd web && npx playwright test --config ../e2e/playwright.config.ts
+	port=$${E2E_PORT:-8090}; \
+	self=$$$$; \
+	for pid in $$(pgrep -f "$(CURDIR)/bin/cmxweb serve --config /tmp/cmxweb-e2e" 2>/dev/null); do \
+		[ "$$pid" = "$$self" ] && continue; \
+		kill "$$pid" 2>/dev/null >/dev/null && echo "e2e: stopped leftover e2e server pid $$pid" || true; \
+	done; \
+	i=0; code=000; \
+	while [ $$i -lt 10 ]; do \
+		code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$$port/healthz" 2>/dev/null); \
+		code=$${code:-000}; \
+		[ "$$code" = 000 ] && break; i=$$((i+1)); sleep 1; \
+	done; \
+	if [ "$$code" != 000 ]; then \
+		echo "FAIL: port $$port still answers HTTP $$code after this checkout's own e2e servers were stopped —"; \
+		echo "FAIL: that server belongs to another checkout, and playwright would reuse it unbuilt."; \
+		echo "FAIL: re-run with E2E_PORT=<a free port> so the run builds and starts its own binary."; exit 1; \
+	fi; \
+	echo "e2e: port $$port free"; \
+	cd web && E2E_REUSE=0 npx playwright test --config ../e2e/playwright.config.ts
 
 ## e2e-shots: the same run with E2E_SHOTS=1, refreshing the committed images in e2e/artifacts/.
 # `make e2e` writes nothing git tracks (test-results/ and playwright-report/ are ignored), so the
