@@ -719,6 +719,11 @@ every lease op (§8), every **secret reveal** (§12.2), every **exec attach/deta
 actor, and duration. The audit table is the one v1.1 write where the alternative — losing the
 history — is silent; that is why the DB exists.
 
+`actor.via` is the credential the actor presented — `oidc`, `local`, or `token` — or `none` for a
+row no credential authenticated: an open-group write whose subject the handler establishes from the
+outcome (POST /api/v1/login/local names the account it just authenticated, `via: "local"`, rather
+than serialising an empty actor).
+
 ---
 
 ## 11. Metrics proxy

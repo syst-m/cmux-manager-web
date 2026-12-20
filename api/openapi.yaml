@@ -2531,12 +2531,16 @@ components:
         role: {$ref: "#/components/schemas/Role"}
 
     # — audit §10 —
+    # `via` mirrors auth.CredentialKind (internal/auth): the credential the actor presented,
+    # or `none` for a row no credential authenticated — an open-group write whose subject is
+    # established by the handler's outcome (POST /api/v1/login/local). None is the fourth kind
+    # auth.go declares (KindNone); it was the one the enum omitted.
     AuditActor:
       type: object
       properties:
         id: {type: string}
         username: {type: string}
-        via: {type: string, enum: [oidc, local, token]}
+        via: {type: string, enum: [oidc, local, token, none]}
     AuditEntry:
       type: object
       properties:

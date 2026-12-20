@@ -200,12 +200,35 @@ func (r *Router) handleLeaseRotate(w http.ResponseWriter, req *http.Request) {
 // subject the auth middleware put on the request, which is the only honest source: a handler that
 // took the actor from a body field could be told anything (§6.2's "the authenticated principal, never
 // the pod name").
+//
+// It never returns an empty mode (WP36). Two ways a request carries no subject: the gate never saw it
+// (a direct handler call in a unit test), and the gate authenticated it to auth.Anonymous — the open
+// group's ModeOff answer. Both are the same fact — no credential named the caller — and both now say
+// so with the enum member openapi.yaml declares for exactly that case: via: none. Before WP36 the
+// !ok arm returned "" and the anonymous arm carried KindNone verbatim, so the same request could be
+// audited as via "none" or as via "" — and "" is not a member of the declared enum.
 func actorFrom(req *http.Request) (actor, mode string) {
 	sub, ok := auth.SubjectFrom(req)
 	if !ok {
-		return "", ""
+		sub = auth.Anonymous()
 	}
-	return sub.ID, string(sub.Credential)
+	return actorOf(sub)
+}
+
+// actorOf is the explicit-subject form of actorFrom: the subject comes from an argument rather than
+// from the request, for the writes whose subject is established by the handler's outcome instead of by
+// a credential the request already carried. POST /api/v1/login/local is the case in evidence — the
+// request that logs in passes the gate anonymously, and the subject only exists once
+// Local.Authenticate succeeds. actorOf is the derivation both forms share, so a resolved subject and
+// a request-carried one are named by one rule: the actor is the subject's ID, the mode is its
+// credential kind, and an empty kind is the anonymous case — auth.KindNone.
+func actorOf(sub auth.Subject) (actor, mode string) {
+	actor = sub.ID
+	mode = string(sub.Credential)
+	if mode == "" {
+		mode = string(auth.KindNone)
+	}
+	return actor, mode
 }
 
 // parseDuration reads a dto.Duration ("12h", "30m") off the wire. time.ParseDuration covers the

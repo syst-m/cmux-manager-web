@@ -89,6 +89,11 @@ func (r *Router) handleLoginCallback(w http.ResponseWriter, req *http.Request) {
 		WriteAuthError(w, req, err)
 		return
 	}
+	// The same seam as handleLoginLocal: the OIDC callback resolves the subject the login
+	// established and hands it to the audit write. The row is a GET today (no auditWrite wrapper, so
+	// the call is a no-op), and it stays wired so the row is already named correctly the day
+	// /login/callback becomes an audited write.
+	r.setAuditSubject(req, sub)
 	// Back to wherever the gate sent the browser from; "/" when login was reached directly.
 	target := st.ReturnTo
 	if target == "" {
@@ -132,6 +137,11 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 		WriteAuthError(w, req, err)
 		return
 	}
+	// WP36: this POST is a write row, so the router's auditWrite wrapper builds its row from the
+	// request — and the request passed the open gate anonymously: the subject below is the first one
+	// this flow ever has. Hand it to the write so the row names the person who just logged in,
+	// instead of serialising the actor as {} the way the pre-WP36 generic row did.
+	r.setAuditSubject(req, sub)
 	// The body is the credential's own summary — the cookie is set in the same response, and this is
 	// what a non-browser client reads to confirm which identity it got.
 	_ = writeDTO(w, req, http.StatusOK, dto.LoginResult{Username: sub.Username, Role: dto.Role(sub.Role)})
