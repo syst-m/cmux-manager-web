@@ -2,7 +2,7 @@
 # Source: go.mod (module github.com/syst-m/cmux-manager-web)
 # License names: docs/licenses/go-licenses-report.csv
 #
-# 60 dependencies: 7 direct, 53 indirect.
+# 60 dependencies: 8 direct, 52 indirect.
 # `make tidy-check` is the gate that keeps this list equal to what the build
 # actually imports, which is why reading go.mod here is not a stale copy of
 # `go list -m all`.
@@ -47,7 +47,7 @@ github.com/x448/float16 v0.8.4 indirect
 go.yaml.in/yaml/v2 v2.4.4 indirect
 go.yaml.in/yaml/v3 v3.0.5 indirect
 golang.org/x/crypto v0.62.0 direct
-golang.org/x/net v0.65.0 indirect
+golang.org/x/net v0.65.0 direct
 golang.org/x/oauth2 v0.37.0 indirect
 golang.org/x/sys v0.51.0 indirect
 golang.org/x/term v0.49.0 indirect
