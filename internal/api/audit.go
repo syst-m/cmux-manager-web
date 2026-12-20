@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/logx"
 	"github.com/syst-m/cmux-manager-web/internal/metrics"
 	"github.com/syst-m/cmux-manager-web/internal/store"
@@ -151,10 +152,13 @@ func (r *Router) commitAudit(ctx context.Context, events []logx.AuditEvent) {
 
 type auditSinkKey struct{}
 
-// requestAuditSink collects the audit events one request's handler stages through recordAction.
+// requestAuditSink collects the audit events one request's handler stages through recordAction, and
+// carries the one fact the wrapper cannot derive from the request: the subject a handler established
+// from the request's outcome (WP36).
 type requestAuditSink struct {
-	mu     sync.Mutex
-	events []logx.AuditEvent
+	mu      sync.Mutex
+	events  []logx.AuditEvent
+	subject *auth.Subject
 }
 
 func (s *requestAuditSink) add(ev logx.AuditEvent) {
@@ -176,6 +180,38 @@ func auditSinkFrom(ctx context.Context) *requestAuditSink {
 	return sink
 }
 
+// resolve records the subject the handler established from the request's outcome — the login case:
+// the request arrives anonymously, Local.Authenticate or the OIDC exchange produces the subject, and
+// the handler hands that subject to the write here. Nil until a handler resolves one; the wrapper
+// reads it when it builds the generic row.
+func (s *requestAuditSink) resolve(sub auth.Subject) {
+	s.mu.Lock()
+	s.subject = &sub
+	s.mu.Unlock()
+}
+
+// resolved returns the subject a handler resolved, or nil when none was handed over.
+func (s *requestAuditSink) resolved() *auth.Subject {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.subject
+}
+
+// setAuditSubject is the handler-facing half of the seam: a handler whose write row's actor is only
+// known from the outcome — login — hands the resolved subject to the audit write, so the wrapper's
+// generic row names the person who just authenticated instead of re-deriving an actor from the
+// request it was handed. Why the request cannot supply it: auditWrite is wrapped *around* the auth
+// gate, so the request object the wrapper holds is the one from before the gate's subject wrap —
+// the subject-carrying re-wrap the middleware makes flows downward into the handler and never back
+// up. That is the mechanism behind the pre-WP36 `"actor": {}`: routerAuditEvent's actorFrom read the
+// pre-gate request, SubjectFrom missed, and the row named nobody. A no-op outside a wrapper (a unit
+// test calling the handler directly), which is correct — the direct caller owns the row.
+func (r *Router) setAuditSubject(req *http.Request, sub auth.Subject) {
+	if sink := auditSinkFrom(req.Context()); sink != nil {
+		sink.resolve(sub)
+	}
+}
+
 // auditWrite wraps one write row's handler (under the auth gate, above it never matters — a 401
 // produces no event either way) so the router, not the handler, owns the audit row.
 func (r *Router) auditWrite(next http.Handler) http.Handler {
@@ -195,9 +231,15 @@ func (r *Router) auditWrite(next http.Handler) http.Handler {
 
 // routerAuditEvent is the generic row the wrapper writes for a successful write handler that staged
 // no event of its own: the action derived from the request path ("sessions.restart", "config.env"),
-// the actor from the auth subject, the concrete path as the target.
+// the actor from the auth subject — or from the subject the handler resolved via setAuditSubject,
+// when the request itself cannot carry one (WP36) — the concrete path as the target.
 func (r *Router) routerAuditEvent(req *http.Request) logx.AuditEvent {
 	actor, mode := actorFrom(req)
+	if sink := auditSinkFrom(req.Context()); sink != nil {
+		if sub := sink.resolved(); sub != nil {
+			actor, mode = actorOf(*sub)
+		}
+	}
 	action := auditActionForPath(req.URL.Path)
 	ev := logx.AuditEvent{
 		Event:     action,
