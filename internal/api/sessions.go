@@ -258,46 +258,59 @@ func (r *Router) sessionDetail(pod *corev1.Pod) dto.SessionDetail {
 	return out
 }
 
-// labelRuntime is the documented session vocabulary for the app.kubernetes.io/name label: the two
-// values deployment.md §6.1 and internal/kube's session selector put on a machine pod (cmux-dev,
-// orca-dev), plus the bare runtime names. It is a lookup and not a substring test on purpose — the
-// same namespace holds the manager's own pods under cmux-manager-web, and a substring read of
-// "cmux" classifies the manager as one of the machines it manages.
-var labelRuntime = map[string]string{
-	"cmux-dev": "cmux",
-	"orca-dev": "orca",
-	"cmux":     "cmux",
-	"orca":     "orca",
+// managerName is the manager's own app.kubernetes.io/name value, the one name documented in
+// deployment.md §6.1 and carried by every pod it deploys. It is excluded from the runtime
+// vocabulary by name: its leading segment is "cmux", so the segment rule below would otherwise
+// classify the manager as a machine — WP21's original bug, read from the other side.
+const managerName = "cmux-manager-web"
+
+// runtimeOfSegment answers "cmux or orca" for a name or image base by reading its leading segment —
+// everything before the first "-" — and returning that segment when it is exactly "cmux" or "orca".
+// Machine names are an open vocabulary (the fixture cluster alone carries cmux-dev, cmux-web,
+// cmux-api and orca-ml), so the vocabulary is the segment, not a closed list of full names: the
+// segment must equal a runtime exactly, which is why this is a comparison and not the substring
+// test that started WP21 — and not WP21's four-entry map, which replaced too loose with too tight.
+func runtimeOfSegment(name string) string {
+	segment := name
+	if i := strings.Index(segment, "-"); i >= 0 {
+		segment = segment[:i]
+	}
+	switch segment {
+	case "cmux", "orca":
+		return segment
+	default:
+		return ""
+	}
 }
 
 // podRuntime answers "cmux or orca" the way data-flow.md §3's table orders it: the
-// app.kubernetes.io/name label first, matched exactly against labelRuntime, and the container image
-// only as the fallback for a pod that carries no name label at all. The label comes first because it
-// is what the kube cache's session selector matches on, and the image alone cannot separate a
-// session from the manager's own pod — both images begin with the same word.
+// app.kubernetes.io/name label first, read by its leading segment through runtimeOfSegment, and the
+// container image — same rule, on its base — only as the fallback for a pod that carries no name
+// label at all. The label comes first because it is what the kube cache's session selector matches
+// on, and the image alone cannot separate a session from the manager's own pod. The manager's own
+// name is excluded by name, so cmux-manager-web returns "" where cmux-web and cmux-api return
+// "cmux".
 func podRuntime(pod *corev1.Pod) string {
 	name, labelled := pod.Labels["app.kubernetes.io/name"]
-	if runtime, ok := labelRuntime[name]; ok {
-		return runtime
-	}
-	if labelled {
-		return ""
-	}
-	image := firstImage(pod)
-	if image == "" {
-		return ""
-	}
-	base := image
-	if i := strings.LastIndex(base, "/"); i >= 0 {
-		base = base[i+1:]
-	}
-	base = strings.SplitN(base, ":", 2)[0]
-	for _, runtime := range []string{"cmux", "orca"} {
-		if strings.HasPrefix(base, runtime) {
-			return runtime
+	if !labelled {
+		image := firstImage(pod)
+		if image == "" {
+			return ""
 		}
+		base := image
+		if i := strings.LastIndex(base, "/"); i >= 0 {
+			base = base[i+1:]
+		}
+		base = strings.SplitN(base, ":", 2)[0]
+		if i := strings.Index(base, "@"); i >= 0 {
+			base = base[:i]
+		}
+		name = base
 	}
-	return ""
+	if name == managerName {
+		return ""
+	}
+	return runtimeOfSegment(name)
 }
 
 // podState maps a pod phase onto the spec's lowercase state string (openapi's SessionSummary.state:

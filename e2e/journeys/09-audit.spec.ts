@@ -2,7 +2,13 @@
  * 09-audit — the trail, the filters, and what an empty log looks like from the inside.
  *
  * GET /api/v1/audit is implemented (internal/api/audit.go:20) against the store's audit sink, and in
- * this harness the sink has no history: the binary serves `200 {}` — no `items`, no `nextCursor`. The
+ * this harness the sink has no history: the binary serves the §1.4 envelope of an empty list —
+ * `items` empty, `nextCursor` null. It is null and not absent because WP21 gave the five list
+ * envelopes a `required` list (docs/api.md §1.4: "responses carry nextCursor (null when exhausted)
+ * and totalCount"), the dto lost its `,omitempty`, and every other consumer of the shape —
+ * dto/wire_test.go's golden, web/src/api/types.ts's `string | null` — pins null. This leg's
+ * `toBeUndefined` was the one copy written against the pre-WP21 tree, and it was the sixth failure
+ * of WP26's 32/6 run that no podRuntime fix could reach. The
  * page turns that into its empty state, and that is the state worth asserting: the component tests
  * render Audit with a hand-written list of entries, so the empty branch, the absent `Load older`
  * button, and the exact query string the filters produce are all things only a run against the real
@@ -19,7 +25,7 @@ import { apiBody, open } from '../lib/session';
 interface AuditListBody {
   items?: { id?: string; action?: string }[];
   totalCount?: number;
-  nextCursor?: string;
+  nextCursor?: string | null;
 }
 
 /** The audit URL, so the query-string assertions can parse it the same way in both tests. */
@@ -35,10 +41,11 @@ test.describe('09-audit', () => {
     await expect(page.getByLabel('Filter by actor')).toHaveAttribute('placeholder', 'Actor…');
     await expect(page.getByLabel('Filter by action')).toHaveAttribute('placeholder', 'Action…');
 
-    // The endpoint: 200 with an empty list (no entries, no cursor).
+    // The endpoint: 200 with an empty list (no entries), the §1.4 trio intact — nextCursor is the
+    // required "null when exhausted" value, not an absent key.
     const body = await apiBody<AuditListBody>(page, AUDIT_PATH);
     expect(body.items ?? [], 'audit items').toEqual([]);
-    expect(body.nextCursor, 'audit nextCursor').toBeUndefined();
+    expect(body.nextCursor, 'audit nextCursor').toBeNull();
 
     // The page's rendering of that body: the empty state, and no table.
     await expect(page.locator('.empty')).toBeVisible();
