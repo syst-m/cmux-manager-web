@@ -22,6 +22,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp28-api-readpath` | `26bdf61` | `6d7886e` |
 | `fix-spec13-post-merge` | `ebcba96` | `775367d` |
 | `wp35-ws-reachability` | `1bd60f3` | `f64ce38` |
+| `wp36-audit-actor` | `7076f74` | `76349ca` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -32,6 +33,12 @@ default and F-07's structural auditing each broke a file the brief put on the do
 (`cmd/cmxweb/config.go`, `e2e/fixtures/kube.json`, `e2e/journeys/09-audit.spec.ts`). Both are
 recorded as instructed deviations in [wave10-pen-remediation.md](wave10-pen-remediation.md) and
 the decision log, not folded into the agent's own commit.
+
+`wp36-audit-actor` carries one accepted scope deviation. Its commit touches `internal/api/login.go`,
+which the package's **You own** list does not name — though its scope item 2 says "apply it at the login
+call site", so the instruction implies the file and the do-not-touch list does not name it either. The
+agent flagged it rather than implementing it silently, which is the behaviour the package's
+"you may refuse an instruction" clause exists to produce. The merge message records the acceptance.
 
 `wp28-api-readpath` carries one orchestrator-authored resolution rather than a follow-on commit.
 `internal/api/stubs_test.go` conflicted because WP28 and WP29 deleted rows from opposite bases:

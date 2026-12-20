@@ -50,6 +50,14 @@ logs page renders and that fix needs a bundle rebuild of its own. If WP39 merges
 you rebuild already contains its `Logs.tsx` change — take it as given and do not restate it. If you are
 somehow live at the same time, `web/dist` is contested and the two of you need an order.
 
+**Amended after WP36 merged — `web/src/api/types.ts` is now yours too.** WP36 added `none` to the
+`AuditActor.via` enum in `api/openapi.yaml` (`enum: [oidc, local, token, none]`), and its report names
+the TypeScript half as the hand-off this package owes: `web/src/api/types.ts:558` declares
+`via?: 'oidc' | 'local' | 'token'` and needs `'none'` added. That is exactly the second-spelling risk the
+WP36 package's hand-forward was written to prevent — the schema settles the spelling and the client has
+to follow it rather than inventing `anonymous`. Verify the line yourself before editing; the file is
+hand-maintained like `client.ts`.
+
 ## You do not touch
 
 **Contested — nothing, if you are running when the rest of the wave has merged.** If any of WP34–WP37 is
