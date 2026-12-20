@@ -290,6 +290,50 @@ rule 7), so rebuilding it before its sibling merges land produces a bundle that 
 and `make e2e` serves that committed bundle rather than `web/src`, which is how a client fix with no
 rebuild passes the suite while changing nothing the browser sees.
 
+## Wave 14 packages
+
+The queue this wave draws from is the accumulated follow-ups of waves 10–13, and the first thing done
+with it was to check which items were still true. Two were not: WP28's item 12 (the worktree
+`node_modules` problem) was fixed in `3f54d53`, and WP38's hand-forward claim that the users, token,
+lease and config-history writes "have no SPA call sites yet" is false — `web/src/api/client.ts`
+exposes 45 methods and all 45 are called from `pages/` or `components/` (checked per method, and
+recorded in the M5 row of `docs/plan.md`).
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave14-api-contract](wave14-api-contract.md) | `api/openapi.yaml`, `docs/api.md`, `internal/api/dto/dto.go` + `dto/generate.py`, `internal/api/response.go` + its test | standard |
+| [wave14-handler-residuals](wave14-handler-residuals.md) | `internal/api/sessions.go` `config.go` `metrics.go` `audit.go` `router.go` (+ tests), `cmd/cmxweb/**`, `internal/store/**` | standard |
+| [wave14-collector-cache](wave14-collector-cache.md) | `internal/collector/**` | standard |
+| [wave14-e2e-logs](wave14-e2e-logs.md) | `e2e/server.sh`, `e2e/fake-kube-api.mjs`, the specs those move, `web/src/pages/Logs.tsx` + test, `web/dist/**` | standard |
+
+Three structural decisions, all of them the partition rather than the work:
+
+**The RequestID sweep is deferred to wave 15.** WP31's biggest open item is threading the request's
+`RequestID` through ~224 responses. It is mechanical, and it is spread across every handler file —
+which this wave gives to WP41. Doing it in the contract package means editing files a live agent owns;
+doing it in the handler package means the envelope shape gets written by the package that doesn't own
+the schema. So WP40 settles the shape this wave and the sweep follows, once both halves have merged and
+there is one settled answer to copy.
+
+**`web/dist` is a seam, so exactly one package may touch `web/src` this wave.** WP43 owns it. That
+means WP40 — which is changing `api/openapi.yaml`, whose hand-maintained transcription is
+`web/src/api/types.ts` — cannot edit `types.ts` this wave without producing a second competing bundle.
+WP40's package therefore ends in the exact TypeScript the next wave must apply, and WP43 owns the
+rebuild. This is the same rule that made `wave13-client-dist-seam` serial last wave, applied at
+partition time instead of discovered at merge time.
+
+**`e2e/playwright.config.ts` stays with the orchestrator.** `3f54d53` changed its reuse rule and the
+Makefile's port check in the same breath; a package editing the config while its own run depends on
+that rule is a package grading its own edit. WP43 may quote lines from it, not change it.
+
+One finding from step 0 that is bigger than the item it came from: `internal/collector/allowlist.go:267`
+cites **`api.md §1.4`** as the source of the label-value shape `validLabelValue` enforces, and
+`api.md §1.4` is **Pagination**. Nothing in `docs/` specifies a label-value shape at all. So the
+queued finding ("no leading-character check") rests on a citation to a section that does not contain the
+rule, and the code enforces a grammar — alphanumerics plus `- . _`, max 63 — with no spec behind it.
+WP42 owns that as a decide-which-side-is-wrong item, with refusing the finding listed as a legitimate
+outcome, and the citation fix belongs to WP40's citation-integrity item.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
