@@ -574,28 +574,40 @@ func (r *Router) handleSessionKeys(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	name, secret := r.authorizedKeySecret(pod)
+	_ = writeDTO(w, req, http.StatusOK, authorizedKeysBody(name, secret))
+}
+
+// authorizedKeysBody is the KeysResponse projection §6.1 answers — the keys parsed from the Secret's
+// publicKey entry, sorted for a stable ETag. It is factored out of handleSessionKeys so the PUT can
+// re-derive the same body and, through etagForBody, the ETag an If-Match precondition compares
+// against: the precondition is exact against the representation the client last read, not against
+// a cached validator.
+func authorizedKeysBody(name string, secret *corev1.Secret) dto.KeysResponse {
 	body := dto.KeysResponse{Secret: name, Keys: []dto.AuthorizedKey{}}
-	if secret != nil {
-		for _, key := range sortedKeys(secret.Data) {
-			if key != sshPublicKeyKey {
-				continue
-			}
-			for _, line := range strings.Split(string(secret.Data[key]), "\n") {
-				if ak := authorizedKey(key, line, secret); ak.Fingerprint != "" {
-					body.Keys = append(body.Keys, ak)
-				}
+	if secret == nil {
+		return body
+	}
+	for _, key := range sortedKeys(secret.Data) {
+		if key != sshPublicKeyKey {
+			continue
+		}
+		for _, line := range strings.Split(string(secret.Data[key]), "\n") {
+			if ak := authorizedKey(key, line, secret); ak.Fingerprint != "" {
+				body.Keys = append(body.Keys, ak)
 			}
 		}
 	}
-	_ = writeDTO(w, req, http.StatusOK, body)
+	return body
 }
 
 // handleSessionKeysAuthorized is PUT …/keys/authorized (api.md §6.2, member): "Replaces publicKey in
 // cmux-ssh-key. restart: true deletes the pod so sshd re-reads the key — assumed cmuxd-remote/sshd does not
 // pick it up live". §6.2's substance is that this turns today's hand-run `kubectl create secret` into an
-// audited API call with If-Match protection against the deploy script: the audit half is r.auditAction, and
-// the If-Match half is recorded in FOLLOW-UPS, because §1.3's code table has no 412 for a failed
-// precondition and no write handler in the package enforces one.
+// audited API call with If-Match protection against the deploy script: the audit half is r.auditAction,
+// and the If-Match half (WP41 item 1) is ifMatchMatches against the ETag of the KeysResponse the GET
+// carries — mismatch answers §1.3's conflict, the 409 the code table actually holds and the one both
+// config PUTs already use; the package brief's "412" is a 409 by another number, because §1.3 has no
+// 412 and inventing one here would be the fourth variant the brief says not to.
 func (r *Router) handleSessionKeysAuthorized(w http.ResponseWriter, req *http.Request) {
 	pod, ok := r.sessionPod(w, req)
 	if !ok {
@@ -621,6 +633,11 @@ func (r *Router) handleSessionKeysAuthorized(w http.ResponseWriter, req *http.Re
 		notFound(w, req, "secret", sshKeySecretName)
 		return
 	}
+	tag, err := etagForBody(authorizedKeysBody(secretName, secret))
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
 	plan := dto.DryRunResponse{
 		Action:        "session.keys.authorized",
 		SessionID:     strPtrIfNotEmpty(pod.Name),
@@ -633,6 +650,15 @@ func (r *Router) handleSessionKeysAuthorized(w http.ResponseWriter, req *http.Re
 		plan.SideEffects = append(plan.SideEffects, "pod deleted so sshd re-reads the key")
 	}
 	if !r.writeGate(w, req, plan, false) {
+		return
+	}
+	// §6.2's If-Match half, checked after the gate so a dry-run probe never answers the precondition —
+	// the same order the two config PUTs use. Absent means no precondition, which is how both config
+	// PUTs read it; making the header mandatory here would be the fourth If-Match variant.
+	if !ifMatchMatches(req, tag) {
+		WriteErrorf(w, req, http.StatusConflict, "conflict",
+			"If-Match does not match %s's current ETag (§1.3): the session's authorized keys changed since they were read",
+			secretName)
 		return
 	}
 	// SecretStringDataPatch returns (patch, error) and PatchSecret takes three arguments, so the patch is
