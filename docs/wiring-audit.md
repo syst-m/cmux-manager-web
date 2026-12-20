@@ -16,7 +16,24 @@ sources, minus the definitions themselves. A name with no call site is then clas
 doc comment, because that is where this codebase records an intentional deferral and stays silent about
 an accident.
 
-**47 exported functions have zero call sites.** Most are not bugs. The findings are the remainder.
+**46 exported functions have zero call sites.** Most are not bugs. The findings are the remainder.
+
+> **Re-derived 2026-12-20** at `7d3a161`, by re-running the method above rather than editing the
+> prose: 67 production `.go` files under `internal/` and `cmd/`, 190 unique exported func names
+> (unchanged), and 46 with zero call sites — down from the 47 this section was written with. The one
+> that closed is `metrics.IncAction`, now called from `internal/api/audit.go:91`; `internal/metrics`
+> no longer appears in the per-package breakdown at all. Findings 2 and 3 are therefore both closed
+> — the WP16 work they were marked "in progress with" has merged and the call sites exist
+> (`audit.go:91` for `IncAction`, `internal/api/router.go:193` for `Sessions.Refresh`). The count
+> moved by one because the two findings that were *open* here were both assigned to WP16 and both
+> shipped; the remaining 46 are the not-findings categories below plus finding 1, which is still open
+> for the reason given there.
+>
+> Method note, since the first re-derivation got this wrong and produced 0: counting bare
+> identifiers inflates usage badly in this codebase, because the doc comments name each other —
+> `// Foo is called by Bar` registers a use of both. The method above counts call *syntax*
+> (`Name(`) and subtracts the definitions, which is the only way to separate a call site from a
+> mention.
 
 ## Findings — spec'd behaviour whose implementation exists and is never invoked
 
@@ -31,15 +48,17 @@ end-to-end, and the reason `kube.Exec`, `kube.PodLogs`' streaming path and `leas
 list is smaller than this.
 
 **2. `metrics.IncAction` is never called — contract 4's per-action counter is unwired.**
-*In progress with WP16.*
+*Closed — WP16 merged. Called at `internal/api/audit.go:91`, so a mutation now counts as well as
+being written to the audit log. Verified by call-site grep, not by the commit message.*
 `internal/metrics/registry.go` documents it as "counts a completed mutation; `action` matches the audit
 event's action field exactly". `ObserveHTTP` is called from `api/middleware.go:161` and `IncAuthEvent`
 from `auth/auth.go:477`, so requests and auth events are counted — but a mutation is written to the audit
 log and never counted. Any dashboard or alert on the action series reads zero forever.
 
 **3. `auth.SessionStore.Refresh` is never called — api.md §2.5's refresh-on-use does not happen.**
-*In progress with WP16, which also owns the implementation fix — see the WP9 section below for why calling it
-is not sufficient on its own.*
+*Closed — WP16 merged. Called at `internal/api/router.go:193` on the authenticated path, which is
+the call site the WP9 section argued was required (wiring it into the middleware, not just into
+`api/login.go`, so every authenticated request slides the idle window rather than only logins).*
 Documented as "applies refresh-on-use (api.md §2.5): the idle window slides forward on every accepted
 [r request]". `api/login.go` calls `Sessions.Issue` (twice, the two login paths) and nothing calls
 `Refresh`. So a session ends at its original idle deadline no matter how actively it is used — an
