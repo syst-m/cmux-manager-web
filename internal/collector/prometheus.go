@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -191,12 +192,20 @@ func (c *Client) queryRendered(ctx context.Context, q RenderedQuery, at time.Tim
 }
 
 // instantQuery is the body both instant paths share, past the point where the two differ.
+//
+// `at` zero means now — the whole un-timestamped instant path. The distinction matters twice here:
+// it decides what Prometheus is asked for, and it decides whether `time=` belongs to the cache key.
+// A caller that passed an instant chose it, and the choice is part of the question; a caller that
+// passed nothing is asking for "now", and the stamp that answers it is the client's, not the
+// question's. Both go upstream either way; only the second stays out of the key.
 func (c *Client) instantQuery(ctx context.Context, query string, at time.Time) (*Result, error) {
+	var stamped []string
 	if at.IsZero() {
 		at = time.Now().UTC()
+		stamped = []string{"time"}
 	}
 	q := url.Values{"query": {query}, "time": {at.UTC().Format(time.RFC3339Nano)}}
-	return c.do(ctx, "api/v1/query", q, query, c.cfg.InstantTTL)
+	return c.do(ctx, "api/v1/query", q, stamped, query, c.cfg.InstantTTL)
 }
 
 // QueryRange runs a range query (GET /api/v1/query_range). Arbitrary text, validated as Query's is.
@@ -216,6 +225,12 @@ func (c *Client) queryRenderedRange(ctx context.Context, q RenderedQuery, start,
 }
 
 // rangeQuery is the body both range paths share.
+//
+// Nothing here is stamped: start, end and step are all the caller's, so the whole query string
+// already is the question and every parameter belongs in the key — data-flow.md §5's "range metrics
+// 60s keyed by query+window" says exactly that. (QueryNamedWindow is the exception that proves the
+// rule: it derives `end` from time.Now(), which reintroduces the instant path's problem on the
+// window path. It is left alone here on purpose — see the hand-forward.)
 func (c *Client) rangeQuery(ctx context.Context, query string, start, end time.Time, step time.Duration) (*Result, error) {
 	if step <= 0 {
 		return nil, fmt.Errorf("collector: query_range needs a positive step")
@@ -226,15 +241,18 @@ func (c *Client) rangeQuery(ctx context.Context, query string, start, end time.T
 		"end":   {end.UTC().Format(time.RFC3339Nano)},
 		"step":  {formatDuration(step)},
 	}
-	return c.do(ctx, "api/v1/query_range", q, query, c.cfg.RangeTTL)
+	return c.do(ctx, "api/v1/query_range", q, nil, query, c.cfg.RangeTTL)
 }
 
 // do is the shared body of both query forms: cache, singleflight, HTTP, decode, metrics.
 //
 // The order matters and is data-flow.md §4.7's list verbatim — cache first (a hit costs nothing),
 // then singleflight (concurrent identical queries share one upstream request), then the request.
-func (c *Client) do(ctx context.Context, path string, q url.Values, query string, ttl time.Duration) (*Result, error) {
-	key := path + "?" + q.Encode()
+//
+// `stamped` names the parameters this process wrote into q rather than the caller, which is why the
+// key names a different set from the URL (see cacheKey).
+func (c *Client) do(ctx context.Context, path string, q url.Values, stamped []string, query string, ttl time.Duration) (*Result, error) {
+	key := cacheKey(path, q, stamped)
 	if res, ok := c.cache.get(key); ok {
 		return res, nil
 	}
@@ -246,6 +264,29 @@ func (c *Client) do(ctx context.Context, path string, q url.Values, query string
 	}
 	c.cache.put(key, res, ttl)
 	return res, nil
+}
+
+// cacheKey names one cache entry: the path plus every query parameter except the ones in `stamped`,
+// the parameters this process filled in from the wall clock rather than the caller supplied.
+//
+// It is the whole key policy in one place because it has exactly one subtlety to get right, and
+// getting it wrong is invisible. Keying on the full URL — stamps included — left the instant cache
+// unreachable: every zero-`at` query stamped its own time= at nanosecond resolution, so each call
+// minted a unique key, stored its 15s entry beside a pile of siblings, and read none of them. The
+// TTL was dead code on that path and two identical queries 1 ms apart cost two upstream requests.
+//
+// A wall-clock stamp is not part of the question being asked; the TTL is what says the answer may
+// be up to InstantTTL old. An instant the *caller* named is part of the question, so those stay in
+// the key and two callers asking about two instants never share one entry.
+func cacheKey(path string, q url.Values, stamped []string) string {
+	key := url.Values{}
+	for name, values := range q {
+		if slices.Contains(stamped, name) {
+			continue
+		}
+		key[name] = values
+	}
+	return path + "?" + key.Encode()
 }
 
 // fetch performs one upstream request and decodes the Prometheus envelope.

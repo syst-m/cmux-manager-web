@@ -64,6 +64,12 @@ func newTestClient(t *testing.T, rt http.RoundTripper) *Client {
 // Validate matches Query's argument against the table exactly, so a pre-rendered query string
 // is the one thing that never passes the gate. (The API renders by name; the rendered form is
 // what reaches Prometheus.)
+//
+// This comment and named_test.go's header are the two halves of that gate: this file grades what
+// Validate accepts coming in, named_test.go grades what the rendered expression does going out
+// ("the rendered expression is what actually reaches Prometheus"). Neither half alone would notice
+// the other missing — WP37's 422 was a query that passed this file's gate and failed named.go's —
+// so each file names the other rather than the two silently testing one thing twice.
 const (
 	testVectorExpr = `sum by (runtime) (cmxweb_session_ready{namespace="{{.Namespace}}"})`
 	testMatrixExpr = `rate(container_cpu_usage_seconds_total{namespace="{{.Namespace}}",pod="{{.Session}}"}[5m])`
@@ -324,6 +330,111 @@ func TestQueryCacheAtTheClient(t *testing.T) {
 	}
 	if calls.Load() != after+1 {
 		t.Error("a 1ns-TTL entry survived its own TTL")
+	}
+}
+
+// TestUnstampedInstantQueryIsCached is WP42's first defect, asserted from the only side that can
+// see it. TestQueryCacheAtTheClient above passes an explicit `at` on every call, so the key always
+// carried a fixed `time=` and the cache looked alive. The un-timestamped path — `at` zero, which is
+// what /api/v1/query answers when the caller sends no `time`, and what most of the dashboard sends —
+// filled `time=` in from time.Now() at nanosecond resolution and then keyed the cache entry on the
+// URL that included it. Every call minted its own key, stored a 15s entry beside a pile of
+// siblings, and read none of them: the TTL was dead code and two identical queries 1 ms apart cost
+// two upstream requests.
+//
+// So the assertion is a request count, not a map: a test that the cache holds one entry would pass
+// on the day it was written. The count alone cannot distinguish "cached" from "the clock never
+// moved", which is why each read is a millisecond apart and the stamps are recorded and checked for
+// difference below.
+func TestUnstampedInstantQueryIsCached(t *testing.T) {
+	var times []string
+	c := newTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		times = append(times, req.URL.Query().Get("time"))
+		return okResponse(`{"status":"success","data":{"resultType":"vector","result":[]}}`), nil
+	}))
+
+	const reads = 3
+	for range reads {
+		if _, err := c.Query(context.Background(), testVectorExpr, time.Time{}); err != nil {
+			t.Fatalf("Query with no instant: %v", err)
+		}
+		time.Sleep(time.Millisecond) // move the wall clock, so the next stamp would differ
+	}
+	if len(times) != 1 {
+		distinct := map[string]bool{}
+		for _, ts := range times {
+			distinct[ts] = true
+		}
+		t.Errorf("%d un-timestamped reads of one query cost %d upstream requests (%s), want 1; "+
+			"%d distinct time= stamps means the cache key is still carrying the client's own wall clock",
+			reads, len(times), strings.Join(times, " | "), len(distinct))
+	}
+
+	// Two things the count above cannot say on its own. A hit that never expires would pass it, so
+	// the same path on a client whose TTL is shorter than the gap between reads must fetch again —
+	// the stamp leaves the key, not the entry. And a frozen clock would pass it too, so the stamps
+	// the second client sees must differ: the wall clock really moved between the two reads.
+	var expired []string
+	short := newTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		expired = append(expired, req.URL.Query().Get("time"))
+		return okResponse(`{"status":"success","data":{"resultType":"vector","result":[]}}`), nil
+	}))
+	short.cfg.InstantTTL = time.Millisecond
+	if _, err := short.Query(context.Background(), testVectorExpr, time.Time{}); err != nil {
+		t.Fatalf("Query with no instant: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := short.Query(context.Background(), testVectorExpr, time.Time{}); err != nil {
+		t.Fatalf("Query with no instant, after its TTL: %v", err)
+	}
+	if len(expired) != 2 {
+		t.Errorf("two un-timestamped reads 5ms apart on a 1ms-TTL client cost %d upstream requests (%s), want 2",
+			len(expired), strings.Join(expired, " | "))
+	}
+	if len(expired) == 2 && expired[0] == expired[1] {
+		t.Errorf("both reads sent time=%s: the clock never moved, so the count above proves nothing", expired[0])
+	}
+}
+
+// TestRangeCacheIsKeyedOnTheWindow: the range half of the key rule. A range caller supplies
+// start, end and step, so nothing is stamped and the whole query string is the question — which is
+// data-flow.md §5's "range metrics 60s keyed by query+window". Asserted from the request side for
+// the same reason as the instant test: the same window is one fetch, and each of window and step
+// changing is another.
+func TestRangeCacheIsKeyedOnTheWindow(t *testing.T) {
+	type window struct{ start, end, step string }
+	var seen []window
+	c := newTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		q := req.URL.Query()
+		seen = append(seen, window{q.Get("start"), q.Get("end"), q.Get("step")})
+		return okResponse(`{"status":"success","data":{"resultType":"matrix","result":[]}}`), nil
+	}))
+	q := func(start, end time.Time, step time.Duration) {
+		t.Helper()
+		if _, err := c.QueryRange(context.Background(), testMatrixExpr, start, end, step); err != nil {
+			t.Fatalf("QueryRange: %v", err)
+		}
+	}
+
+	at, end := time.Unix(1702825200, 0), time.Unix(1702825560, 0)
+	stamp := func(when time.Time) string { return when.UTC().Format(time.RFC3339Nano) }
+	q(at, end, time.Minute)
+	q(at, end, time.Minute) // same window, same step: one entry
+	q(at, end, 5*time.Minute)
+	q(at.Add(-time.Hour), end, time.Minute)
+	want := []window{
+		{stamp(at), stamp(end), "1m"},
+		{stamp(at), stamp(end), "5m"},
+		{stamp(at.Add(-time.Hour)), stamp(end), "1m"},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("the range cache took %d upstream requests (%+v), want %d — the same window %+v",
+			len(seen), seen, len(want), want[0])
+	}
+	for i, w := range want {
+		if seen[i] != w {
+			t.Errorf("request %d reached Prometheus as %+v, want %+v", i+1, seen[i], w)
+		}
 	}
 }
 
