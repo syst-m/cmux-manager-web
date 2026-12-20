@@ -55,7 +55,7 @@ GO_LICENSES_VERSION   ?= v1.6.0
 # committed → re-render → move again). The docs use a release version for the label and a
 # digest for the image, so render inputs take the release version and `make build` keeps
 # the SHA. This separates the two roles wave-1's WP2 had on one variable.
-RELEASE_VERSION ?= v0.1.0
+RELEASE_VERSION ?= v0.1.1
 CMXW_VERSION      ?= $(RELEASE_VERSION)
 # No `:$(RELEASE_VERSION)` here on purpose. render-manifests.py:14-17 documents that when a
 # digest is given the reference is `repo@sha256:…` — the roll-runbook form — and the committed
@@ -69,7 +69,7 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 # default render produced the tag form and render-check failed on it. WP25 had to pass the
 # digest on the command line to prove its own render, which is the same class of defect as
 # the LB IP below — a golden file whose inputs the Makefile does not carry.
-CMXW_IMAGE_DIGEST ?= 5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390
+CMXW_IMAGE_DIGEST ?= 83a989d1ff2aa5b8f1ec38ca945422688fdbf65365dad455bb874bd7c2265095
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
@@ -124,12 +124,19 @@ image:
 ## push-local: publish from inside the sandbox via the kaniko Job (§9.1).
 # TAG=... VERSION=... override; waits for the Job and prints the pushed digest —
 # the value `make render` consumes in the roll runbook (§11.1).
+#
+# The digest regex used to accept only whitespace before `sha256:`, and kaniko never writes it
+# that way: its push line is `Pushed <registry>/<repo>@sha256:<hex>`, with the digest joined to
+# the repository name by an `@`. So the sed matched nothing and the target died with
+# `FAIL: no digest parsed from job/... logs` on a build that had in fact pushed cleanly — the
+# v0.1.1 run produced the image and then exited 2. `@` is now an accepted delimiter alongside
+# whitespace, which is the only form the log line has ever had.
 push-local: kaniko-job
 	@set -eu; \
 	echo "waiting for job/$(KANIKO_JOB) ..."; \
 	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s; \
 	DIGEST=$$(kubectl -n ade-sandbox logs "job/$(KANIKO_JOB)" \
-	          | sed -n 's/.*[[:space:]]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
+	          | sed -n 's/.*[[:space:]@]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
 	test $${#DIGEST} -eq 71 || { echo "FAIL: no digest parsed from job/$(KANIKO_JOB) logs"; exit 1; }; \
 	echo "$$DIGEST"; \
 	echo "next: make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST && git add -A && git commit"

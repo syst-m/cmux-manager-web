@@ -11,6 +11,31 @@
 # The pod is pinned to cmux-dev-0's node because the context lives on a ReadWriteOnce PVC that
 # is only attached there. That pin is a BUILD constraint; it must not appear in the runtime
 # Deployment (§6.4 has no nodeSelector).
+#
+# Two field placements this script used to get wrong, both learned the hard way at WP25's first
+# deploy and recorded in that commit before being fixed here:
+#
+#   subPath belongs on the volumeMount, not on the volumes[].persistentVolumeClaim source.
+#   There it is `strict decoding error: unknown field
+#   "spec.template.spec.volumes[1].persistentVolumeClaim.subPath"` and kubectl never creates the
+#   Job, so `make push-local` died before it reached the build.
+#
+#   --context has to name the repo *as the pod sees it*, not the PVC root. The PVC
+#   workspace-cmux-dev-0 is this host's /home/cmux/workspace and the pod mounts it at
+#   /workspace/src, so a checkout at /home/cmux/workspace/git/cmux-manager-web is
+#   /workspace/src/git/cmux-manager-web on the pod. `dir:///workspace/src` points at the PVC
+#   root, which has no Dockerfile. It is now derived from the repo's own path — a hardcoded
+#   worktree path expires the moment that worktree is deleted, which is exactly what happened to
+#   deploy/kaniko-job.yaml's `…/.claude/worktrees/wp25`.
+#
+#   --insecure / --insecure-pull: 10.10.111.134:5000 is plain HTTP. Without these kaniko attempts
+#   an HTTPS handshake that never answers ("server gave HTTP response to HTTPS client"), and
+#   --skip-tls-verify does not help.
+#
+#   resources 4Gi: a three-stage Dockerfile OOM-kills at the 2Gi default.
+#
+#   backoffLimit 0, not 2: a build Job that retries silently leaves it ambiguous which attempt
+#   produced the artifact the next render will pin.
 set -euo pipefail
 
 NODE="${NODE:-um760-1}"
@@ -21,16 +46,45 @@ VERSION="${VERSION:-$(git describe --tags --always --dirty)}"
 COMMIT="${COMMIT:-$(git rev-parse HEAD)}"          # full SHA, never --short (sha-check)
 KANIKO_IMAGE="${KANIKO_IMAGE:-gcr.io/kaniko-project/executor:v1.24.0}"
 
+# The PVC's two addresses: on this host, and on a pod that mounts it. Deriving the context from
+# the repo's own path is what makes this work from main, from a worktree, or from any checkout
+# that lives on the volume, and it fails loudly when the repo is somewhere the Job cannot see.
+PVC_LOCAL="${PVC_LOCAL:-/home/cmux/workspace}"
+PVC_POD="${PVC_POD:-/workspace/src}"
+REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+if [ -n "${CONTEXT:-}" ]; then
+  CONTEXT_POD="$CONTEXT"
+elif [ "$REPO_DIR" = "$PVC_LOCAL" ]; then
+  CONTEXT_POD="$PVC_POD"
+elif [[ "$REPO_DIR" == "$PVC_LOCAL"/* ]]; then
+  CONTEXT_POD="${PVC_POD}/${REPO_DIR#"$PVC_LOCAL"/}"
+else
+  echo "FAIL: repo is at $REPO_DIR, which is not under the build PVC $PVC_LOCAL." >&2
+  echo "      The kaniko Job can only read that volume; pass CONTEXT=<pod path> to override." >&2
+  exit 1
+fi
+
+# `make push-local` parses the digest out of this Job's logs, so the Job name has to be knowable
+# from the tag alone — which is why KANIKO_JOB in the Makefile is cmxweb-kaniko-$(TAG).
 cat <<YAML | kubectl apply -f -
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: cmxweb-kaniko-${TAG}
   namespace: ade-sandbox
+  labels:
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/name: cmux-manager-web
 spec:
-  backoffLimit: 2
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
   ttlSecondsAfterFinished: 600
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/name: cmux-manager-web
     spec:
       restartPolicy: Never
       nodeName: ${NODE}
@@ -39,10 +93,20 @@ spec:
           image: ${KANIKO_IMAGE}
           args:
             - "--dockerfile=Dockerfile"
-            - "--context=dir:///workspace/src"
+            - "--context=dir://${CONTEXT_POD}"
             - "--destination=${REGISTRY}/${REPO}:${TAG}"
+            - "--build-arg=VERSION=${VERSION}"
+            - "--build-arg=COMMIT=${COMMIT}"
             - "--label=org.opencontainers.image.revision=${COMMIT}"
             - "--label=org.opencontainers.image.version=${VERSION}"
+            - "--insecure"
+            - "--insecure-pull"
+            # cache=false: a cache-enabled push uploads the ~150 MB golang-stage layer to the
+            # registry's cache repo before pushing the ~35 MB image, so the cache costs four times
+            # the artifact. The registry PVC has since grown from 39.3G to 120Gi, so this is now
+            # a cost choice rather than a capacity one — flip it to true if rebuild time starts
+            # to matter more than the extra upload.
+            - "--cache=false"
             - "--snapshot-mode=redo"
             - "--single-snapshot"
           env:
@@ -50,14 +114,18 @@ spec:
             - {name: TARGETARCH, value: amd64}
             - {name: VERSION,    value: "${VERSION}"}
             - {name: COMMIT,     value: "${COMMIT}"}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits:   {cpu: "2",  memory: 4Gi}
           volumeMounts:
-            - {name: src, mountPath: /workspace/src, readOnly: true}
+            - {name: src,   mountPath: /workspace/src, readOnly: true}
             # kaniko writes its cache and layers here; the default /cache is a volume it
-            # creates itself, which needs a dynamic PV. Point it at the workspace instead.
-            - {name: cache, mountPath: /cache}
+            # creates itself, which needs a dynamic PV. Point it at the workspace instead —
+            # and put subPath here, where the API accepts it, not on the PVC source.
+            - {name: cache, mountPath: /cache, subPath: kaniko-cache}
       volumes:
         - name: src
           persistentVolumeClaim: {claimName: workspace-cmux-dev-0}
         - name: cache
-          persistentVolumeClaim: {claimName: workspace-cmux-dev-0, subPath: kaniko-cache}
+          persistentVolumeClaim: {claimName: workspace-cmux-dev-0}
 YAML

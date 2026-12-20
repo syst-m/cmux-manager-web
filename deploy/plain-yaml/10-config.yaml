@@ -21,7 +21,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/version: "v0.1.1"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: config
 data:
@@ -93,7 +93,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/version: "v0.1.1"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: config
 data:
@@ -139,7 +139,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.0"
+    app.kubernetes.io/version: "v0.1.1"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: auth
 type: Opaque
