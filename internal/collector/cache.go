@@ -14,8 +14,15 @@ import (
 //
 // Expired entries are swept on write instead of by a background goroutine. A collector with a
 // goroutine needs a lifecycle (start, stop, and a reason to exist between requests); sweeping on
-// write bounds the map at "one entry per distinct query per TTL", which for an allowlisted query
-// set is a bounded number by construction.
+// write bounds the map at "one entry per distinct query per TTL".
+//
+// The audit's F-04 showed that bound is not a bound: the key includes the full query string, and
+// `time` is caller-supplied, so 60 requests with 60 distinct windows mint 60 entries — and the
+// proof drove it to hundreds. maxCacheEntries is the hard cap; put evicts soonest-to-expire
+// entries (an LRU approximation: equal TTLs put the oldest insert first) once the cap is passed,
+// so the map is bounded by count rather than by query cardinality.
+const maxCacheEntries = 1024
+
 type cache struct {
 	mu      sync.RWMutex
 	entries map[string]cacheEntry
@@ -40,7 +47,9 @@ func (c *cache) get(key string) (*Result, bool) {
 	return entry.result, true
 }
 
-// put stores a result with its TTL and drops whatever has already expired.
+// put stores a result with its TTL, drops whatever has already expired, and — once maxCacheEntries
+// is passed — evicts soonest-to-expire entries until the cap holds. The eviction loop runs only
+// when the map is full, so the common put stays O(1).
 func (c *cache) put(key string, result *Result, ttl time.Duration) {
 	if ttl <= 0 || result == nil {
 		return
@@ -53,5 +62,20 @@ func (c *cache) put(key string, result *Result, ttl time.Duration) {
 		if now.After(entry.expiresAt) {
 			delete(c.entries, k)
 		}
+	}
+	for len(c.entries) > maxCacheEntries {
+		oldestKey, oldest := "", time.Time{}
+		for k, entry := range c.entries {
+			if k == key {
+				continue // the entry just stored must survive its own put
+			}
+			if oldestKey == "" || entry.expiresAt.Before(oldest) {
+				oldestKey, oldest = k, entry.expiresAt
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(c.entries, oldestKey)
 	}
 }

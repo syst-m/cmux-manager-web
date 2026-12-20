@@ -7,14 +7,23 @@ package api
 // the commit message); these tests are what makes the decision hold: the value is pinned, the
 // stability the decision rests on is pinned, and the §1.5 rule is pinned through the production
 // write path so neither side can drift silently again.
+//
+// The file carries one later addition: TestWriteAuthErrorKeepsTopologyOutOfThe500Body, the pin for
+// the 2026-12-20 audit's F-10 — WriteAuthError lives in this file's subject matter, response
+// bodies, so the 500-branch fix is pinned here beside the ETag pins.
 
 import (
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
+
+	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
 // TestWeakETagIsTheContentFormula pins the value weakETag computes: W/"…" wrapping the hex of the
@@ -110,5 +119,65 @@ func TestTheTagOnTheWireIsTheContentFormula(t *testing.T) {
 	if versionRec.Header().Get("ETag") == auditRec.Header().Get("ETag") {
 		t.Errorf("/version and /audit carry the same ETag %q despite different bodies",
 			versionRec.Header().Get("ETag"))
+	}
+}
+
+// TestWriteAuthErrorKeepsTopologyOutOfThe500Body pins the 2026-12-20 audit's F-10 (CWE-209).
+// WriteAuthError's 500 branch used to pass err.Error() through verbatim, so any non-auth failure —
+// a collector error naming the upstream Prometheus URL, a kube cache miss naming informer paths —
+// handed the read-only caller the server's internal topology in the response body. The fixed
+// branch replaces the message with "internal error" and files the detail under the request id.
+//
+// The assertion the audit's follow-ups name: no `http://` or `https://` in the 500 body's
+// message. A second call pins the other half of the fix — the auth classes (401/403/404) still
+// pass their text through — so the 500 rewrite is a per-branch rule and not a blanket one.
+func TestWriteAuthErrorKeepsTopologyOutOfThe500Body(t *testing.T) {
+	topology := "collector: get https://prometheus-operated.monitoring.svc.cluster.local:9090/api/v1/query: " +
+		"dial tcp 10.128.3.17:9090: connect: no route to host"
+
+	// A request that never went through the router: RequestID finds no context value and the
+	// body's requestId simply stays empty, which is fine — this pins the message, not the id.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	req.RemoteAddr = "10.9.9.9:54321"
+	rec := httptest.NewRecorder()
+	WriteAuthError(rec, req, errors.New(topology))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 for a non-auth error", rec.Code)
+	}
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode 500 body: %v (body %s)", err, rec.Body.String())
+	}
+	if body.Error.Code != "internal" {
+		t.Errorf("code = %q, want %q", body.Error.Code, "internal")
+	}
+	if strings.Contains(body.Error.Message, "http://") || strings.Contains(body.Error.Message, "https://") {
+		t.Errorf("500 message leaks a URL: %q", body.Error.Message)
+	}
+	if body.Error.Message != "internal error" {
+		t.Errorf("message = %q, want the fixed %q", body.Error.Message, "internal error")
+	}
+
+	// The control: an auth-class error keeps its text. auth.ErrUnauthenticated carries the message
+	// the caller can act on, so the 500 branch's rewrite must not swallow the 401/403 rows.
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
+	req2.RemoteAddr = "10.9.9.9:54321"
+	WriteAuthError(rec2, req2, auth.ErrUnauthenticated)
+	if rec2.Code != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401 for the auth-class control", rec2.Code)
+	}
+	if err := json.Unmarshal(rec2.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode 401 body: %v (body %s)", err, rec2.Body.String())
+	}
+	if body.Error.Message != auth.ErrUnauthenticated.Error() {
+		t.Errorf("401 message = %q, want the pass-through %q",
+			body.Error.Message, auth.ErrUnauthenticated.Error())
 	}
 }

@@ -54,7 +54,10 @@ metadata:
 #                           use is audited ([observability](observability.md#6-telemetry-beyond-metrics))
 #   pods (delete)           restart. Under a StatefulSet there is nothing meaningful to patch
 #                           on the pod itself; the controller recreates whatever you delete.
-#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys
+#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys —
+#                           F-11 (the audit): scoped by resourceNames to the two keys this app
+#                           writes, plus the auth Secret it reads, so a container compromise
+#                           harvests three Secrets instead of every Secret in the namespace
 #   statefulsets (patch)    the roll action — rewrite the image and the annotations
 #   statefulsets/scale      hibernate / wake, replicas 1 -> 0 -> 1. A separate rule because
 #                           the scale subresource is not covered by `statefulsets: patch`.
@@ -78,9 +81,17 @@ metadata:
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 rules:
+  # F-11 (the audit): the old shape listed `secrets` inside the namespace-wide read rule AND
+  # granted it get/list/watch/patch/update unscoped — every Secret in ade-sandbox, readable raw
+  # by the projected token. Split into the two resourceNames rules below. The read verbs stay
+  # because the manager's Secrets informer (internal/kube/cache.go) fills its cache with a
+  # list/watch and both shapes answer it under their name restriction; the write verbs stay on
+  # the pair the manager actually rotates. The cross-namespace shape of this Role was not
+  # verifiable from the audit box (namespace-scoped kube context, `kubectl auth can-i` at
+  # cluster scope Forbidden); the resourceNames narrowing is the fix WP27 could verify here.
   - apiGroups: [""]
     resources: ["pods", "services", "events", "persistentvolumeclaims",
-                "configmaps", "secrets", "statefulsets"]
+                "configmaps", "statefulsets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/log"]
@@ -93,6 +104,11 @@ rules:
     verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["cmux-manager-web-auth"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["cmux-ssh-key", "cmux-ssh-host-key"]
     verbs: ["get", "list", "watch", "patch", "update"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]

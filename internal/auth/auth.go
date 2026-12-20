@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -254,6 +255,11 @@ type Config struct {
 	// OnAuthError lets internal/api shape the failure with its own error envelope. When nil the
 	// middleware writes the dto-shaped body itself, which keeps auth usable without api.
 	OnAuthError func(http.ResponseWriter, *http.Request, error)
+	// TrustedProxies is the set of proxy CIDRs allowed to speak for a caller through
+	// X-Forwarded-For (the 2026-12-20 audit's F-03). Empty — the default — means no proxy is
+	// trusted and the header is ignored, so the login rate limit keys on RemoteAddr alone. An
+	// invalid CIDR is a startup error, not a silently dropped entry.
+	TrustedProxies []string
 }
 
 // Authenticator is the assembled auth surface: the table, the per-group modes, and the three
@@ -267,6 +273,9 @@ type Authenticator struct {
 	Tokens   TokenStore
 	Sessions *SessionStore
 	Logger   *slog.Logger
+	// TrustedProxies is Config.TrustedProxies parsed once: the CIDRs whose peer addresses may
+	// assert an upstream client through X-Forwarded-For.
+	TrustedProxies []*net.IPNet
 
 	onAuthError func(http.ResponseWriter, *http.Request, error)
 }
@@ -303,15 +312,28 @@ func New(cfg Config) (*Authenticator, error) {
 			return nil, err
 		}
 	}
+	oidcRP, err := NewOIDCRP(cfg.OIDC)
+	if err != nil {
+		return nil, err
+	}
+	proxies := make([]*net.IPNet, 0, len(cfg.TrustedProxies))
+	for _, cidr := range cfg.TrustedProxies {
+		_, block, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("auth: trusted proxy %q is not a CIDR: %w", cidr, err)
+		}
+		proxies = append(proxies, block)
+	}
 	a := &Authenticator{
-		Table:       table,
-		Modes:       modes,
-		OIDC:        NewOIDCRP(cfg.OIDC),
-		Local:       NewLocalUsers(cfg.Local),
-		Tokens:      cfg.Tokens,
-		Sessions:    NewSessionStore(),
-		Logger:      cfg.Logger,
-		onAuthError: cfg.OnAuthError,
+		Table:          table,
+		Modes:          modes,
+		OIDC:           oidcRP,
+		Local:          NewLocalUsers(cfg.Local),
+		Tokens:         cfg.Tokens,
+		Sessions:       NewSessionStore(),
+		Logger:         cfg.Logger,
+		TrustedProxies: proxies,
+		onAuthError:    cfg.OnAuthError,
 	}
 	return a, nil
 }

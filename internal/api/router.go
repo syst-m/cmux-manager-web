@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/syst-m/cmux-manager-web/api"
@@ -82,6 +83,10 @@ type Deps struct {
 	Index  func() (string, error)
 	// OpenAPI defaults to api.OpenAPIYAML (contract 1).
 	OpenAPI []byte
+	// TrustedProxies is the proxy CIDR set that may assert a client through X-Forwarded-For
+	// (the audit's F-03). Empty falls back to the set auth.Config carried into Deps.Auth, so
+	// the two cannot disagree; both empty means no proxy is trusted and the header is ignored.
+	TrustedProxies []string
 }
 
 // Router is the assembled HTTP surface: the mux, the table it was built from, and the dependencies
@@ -94,6 +99,9 @@ type Router struct {
 	deps  Deps
 	mux   *http.ServeMux
 	table auth.Table
+	// trustedProxies is the parsed Deps.TrustedProxies: the only peer ranges whose
+	// X-Forwarded-For clientIP honours.
+	trustedProxies []*net.IPNet
 }
 
 // NewRouter builds the router for deps: it registers every path in the route table (auth.Default()
@@ -126,7 +134,26 @@ func NewRouter(deps Deps) (*Router, error) {
 	if len(table) == 0 {
 		table = auth.Default()
 	}
-	r := &Router{deps: deps, mux: http.NewServeMux(), table: table}
+	// F-03: one trusted-proxy set, resolved once. Deps.TrustedProxies wins when given; otherwise
+	// the set auth.New parsed from auth.Config carries over, so a caller that configured only one
+	// of the two still gets it. Both empty = never trust X-Forwarded-For.
+	proxies := deps.TrustedProxies
+	if len(proxies) == 0 && deps.Auth != nil {
+		proxies = make([]string, 0, len(deps.Auth.TrustedProxies))
+		for _, block := range deps.Auth.TrustedProxies {
+			proxies = append(proxies, block.String())
+		}
+	}
+	parsed := make([]*net.IPNet, 0, len(proxies))
+	for _, cidr := range proxies {
+		_, block, err := net.ParseCIDR(cidr)
+		if err != nil {
+			return nil, fmt.Errorf("api: trusted proxy %q is not a CIDR: %w", cidr, err)
+		}
+		parsed = append(parsed, block)
+	}
+	deps.TrustedProxies = proxies
+	r := &Router{deps: deps, mux: http.NewServeMux(), table: table, trustedProxies: parsed}
 	if err := table.Register(r.mux, r.handlers()); err != nil {
 		return nil, fmt.Errorf("api: register routes: %w", err)
 	}
@@ -143,9 +170,12 @@ func (r *Router) Deps() Deps { return r.deps }
 func (r *Router) Routes() auth.Table { return r.table }
 
 // Handler returns the root http.Handler — the mux with the global middleware chain on it — which is
-// what http.Server.Serve is handed in cmd/cmxweb.
+// what http.Server.Serve is handed in cmd/cmxweb. The nesting order is the one middleware.go names:
+// request id first, then the access log. It is load-bearing for F-09: withRequestID puts the id on
+// the request context, and withAccessLog reads RequestID(r) off the request it is handed — reverse
+// the two and the log line falls back to the raw header (empty when the client sent none).
 func (r *Router) Handler() http.Handler {
-	return withAccessLog(r.deps.Logger, withRequestID(http.Handler(r.mux)))
+	return withRequestID(withAccessLog(r.deps.Logger, http.Handler(r.mux)))
 }
 
 // ServeHTTP makes *Router itself usable as an http.Handler, so a test can hit the router without
@@ -170,6 +200,13 @@ func (r *Router) handlers() map[string]http.Handler {
 		var h http.Handler = fn
 		h = r.refreshOnUse(h)
 		h = r.deps.Auth.Middleware(row.Group, h)
+		// F-07: every write row is audited structurally. The wrapper sits between the gate and the
+		// handler: it installs the per-request audit sink, and after the handler returns commits
+		// what the handler staged — or, for a successful write that staged nothing, one generic row
+		// built from the request. A rejected write (400/401/404/409/501) produces no event.
+		if isWriteMethod(row.Method) {
+			h = r.auditWrite(h)
+		}
 		out[pattern] = instrumentRoute(row, h)
 	}
 	return out

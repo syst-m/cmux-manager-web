@@ -57,6 +57,12 @@ const (
 // a memory leak with a monitoring name.
 const maxQueryLabelLength = 128
 
+// maxUpstreamBytes caps one upstream response body (the audit's F-04: fetch used a bare
+// io.ReadAll, so a compromised or confused Prometheus could answer any query with an arbitrarily
+// large body and the manager would buffer all of it). 8 MiB is generous — a 40 000-sample vector
+// is well under a megabyte — so legitimate responses never trip it.
+const maxUpstreamBytes = 8 << 20
+
 // Config is the `prometheus:` block of config.yaml.
 type Config struct {
 	// BaseURL is the Prometheus root, e.g. DefaultBaseURL. No trailing slash required.
@@ -230,7 +236,7 @@ func (c *Client) fetch(ctx context.Context, path string, q url.Values, query str
 		return nil, &UpstreamError{Query: query, URL: u.String(), Cause: err, At: time.Now().UTC()}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(resp.Body)
+	body, err := readUpstream(resp.Body)
 	if err != nil {
 		c.observe(query, start, "error")
 		return nil, &UpstreamError{Query: query, URL: u.String(), Cause: err, At: time.Now().UTC()}
@@ -264,6 +270,21 @@ func (c *Client) fetch(ctx context.Context, path string, q url.Values, query str
 	}
 	c.observe(query, start, "ok")
 	return result, nil
+}
+
+// readUpstream reads one upstream body bounded by maxUpstreamBytes. The limit reader allows one
+// byte over the cap so "exceeded" is distinguishable from "exactly at the cap": a truncated body
+// would otherwise reach json.Unmarshal and fail there with a confusing half-decoded message, when
+// the real story is that the upstream answered more than the manager will buffer.
+func readUpstream(r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxUpstreamBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > maxUpstreamBytes {
+		return nil, fmt.Errorf("prometheus response exceeds the %d-byte cap", maxUpstreamBytes)
+	}
+	return body, nil
 }
 
 // observe records cmxweb_prometheus_query_duration_seconds and, on failure,

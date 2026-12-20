@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -431,6 +432,69 @@ func TestMemoryAuditTimeWindow(t *testing.T) {
 	_, total, err = audit.List(ctx, AuditQuery{})
 	if err != nil || total != 2 {
 		t.Errorf("unwindowed total = %d (err %v), want 2", total, err)
+	}
+}
+
+// TestMemoryAuditRingCap is the audit's F-08: Append used to grow the slice without bound, so
+// every audited action pinned its event on the heap for the process's lifetime. The ring now caps
+// at MaxAuditEvents and drops the oldest — and List builds its result at the page window's size,
+// so the allocation scales with the page, not the store.
+func TestMemoryAuditRingCap(t *testing.T) {
+	st := newTestStore(t, t0)
+	audit := st.Audit()
+	ctx := context.Background()
+
+	total := MaxAuditEvents + 500
+	for i := 0; i < total; i++ {
+		if err := audit.Append(ctx, logx.AuditEvent{
+			Action: "cap.probe", Actor: "alice",
+			Target: "evt-" + strconv.Itoa(i),
+		}); err != nil {
+			t.Fatalf("Append %d: %v", i, err)
+		}
+	}
+
+	// The ring is bounded: the 500 oldest events dropped.
+	_, got, err := audit.List(ctx, AuditQuery{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got != MaxAuditEvents {
+		t.Errorf("total after %d appends = %d, want the %d cap", total, got, MaxAuditEvents)
+	}
+
+	// Newest-first order survives the ring: the freshest event is the one just appended.
+	page, _, err := audit.List(ctx, AuditQuery{Limit: 1})
+	if err != nil {
+		t.Fatalf("List(Limit 1): %v", err)
+	}
+	if page[0].Target != "evt-"+strconv.Itoa(total-1) {
+		t.Errorf("newest event = %q, want evt-%d", page[0].Target, total-1)
+	}
+
+	// The oldest survivor: the window [total-MaxPageSize, total) in newest order ends at the
+	// first event that outlived the ring, evt-(total-MaxAuditEvents).
+	page, _, err = audit.List(ctx, AuditQuery{Limit: MaxPageSize, Cursor: strconv.Itoa(MaxAuditEvents - MaxPageSize)})
+	if err != nil {
+		t.Fatalf("List(oldest window): %v", err)
+	}
+	if len(page) != MaxPageSize {
+		t.Fatalf("oldest window returned %d events, want %d", len(page), MaxPageSize)
+	}
+	if want := "evt-" + strconv.Itoa(total-MaxAuditEvents); page[MaxPageSize-1].Target != want {
+		t.Errorf("oldest survivor = %q, want %q (the ring dropped the rest)", page[MaxPageSize-1].Target, want)
+	}
+
+	// List's allocation scales with the page: the returned slice holds the window and nothing
+	// more. The pre-fix implementation allocated the whole store and sliced it, so the capacity
+	// rode along at ~total and the assertion failed by the overflow.
+	page, _, err = audit.List(ctx, AuditQuery{})
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if cap(page) > MaxPageSize {
+		t.Errorf("default page capacity = %d, want <= MaxPageSize (%d): List is allocating "+
+			"proportionally to the store, not the page (F-08)", cap(page), MaxPageSize)
 	}
 }
 

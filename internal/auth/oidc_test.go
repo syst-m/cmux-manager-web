@@ -9,10 +9,10 @@ package auth
 // is accepted twice. Each is invisible until a real browser tries to log in, and each is one table row
 // here.
 //
-// Scope note, quoted from the source so a reader knows what is *not* covered: "M2 status: the JWT is
-// parsed and its iss/aud/exp are checked against the config (the checks api.md §2.2 calls the
-// load-bearing ones), but the JWKS signature is not yet verified — M3 adds the key fetch." The Verify
-// tests below therefore assert the claim checks and the decoding, not a signature.
+// Scope note, quoted from the source so a reader knows what is *not* covered: "The signature is not
+// yet verified against the JWKS — M3 adds the key fetch — but the shape holes around it are closed"
+// (the 2026-12-20 audit's F-01: alg allowlist, non-empty signature, mandatory iss/exp). The Verify
+// tests below therefore assert the claim checks, the allowlist, and the decoding — not a signature.
 
 import (
 	"context"
@@ -205,12 +205,24 @@ func TestCAPool(t *testing.T) {
 	}
 }
 
+// mustRP builds an RP for the fixtures in this file. NewOIDCRP's error return (F-05) fires only on
+// a configured-but-unreadable CA bundle, and every fixture here uses either a valid one or none —
+// except the one place that deliberately points at an absent file, which asserts the error itself.
+func mustRP(t *testing.T, cfg OIDCConfig) *OIDCRP {
+	t.Helper()
+	rp, err := NewOIDCRP(cfg)
+	if err != nil {
+		t.Fatalf("NewOIDCRP: %v", err)
+	}
+	return rp
+}
+
 func TestNewOIDCRP(t *testing.T) {
 	// Config() and Client() are the two accessors the router and M3's exchange reuse; both must hand
 	// back what the RP was built with rather than a default client that ignores the CA pin.
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	if rp.Config().ClientID != "cmxweb" || rp.Config().Issuer != cfg.Issuer {
 		t.Errorf("Config() = %+v, want the config passed to NewOIDCRP", rp.Config())
 	}
@@ -226,7 +238,7 @@ func TestNewOIDCRP(t *testing.T) {
 	}
 	// A valid bundle → a transport that pins the pool and refuses TLS < 1.2.
 	cfg.CABundle = selfSignedCertPEM(t)
-	withCA := NewOIDCRP(cfg)
+	withCA := mustRP(t, cfg)
 	tr, ok := withCA.Client().Transport.(*http.Transport)
 	if !ok || tr == nil {
 		t.Fatalf("Client().Transport = %T, want an *http.Transport built from the CA bundle", withCA.Client().Transport)
@@ -243,21 +255,21 @@ func TestNewOIDCRP(t *testing.T) {
 	if !tr.ForceAttemptHTTP2 {
 		t.Error("ForceAttemptHTTP2 = false, want it set alongside the custom TLS config")
 	}
-	// An unreadable bundle leaves the default client in place. The doc comment promises "a construction
-	// error surfaced by New, not a silently weakened client" — NewOIDCRP has no error return, so the
-	// fallback is silent (reported in the WP9 FOLLOW-UPS).
-	cfg.CABundle = filepath.Join(t.TempDir(), "absent.pem")
-	bogus := NewOIDCRP(cfg)
-	if bogus.Client().Transport != nil {
-		t.Errorf("Client().Transport = %+v for an unreadable bundle, want the default client", bogus.Client().Transport)
-	}
-	if bogus.Config().CABundle == "" {
-		t.Error("Config() lost the CABundle that failed to load")
-	}
 	// The wired authenticator carries the configured RP (the OIDC analogue of the token-store wiring).
 	a := newTestAuth(t, Config{Auth: "oidc", AuthMetrics: "none", OIDC: cfg})
 	if a.OIDC == nil || a.OIDC.Config().ClientID != cfg.ClientID {
 		t.Errorf("Authenticator.OIDC = %+v, want an RP built from Config.OIDC", a.OIDC)
+	}
+	// An unreadable bundle is the construction error the doc comment always promised (the audit's
+	// F-05): before the fix the caPool error was discarded, the client silently fell back to the
+	// system pool, and NewOIDCRP had no error return to tell anyone.
+	cfg.CABundle = filepath.Join(t.TempDir(), "absent.pem")
+	bogus, err := NewOIDCRP(cfg)
+	if err == nil || bogus != nil {
+		t.Errorf("NewOIDCRP(unreadable bundle) = (%v, %v), want (nil, the read error)", bogus, err)
+	}
+	if err != nil && !strings.Contains(err.Error(), "read CA bundle") {
+		t.Errorf("NewOIDCRP error = %v, want it to name the bundle read failure", err)
 	}
 }
 
@@ -309,7 +321,7 @@ func TestOIDCRPAuthorizeURL(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
 	cfg.RedirectURL = "https://cmx.example/login/callback"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	const state, challenge = "state-abc", "challenge-xyz"
 	raw := rp.AuthorizeURL(state, challenge)
 	u, err := url.Parse(raw)
@@ -346,7 +358,7 @@ func TestOIDCRPAuthorizeURL(t *testing.T) {
 	noAuth := DefaultOIDCConfig()
 	noAuth.ClientID = "cmxweb"
 	noAuth.AuthorizationURL = ""
-	fallback := NewOIDCRP(noAuth).AuthorizeURL("s", "c")
+	fallback := mustRP(t, noAuth).AuthorizeURL("s", "c")
 	if want := "https://10.10.111.140/authorize?"; !strings.HasPrefix(fallback, want) {
 		t.Errorf("AuthorizeURL with no AuthorizationURL = %q, want it to start with %q", fallback, want)
 	}
@@ -354,7 +366,7 @@ func TestOIDCRPAuthorizeURL(t *testing.T) {
 	dflt := DefaultOIDCConfig()
 	dflt.ClientID = "cmxweb"
 	dflt.RedirectURL = ""
-	if got := NewOIDCRP(dflt).AuthorizeURL("s", "c"); !strings.Contains(got, "redirect_uri=%2Flogin%2Fcallback") {
+	if got := mustRP(t, dflt).AuthorizeURL("s", "c"); !strings.Contains(got, "redirect_uri=%2Flogin%2Fcallback") {
 		t.Errorf("AuthorizeURL = %q, want redirect_uri to default to /login/callback", got)
 	}
 }
@@ -362,7 +374,7 @@ func TestOIDCRPAuthorizeURL(t *testing.T) {
 func TestOIDCRPBeginLoginAndTakeState(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 
 	loginURL, err := rp.BeginLogin("/workspaces/ws-1")
 	if err != nil {
@@ -412,7 +424,7 @@ func TestOIDCRPBeginLoginAndTakeState(t *testing.T) {
 func TestOIDCRPStateTTL(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	rp.stateTTL = 20 * time.Millisecond // in-package: the field main.go leaves at 5m
 
 	// An expired state is refused *and* consumed (TakeState deletes before the TTL check), so a slow
@@ -474,7 +486,7 @@ func mustQueryState(t *testing.T, loginURL string) string {
 func TestOIDCRPStatesAreConcurrentSafe(t *testing.T) {
 	// Two browsers can start a login at once and the mux serves both callbacks concurrently; the states
 	// map is mutex-guarded and this is the -race exercise for it.
-	rp := NewOIDCRP(DefaultOIDCConfig())
+	rp := mustRP(t, DefaultOIDCConfig())
 	var wg sync.WaitGroup
 	urls := make([]string, 8)
 	for i := range urls {
@@ -527,7 +539,7 @@ func TestOIDCRPExchange(t *testing.T) {
 	defer srv.Close()
 
 	cfg.TokenURL = srv.URL + "/token"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	tr, err := rp.Exchange(context.Background(), "code-123", "verifier-456")
 	if err != nil {
 		t.Fatalf("Exchange: %v", err)
@@ -585,7 +597,7 @@ func TestOIDCRPExchangeFailures(t *testing.T) {
 			defer srv.Close()
 			c := cfg
 			c.TokenURL = srv.URL
-			_, err := NewOIDCRP(c).Exchange(context.Background(), "code", "verifier")
+			_, err := mustRP(t, c).Exchange(context.Background(), "code", "verifier")
 			if err == nil || !strings.HasPrefix(err.Error(), tc.wantErr) {
 				t.Errorf("Exchange error = %v, want one starting %q", err, tc.wantErr)
 			}
@@ -599,14 +611,15 @@ func TestOIDCRPExchangeFailures(t *testing.T) {
 	c.TokenURL = srv.URL
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := NewOIDCRP(c).Exchange(ctx, "code", "verifier"); err == nil {
+	if _, err := mustRP(t, c).Exchange(ctx, "code", "verifier"); err == nil {
 		t.Error("Exchange with a cancelled context = nil error, want the transport failure")
 	}
 }
 
 // jwtFor encodes a payload as a compact JWS with an unverified signature segment — the shape
-// decodeJWTPayload reads. M2 does not check signatures (see the note at the top of this file), so the
-// signature segment is a constant here.
+// decodeJWTPayload reads. Signatures are still unchecked until M3's JWKS fetch (see the note at the
+// top of this file), so the signature segment is a constant — but it is a *non-empty* one, which F-01
+// does check.
 func jwtFor(t *testing.T, payload string) string {
 	t.Helper()
 	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
@@ -617,7 +630,7 @@ func jwtFor(t *testing.T, payload string) string {
 func TestOIDCRPVerify(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	future := time.Now().Add(time.Hour).Unix()
 	past := time.Now().Add(-time.Hour).Unix()
 
@@ -673,20 +686,20 @@ func TestOIDCRPVerify(t *testing.T) {
 			nil,
 		},
 		{
-			// exp == 0 means "no expiry claim". The check is `> 0`, so such a token is accepted — pinned
-			// because an IdP that omits exp yields a session token that never expires here.
-			"no exp claim",
+			// exp is mandatory (F-01): the pre-fix check was `exp > 0`, so an omitted exp skipped the
+			// expiry check and yielded a session token that never expired here.
+			"no exp claim → mandatory, so rejected",
 			`{"iss":"https://10.10.111.140","sub":"user-1","aud":["cmxweb"]}`,
-			"",
-			&Claims{Subject: "user-1", Issuer: "https://10.10.111.140", Audience: []string{"cmxweb"}},
+			"auth: oidc: id_token has no exp claim",
+			nil,
 		},
 		{
-			// iss == "" is likewise skipped by the `!= ""` guard: a token with no issuer validates
-			// against any config. Reported in the WP9 FOLLOW-UPS as the weaker half of the check.
-			"no iss claim",
+			// iss is mandatory too (F-01): the pre-fix `!= ""` guard let a token with no issuer validate
+			// against any config.
+			"no iss claim → mandatory, so rejected",
 			`{"sub":"user-1","aud":["cmxweb"],"exp":FUT}`,
-			"",
-			&Claims{Subject: "user-1", Audience: []string{"cmxweb"}, ExpiresAt: future},
+			"auth: oidc: id_token has no iss claim",
+			nil,
 		},
 		{
 			"groups are carried",
@@ -727,7 +740,7 @@ func TestOIDCRPVerify(t *testing.T) {
 // anyone verifies. Validate requires the client id, but New never calls Validate (see the WP9
 // FOLLOW-UPS), so --auth=oidc with an empty --oidc-client-id starts and then accepts any audience.
 func TestVerifySkipsAudienceWhenClientIDUnset(t *testing.T) {
-	rp := NewOIDCRP(DefaultOIDCConfig()) // no ClientID
+	rp := mustRP(t, DefaultOIDCConfig()) // no ClientID
 	future := itoa(time.Now().Add(time.Hour).Unix())
 	claims, err := rp.Verify(context.Background(), jwtFor(t,
 		`{"iss":"https://10.10.111.140","sub":"user-1","aud":["someone-else"],"exp":`+future+`}`))
@@ -752,7 +765,7 @@ func TestVerifySkipsAudienceWhenClientIDUnset(t *testing.T) {
 func TestVerifyStringAudience(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
 	future := itoa(time.Now().Add(time.Hour).Unix())
 	for _, tc := range []struct {
 		name    string
@@ -804,7 +817,8 @@ func itoa(i int64) string { return strconv.FormatInt(i, 10) }
 func TestVerifyMalformedTokens(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
-	rp := NewOIDCRP(cfg)
+	rp := mustRP(t, cfg)
+	b64 := func(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
 	for _, tc := range []struct{ token, wantErr string }{
 		{"", "auth: oidc: malformed JWT (1 segments)"},
 		{"abc", "auth: oidc: malformed JWT (1 segments)"},
@@ -812,6 +826,12 @@ func TestVerifyMalformedTokens(t *testing.T) {
 		{"a.b.c.d", "auth: oidc: malformed JWT (4 segments)"},
 		{"eyJhbGciOiJSUzI1NiJ9.not-base64!!!.c2ln", "auth: oidc: decode JWT payload:"},
 		{"eyJhbGciOiJSUzI1NiJ9.bm90IGpzb24.c2ln", "auth: oidc: parse JWT payload:"},
+		// The F-01 shape holes: an empty signature segment (the alg:none token literally ships an
+		// empty one), the two classic downgrade algorithms, and a header that names none at all.
+		{b64(`{"alg":"none","typ":"JWT"}`) + ".eyJzdWIiOiJ1In0.", "auth: oidc: id_token carries an empty signature"},
+		{b64(`{"alg":"none","typ":"JWT"}`) + ".eyJzdWIiOiJ1In0.c2ln", `auth: oidc: id_token alg "none" is not in the allowlist [RS256 ES256]`},
+		{b64(`{"alg":"HS256","typ":"JWT"}`) + ".eyJzdWIiOiJ1In0.c2ln", `auth: oidc: id_token alg "HS256" is not in the allowlist [RS256 ES256]`},
+		{b64(`{"typ":"JWT"}`) + ".eyJzdWIiOiJ1In0.c2ln", `auth: oidc: id_token alg "" is not in the allowlist [RS256 ES256]`},
 	} {
 		t.Run(tc.token, func(t *testing.T) {
 			_, err := rp.Verify(context.Background(), tc.token)
@@ -823,7 +843,11 @@ func TestVerifyMalformedTokens(t *testing.T) {
 	// Some IdPs emit padded base64url in the payload segment. The decoder falls back to the padded
 	// alphabet rather than rejecting a valid token — a fallback that only exists if the padded form is
 	// actually accepted, so it is exercised directly here.
-	padded := base64.URLEncoding.EncodeToString([]byte(`{"iss":"https://10.10.111.140","sub":"u","aud":["cmxweb"]}`))
+	// The space after the first colon is load-bearing: it shifts the byte count off a multiple of
+	// three so the encoded fixture actually carries "=" padding.
+	paddedPayload := `{"iss": "https://10.10.111.140","sub":"u","aud":["cmxweb"],"exp":` +
+		itoa(time.Now().Add(time.Hour).Unix()) + `}`
+	padded := base64.URLEncoding.EncodeToString([]byte(paddedPayload))
 	if !strings.Contains(padded, "=") {
 		t.Fatalf("test fixture %q has no padding, so it does not exercise the fallback", padded)
 	}
@@ -842,7 +866,7 @@ func TestOIDCRPSubject(t *testing.T) {
 	// authorises". Every field the role gate and the SPA read is set here, so a wrong mapping (the
 	// display name landing in Username, say) is a UI that shows the wrong user for a role they do not
 	// have.
-	rp := NewOIDCRP(DefaultOIDCConfig())
+	rp := mustRP(t, DefaultOIDCConfig())
 	exp := time.Now().Add(time.Hour).Unix()
 	got := rp.Subject(&Claims{
 		Subject:   "user-1",

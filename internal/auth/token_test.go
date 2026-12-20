@@ -390,17 +390,17 @@ func TestTokenStoreFromSecretData(t *testing.T) {
 			wantUsable: true,
 		},
 		{
-			name:       "admin-role omitted defaults to admin",
+			name:       "admin-role omitted defaults to read-only (F-06)",
 			data:       map[string][]byte{"admin-token": []byte(tok), "admin-username": []byte("ops")},
 			wantOwner:  "ops",
-			wantRole:   RoleAdmin,
+			wantRole:   RoleReadOnly,
 			wantUsable: true,
 		},
 		{
 			name:       "empty admin-username defaults to admin",
 			data:       map[string][]byte{"admin-token": []byte(tok)},
 			wantOwner:  "admin",
-			wantRole:   RoleAdmin,
+			wantRole:   RoleReadOnly, // no admin-role key: the F-06 least-privilege default
 			wantUsable: true,
 		},
 		{

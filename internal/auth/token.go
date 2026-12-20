@@ -132,8 +132,12 @@ func (s *MemoryTokenStore) Add(raw string, rec TokenRecord) error {
 }
 
 // TokenStoreFromSecretData builds a store from a mounted auth Secret's data, using the optional
-// `admin-token` key (with `admin-username` as the owner and `admin-role`, default admin, as the
-// role). An empty admin-token yields an empty store — the disabled bearer path, not an error.
+// `admin-token` key (with `admin-username` as the owner and `admin-role` as the role). An empty
+// admin-token yields an empty store — the disabled bearer path, not an error.
+//
+// An unset admin-role means read-only, not admin (the audit's F-06, CWE-1183): least privilege is
+// the default and minting an admin token is the act that has to be written down. The shipped
+// manifests carry `admin-role: admin` explicitly so the live deploy keeps its behaviour.
 func TokenStoreFromSecretData(data map[string][]byte) (*MemoryTokenStore, error) {
 	store := NewMemoryTokenStore()
 	raw := strings.TrimSpace(string(data["admin-token"]))
@@ -144,7 +148,7 @@ func TokenStoreFromSecretData(data map[string][]byte) (*MemoryTokenStore, error)
 	if owner == "" {
 		owner = "admin"
 	}
-	role := RoleAdmin
+	role := RoleReadOnly
 	if r := strings.TrimSpace(string(data["admin-role"])); r != "" {
 		parsed, err := ParseRole(r)
 		if err != nil {

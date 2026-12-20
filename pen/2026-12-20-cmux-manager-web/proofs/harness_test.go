@@ -9,18 +9,20 @@
 // k8s.io/client-go/kubernetes/fake behind kube.NewWithClientset, and collector.Config.Transport.
 //
 // Test-to-finding map (see ../report.md). Test functions are named after the finding id, so
-// grepping a finding id from the report lands on its proof.
+// grepping a finding id from the report lands on its proof. The names are the ones the audit
+// published and the ones report.md cites; after the WP27 remediation each proof asserts the
+// FIXED behaviour — the function names stayed put so the report's citations still resolve.
 //
 //	harness_test.go
-//	  TestF02_OpenRedirectAndAdminSessionFromUnsignedToken      F-02  open redirect on /login/callback, chained with F-01
-//	  TestF03_XFFDefeatsLoginRateLimit                          F-03  X-Forwarded-For trusted unconditionally
-//	  TestF04_UnboundedUpstreamRead                             F-04  io.ReadAll on the upstream body + cache cardinality
-//	  TestF09_RequestIDReflection                               F-09  X-Cmxweb-Request-Id echoed verbatim
+//	  TestF02_OpenRedirectAndAdminSessionFromUnsignedToken      F-02  returnTo sanitized to a table path (else "/"), chained with F-01
+//	  TestF03_XFFDefeatsLoginRateLimit                          F-03  X-Forwarded-For honoured only from a trusted proxy
+//	  TestF04_UnboundedUpstreamRead                             F-04  8 MiB upstream cap + bounded LRU cache
+//	  TestF09_RequestIDReflection                               F-09  echoed request id capped at 64 bytes + valid field value; logged
 //	  TestF12_RuntimeClassifierCorpus                           F-12  runtimeOfSegment/podRuntime/podConnect corpus
 //	  TestEvidence_AuthTableAndSessionKindChecks                —     "checked and correctly handled" evidence
 //	f05_f06_test.go
-//	  TestF05_CABundleErrorSwallowed                            F-05  NewOIDCRP discards the caPool error
-//	  TestF06_APITokenRoleDefaultsToAdmin                       F-06  every admin-token is admin unless admin-role says otherwise
+//	  TestF05_CABundleErrorSwallowed                            F-05  an unreadable CA bundle is a NewOIDCRP error, not a silent fallback
+//	  TestF06_APITokenRoleDefaultsToAdmin                       F-06  the default role is read-only unless admin-role says admin
 package proofs
 
 import (
@@ -28,8 +30,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -150,21 +154,38 @@ func queryParam(t *testing.T, raw, name string) string {
 	return u.Query().Get(name)
 }
 
-// ————————————————————————— F-01 —————————————————————————
+// ————————————————————————— F-02 —————————————————————————
 
-// cmxweb_session in the same response; that cookie then authenticates /api/v1/me as admin.
+// TestF02_OpenRedirectAndAdminSessionFromUnsignedToken chains F-01 with the callback's returnTo
+// handling. At the audit the chain was: returnTo was stored verbatim in LoginState and the
+// callback 302'd back to it unvalidated (internal/api/login.go:36 → :89-95), so an attacker who
+// sent the victim to GET /login?returnTo=https://evil.example/steal aimed the whole OIDC flow —
+// and the cmxweb_session cookie set in the same 302 response — at the attacker's origin.
+//
+// WP27 runs the chain twice, through the HTTP surface in both steps:
+//
+//   - the attack flow: returnTo is the absolute URL. sanitizeReturnTo (internal/api/login.go)
+//     keeps only root-relative paths that match auth.Default()'s path set, so the callback's
+//     Location must now be "/" — the flip.
+//   - the still-passing flows: returnTo=/api/v1/sessions is a known path and must survive
+//     verbatim; returnTo=/settings is relative but not a table path and must fall back to "/".
+//
+// The forged id_token the IdP stub returns carries alg:RS256 and the signature "Z2FyYmFnZQ":
+// alg:none no longer survives Verify (F-01's allowlist rejected the audit's original forged
+// token), but JWKS signature verification is M3's half of the fix, so the forged token still
+// validates and the session it buys still authenticates /api/v1/me as admin.
 func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 	const attacker = "https://evil.example/steal"
 
 	forged := jwt(t,
-		map[string]any{"alg": "none", "typ": "JWT"},
+		map[string]any{"alg": "RS256", "typ": "JWT", "kid": "key-1"},
 		map[string]any{
 			"iss": "https://10.10.111.140", "aud": "cmux-manager-web", "sub": "attacker",
 			"email": "attacker@evil.example", "name": "Attacker",
 			"groups": []string{"freeidp.admin"},
 			"exp":    time.Now().Add(time.Hour).Unix(),
 		},
-		"Z2FyYmFnZQ") // never verified — see F-01
+		"Z2FyYmFnZQ") // not yet verified against the JWKS — the M3 residual — see F-01
 
 	var tokenCalls int
 	var mu sync.Mutex
@@ -199,54 +220,64 @@ func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 		t.Fatalf("api.NewRouter: %v", err)
 	}
 
-	// Step 1: the attacker's /login?returnTo=… mints a state and returns the authorize URL. The
-	// value of returnTo is stored verbatim in LoginState.ReturnTo (internal/auth/oidc.go:201-217).
-	loginURL, err := a.OIDC.BeginLogin(attacker)
-	if err != nil {
-		t.Fatalf("BeginLogin: %v", err)
-	}
-	state := queryParam(t, loginURL, "state")
-	if state == "" {
-		t.Fatal("authorize URL carries no state")
+	// runFlow drives the complete browser flow over HTTP: GET /login?returnTo=… (the handler
+	// sanitizes the parameter before it reaches LoginState.ReturnTo), then the callback with the
+	// attacker's code and the state the authorize redirect named. It returns the redirect Location,
+	// the session cookie the callback set, the state (so the replay can reuse it), and the number
+	// of times the stub's token endpoint was reached during the flow.
+	runFlow := func(returnTo string) (location, session, state string, calls int) {
+		rec := do(r, http.MethodGet, "/login?returnTo="+url.QueryEscape(returnTo), nil, "")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("GET /login?returnTo=%s → %d, want 302 (body %s)", returnTo, rec.Code, rec.Body.String())
+		}
+		state = queryParam(t, rec.Header().Get("Location"), "state")
+		if state == "" {
+			t.Fatal("authorize URL carries no state")
+		}
+		mu.Lock()
+		tokenCalls = 0
+		mu.Unlock()
+
+		rec = do(r, http.MethodGet, "/login/callback?code=attacker-code&state="+url.QueryEscape(state), nil, "")
+		if rec.Code != http.StatusFound {
+			t.Fatalf("callback status = %d, want 302 (body %s)", rec.Code, rec.Body.String())
+		}
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == auth.CookieName {
+				session = c.Value
+			}
+		}
+		if session == "" {
+			t.Fatalf("callback set no %s cookie (headers %v)", auth.CookieName, rec.Header())
+		}
+		mu.Lock()
+		calls = tokenCalls
+		mu.Unlock()
+		return rec.Header().Get("Location"), session, state, calls
 	}
 
-	// Step 2: the callback. Everything about it is attacker-supplied: code, state, and — via step 1
-	// — the Location the response redirects to.
-	rec := do(r, http.MethodGet, "/login/callback?code=attacker-code&state="+url.QueryEscape(state), nil, "")
-	if rec.Code != http.StatusFound {
-		t.Fatalf("callback status = %d, want 302 (body %s)", rec.Code, rec.Body.String())
+	// The attack flow: everything about it is attacker-supplied — the returnTo, and through the
+	// handler's own step 1 the code and the state.
+	location, session, state, calls := runFlow(attacker)
+	// The flip: the absolute URL did not survive sanitization, and the flow lands on the home
+	// page instead of the attacker's origin.
+	if location != "/" {
+		t.Fatalf("Location = %q, want %q — an absolute returnTo must be sanitized to the fallback", location, "/")
 	}
-	if got := rec.Header().Get("Location"); got != attacker {
-		t.Fatalf("Location = %q, want %q (open redirect, internal/api/login.go:93)", got, attacker)
-	}
-	cookies := rec.Result().Cookies()
-	var session string
-	for _, c := range cookies {
-		if c.Name == auth.CookieName {
-			session = c.Value
-		}
-	}
-	if session == "" {
-		t.Fatalf("callback set no %s cookie (headers %v)", auth.CookieName, rec.Header())
-	}
-	// The cookie is set on the redirect response itself, i.e. on a response whose Location is the
-	// attacker's origin — the session value leaves the browser toward the attacker's page in every
-	// flow where the redirect target observes it (meta-refresh / JS-readable landing page).
-	mu.Lock()
-	calls := tokenCalls
-	mu.Unlock()
 	if calls != 1 {
 		t.Fatalf("token endpoint called %d times, want 1", calls)
 	}
 
-	// Step 3: replay the same callback → the state is single-use (auth.TakeState deletes it), so the
-	// second attempt fails at the state. This is the one control that *is* correctly implemented.
+	// Replay the same callback → the state is single-use (auth.TakeState deletes it), so the
+	// second attempt fails at the state. This is the one control that was correctly implemented
+	// pre-remediation and still is.
 	rec2 := do(r, http.MethodGet, "/login/callback?code=attacker-code&state="+url.QueryEscape(state), nil, "")
 	if rec2.Code != http.StatusUnauthorized {
 		t.Fatalf("replayed callback status = %d, want 401 invalid_state", rec2.Code)
 	}
 
-	// Step 4: the forged cookie authenticates the app group, and the role it carries is admin.
+	// The forged cookie authenticates the app group, and the role it carries is admin — the
+	// chain's other half: the sanitization fixed the redirect, not the token.
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/me", nil)
 	req.Header.Set("Cookie", auth.CookieName+"="+session)
 	rec3 := httptest.NewRecorder()
@@ -259,7 +290,7 @@ func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 		t.Fatalf("decode /api/v1/me: %v (body %s)", err, rec3.Body.String())
 	}
 	if u.Role != dto.RoleAdmin {
-		t.Fatalf("role = %q, want admin (groups claim freeidp.admin, internal/auth/oidc.go:375-382)", u.Role)
+		t.Fatalf("role = %q, want admin (groups claim freeidp.admin)", u.Role)
 	}
 	if u.Username != "attacker@evil.example" {
 		t.Fatalf("username = %q, want attacker@evil.example", u.Username)
@@ -273,13 +304,28 @@ func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 	if rec4.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/users with the forged admin session = %d, want 200 (body %s)", rec4.Code, rec4.Body.String())
 	}
+
+	// The still-passing case: a returnTo that names a real table path survives the sanitizer.
+	if got, _, _, _ := runFlow("/api/v1/sessions"); got != "/api/v1/sessions" {
+		t.Fatalf("Location for a known relative returnTo = %q, want it preserved verbatim", got)
+	}
+	// The conservative side of the trade, recorded for the report: a root-relative path that is
+	// *not* a table path (/settings is an SPA route, not an API row) falls back to "/" rather
+	// than to the deep link.
+	if got, _, _, _ := runFlow("/settings"); got != "/" {
+		t.Fatalf("Location for the unknown relative returnTo = %q, want the %q fallback", got, "/")
+	}
 }
 
 // ————————————————————————— F-03 —————————————————————————
 
-// TestF03_XFFDefeatsLoginRateLimit proves that api.clientIP (internal/api/login.go:140-150) trusts
-// X-Forwarded-For unconditionally, so the per-(username, IP) budget of api.md §14 is only as strong
-// as the header the client sends: a client that rotates XFF never accumulates attempts.
+// TestF03_XFFDefeatsLoginRateLimit proves what api.clientIP (internal/api/login.go) enforces
+// about X-Forwarded-For. At the audit it was trusted unconditionally, so the per-(username, IP)
+// budget of api.md §14 was only as strong as the header the client sent: rotating XFF never
+// accumulated attempts. WP27's fix — XFF is honoured only when the direct peer is inside
+// Deps.TrustedProxies, and the default (no proxies configured) is never trust — flips the proof:
+// the rotating-XFF case now accumulates against the peer alone, and the audit's original
+// 12-distinct-addresses-never-lock-out behaviour holds only from a configured proxy.
 func TestF03_XFFDefeatsLoginRateLimit(t *testing.T) {
 	hash, err := bcrypt.GenerateFromPassword([]byte("correct-horse"), bcrypt.MinCost)
 	if err != nil {
@@ -311,20 +357,29 @@ func TestF03_XFFDefeatsLoginRateLimit(t *testing.T) {
 		}
 	})
 
-	t.Run("rotating X-Forwarded-For → budget never fills", func(t *testing.T) {
+	t.Run("rotating X-Forwarded-For from an untrusted peer → the header is ignored", func(t *testing.T) {
+		// The audit's shape — a rotating header — against the fix. The peer is 10.9.9.9 (harness
+		// do()) and 10.9.9.9 is not a configured trusted proxy, so clientIP drops the header and
+		// keys the limit on the peer alone: the budget that took 12 rotating addresses pre-
+		// remediation now takes 5 attempts and locks out from the 6th.
 		r := mustRouter(t, cfg)
 		for i := 0; i < 12; i++ {
 			xff := fmt.Sprintf("203.0.113.%d", i)
 			rec := do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": xff}, body)
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("attempt %d with XFF %s → %d, want 401 (rate limit is per-IP and the IP is attacker-chosen)", i, xff, rec.Code)
+			want := http.StatusUnauthorized
+			if i >= 5 {
+				want = http.StatusTooManyRequests
+			}
+			if rec.Code != want {
+				t.Fatalf("attempt %d with XFF %s → %d, want %d (the peer is untrusted, so the header cannot choose the bucket)", i, xff, rec.Code, want)
 			}
 		}
 	})
 
 	t.Run("one XFF value shared by all attempts → 429 on the 6th", func(t *testing.T) {
-		// Same router, single spoofed address: proves the limiter works, so the previous sub-test is
-		// about the IP being spoofable and not about the limiter being absent.
+		// Same router, single header value: it survives the fix by accident of value — XFF is now
+		// ignored and the peer's own budget fills the same way. This sub-test predates the fix
+		// (it proved the limiter worked, not that the IP was unspoofable) and still passes.
 		r := mustRouter(t, cfg)
 		for i := 0; i < 5; i++ {
 			if code := do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": "198.51.100.7"}, body).Code; code != 401 {
@@ -336,25 +391,46 @@ func TestF03_XFFDefeatsLoginRateLimit(t *testing.T) {
 		}
 	})
 
-	// A successful login from a *different* spoofed IP does not clear the counter of the real
-	// address, and the counter map grows one entry per distinct header value (unbounded key space).
-	t.Run("40 spoofed addresses x 5 attempts fills every bucket", func(t *testing.T) {
-		// 200 requests spread over 40 distinct XFF values: each value gets exactly its budget of 5
-		// failures, and the attempts map ends up holding 40 keys for one attacker with no cap on the
-		// key space (internal/auth/local.go:66-67, :258-266).
+	// The unbounded-key-space finding of the same audit wave, re-asserted against the fix: the
+	// attempts map grew one entry per distinct header value. With XFF ignored from an untrusted
+	// peer, 40 rotating addresses no longer mint 40 keys — they are one attacker against one
+	// bucket, and everything past the first budget of 5 is a 429.
+	t.Run("40 spoofed addresses x 5 attempts → one bucket, not 40", func(t *testing.T) {
 		r := mustRouter(t, cfg)
-		for a := 0; a < 40; a++ {
-			xff := fmt.Sprintf("192.0.2.%d", a)
-			for i := 0; i < 5; i++ {
-				if code := do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": xff}, body).Code; code != http.StatusUnauthorized {
-					t.Fatalf("addr %s attempt %d -> %d, want 401", xff, i, code)
-				}
+		var codes []int
+		for i := 0; i < 200; i++ {
+			xff := fmt.Sprintf("192.0.2.%d", i%40)
+			codes = append(codes, do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": xff}, body).Code)
+		}
+		for i, code := range codes {
+			want := http.StatusUnauthorized
+			if i >= 5 {
+				want = http.StatusTooManyRequests
+			}
+			if code != want {
+				t.Fatalf("request %d (XFF 192.0.2.%d) -> %d, want %d", i, i%40, code, want)
 			}
 		}
-		for a := 0; a < 40; a++ {
-			xff := fmt.Sprintf("192.0.2.%d", a)
-			if code := do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": xff}, body).Code; code != http.StatusTooManyRequests {
-				t.Fatalf("6th attempt from %s -> %d, want 429", xff, code)
+	})
+
+	// The flip in the other direction: XFF honoured when the peer *is* a configured proxy. The
+	// peer 10.9.9.9 (harness do()) is inside the single-CIDR set, so the first XFF entry keys the
+	// limit and 12 attempts across 12 distinct addresses each stay under their own budget — the
+	// audit's original 12×401 sequence, which now requires the deployment to name the proxy.
+	t.Run("XFF from a trusted peer is honoured → 12 distinct budgets", func(t *testing.T) {
+		a, err := auth.New(cfg)
+		if err != nil {
+			t.Fatalf("auth.New: %v", err)
+		}
+		r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t), TrustedProxies: []string{"10.9.9.9/32"}})
+		if err != nil {
+			t.Fatalf("api.NewRouter: %v", err)
+		}
+		for i := 0; i < 12; i++ {
+			xff := fmt.Sprintf("203.0.113.%d", i)
+			rec := do(r, http.MethodPost, "/api/v1/login/local", map[string]string{"X-Forwarded-For": xff}, body)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d with XFF %s → %d, want 401 (the peer is trusted, so each address gets its own budget)", i, xff, rec.Code)
 			}
 		}
 	})
@@ -362,11 +438,18 @@ func TestF03_XFFDefeatsLoginRateLimit(t *testing.T) {
 
 // ———————————————————————————————————————————————————————————————————— F-12 ————————————————————————————————————————————————————————————————————
 
-// TestF04_RuntimeClassifierCorpus exercises the just-rewritten classifier chain
-// (internal/api/sessions.go:273 runtimeOfSegment → :293 podRuntime → :369 podConnect → :425
-// splitImage) through the HTTP surface, over the corpus the audit brief names plus the pod shapes
-// the cluster actually contains. The cluster supplies every input: pod name, the
-// app.kubernetes.io/name label, the container image reference, and the pod IP.
+// TestF12_RuntimeClassifierCorpus exercises the classifier chain (internal/api/sessions.go:273
+// runtimeOfSegment → :293 podRuntime → :369 podConnect → :425 splitImage) through the HTTP
+// surface, over the corpus the audit brief names plus the pod shapes the cluster actually contains.
+// The cluster supplies every input: pod name, the app.kubernetes.io/name label, the container image
+// reference, and the pod IP.
+//
+// WP27 asserts the fixed behaviour. The audit's five flipped rows now read: CMUX-x and
+// nolabel-CMUX classify (the case decision is fold, recorded in fuzz/runtimeofsegment.tsv);
+// cmux-manager-web-2 does not (the exclusion is prefix-aware); orca-x;curl evil and cmux-ip" lose
+// their ws URL and ssh target respectively (podConnect validates pod.Name and Status.PodIP before
+// either reaches the wire). The other rows still answer exactly what they answered pre-remediation —
+// the fixes must not move a row that was never affected.
 func TestF12_RuntimeClassifierCorpus(t *testing.T) {
 	type row struct {
 		name        string
@@ -387,20 +470,20 @@ func TestF12_RuntimeClassifierCorpus(t *testing.T) {
 		{"orca-", "orca-", "img:1", "", "orca", "", "http://orca-.ade-sandbox.svc.cluster.local:6768", "ws URL built from a name that is only a dash"},
 		{"cmuxbox", "cmuxbox", "img:1", "10.42.0.16", "", "", "", "not the substring test: cmuxbox ≠ cmux"},
 		{"oracled", "oracled", "img:1", "10.42.0.17", "", "", "", "oracled ≠ orca"},
-		{"CMUX-x", "CMUX-x", "img:1", "10.42.0.18", "", "", "", "case-sensitive: an upstream that labels CMUX-x loses the runtime AND the ssh endpoint"},
+		{"CMUX-x", "CMUX-x", "img:1", "10.42.0.18", "cmux", "cmux@10.42.0.18:2222", "", "WP27/F-12: the case decision is fold — CMUX-x folds to cmux-x and keeps the runtime AND the ssh endpoint"},
 		{"-", "-", "img:1", "10.42.0.19", "", "", "", "leading dash → empty segment"},
 		{"", "", "", "", "", "", "", ""}, // placeholder, replaced below
 		{"cmuxbox2", "cmuxbox2", "img:1", "", "", "", "", ""},
 		{"cmux-manager-web", "cmux-manager-web", "ghcr.io/syst-m/cmux-manager-web:59a36a8", "10.42.0.20", "", "", "", "the manager's own pod, excluded by exact name"},
-		{"cmux-manager-web-2", "cmux-manager-web-2", "img:1", "10.42.0.21", "cmux", "cmux@10.42.0.21:2222", "", "quirk: the exclusion is exact-name, so a second manager replica becomes a cmux session"},
+		{"cmux-manager-web-2", "cmux-manager-web-2", "img:1", "10.42.0.21", "", "", "", "WP27/F-12: the exclusion is prefix-aware, so a second manager replica under the manager's name is excluded like the original"},
 		{"nolabel-cmux", "", "registry.example/cmux-dev:v1", "10.42.0.22", "cmux", "cmux@10.42.0.22:2222", "", "image fallback when the label is absent"},
 		{"nolabel-manager", "", "ghcr.io/syst-m/cmux-manager-web@sha256:5ce4a51e", "10.42.0.23", "", "", "", "manager excluded via the image base too"},
-		{"nolabel-CMUX", "", "img:CMUX", "10.42.0.24", "", "", "", "image fallback is case-sensitive"},
+		{"nolabel-CMUX", "", "registry.example/CMUX:v1", "10.42.0.24", "cmux", "cmux@10.42.0.24:2222", "", "WP27/F-12: the image fallback is case-folded like the label path — registry.example/CMUX:v1 classifies as cmux"},
 		{"cmux-meta", `cmux;rm -rf /`, "img:1", "10.42.0.25", "", "", "", "the cut is at the first dash, so the segment is cmux;rm: a label with shell metacharacters after cmux loses the runtime AND the ssh endpoint"},
 		{"orca-meta", `orca;X`, "img:1", "10.42.0.26", "", "", "", "same rule: the segment orca;X is not orca, so the ws URL disappears with the runtime"},
 		{"weird;name", "cmux", "img:1", "10.42.0.29", "cmux", "cmux@10.42.0.29:2222", "", "for a labelled pod the label is the classifier input; the pod name only reaches the orca ws URL"},
-		{"orca-x;curl evil", "orca-x", "img:1", "10.42.0.27", "orca", "", "http://orca-x;curl evil.ade-sandbox.svc.cluster.local:6768", "the ws URL interpolates pod.Name unescaped (sessions.go:378)"},
-		{`cmux-ip"`, "cmux-ip", `img:1`, `1.2.3.4"`, "cmux", `cmux@1.2.3.4":2222`, "", "the ssh target interpolates Status.PodIP unescaped (sessions.go:373)"},
+		{"orca-x;curl evil", "orca-x", "img:1", "10.42.0.27", "orca", "", "", "WP27/F-12: pod.Name fails the dnsNameish gate, so the ws URL is dropped instead of carrying the metacharacters"},
+		{`cmux-ip"`, "cmux-ip", `img:1`, `1.2.3.4"`, "cmux", "", "", "WP27/F-12: Status.PodIP fails netip.ParseAddr, so the ssh target is dropped instead of carrying the quote"},
 		{"cmux-../../etc", "cmux-../../etc", "img:1", "10.42.0.28", "cmux", "cmux@10.42.0.28:2222", "", "path metacharacters in the name"},
 	}
 	// The manager row with no label is the last real entry; drop the placeholder.
@@ -515,12 +598,14 @@ func (c *countingTransport) count() int {
 	return c.n
 }
 
-// TestF05_UnboundedUpstreamRead proves the two allocation findings on the metrics path:
-// collector.fetch reads the whole upstream body with io.ReadAll and no io.LimitReader
-// (internal/collector/prometheus.go:233), while the inbound API body cap is 1 MiB
-// (internal/api/response.go:28 maxRequestBytes); and the cache key embeds every caller-supplied
-// query parameter (internal/collector/prometheus.go:199), so varying ?time= mints a fresh cache
-// entry per request while cache.put has no entry cap (internal/collector/cache.go:44-57).
+// TestF04_UnboundedUpstreamRead proves what the two allocation findings on the metrics path now
+// enforce. At the audit: collector.fetch read the whole upstream body with io.ReadAll and no
+// cap, and the cache key embeds every caller-supplied query parameter, so varying ?time= minted
+// unbounded entries. WP27's fix — maxUpstreamBytes (8 MiB) on readUpstream and maxCacheEntries
+// (1024) with soonest-to-expire eviction in cache.put — flips the proof: a sub-cap body still
+// buffers whole, an over-the-cap body is an error rather than an allocation, and the cache stops
+// growing at the cap instead of at query cardinality. (The comment here said TestF05 until
+// WP27; the finding id is F-04, as ../report.md names it.)
 func TestF04_UnboundedUpstreamRead(t *testing.T) {
 	al := collector.DefaultAllowlist()
 	names := al.Names()
@@ -533,7 +618,9 @@ func TestF04_UnboundedUpstreamRead(t *testing.T) {
 	}
 
 	t.Run("a multi-MiB upstream body is buffered whole", func(t *testing.T) {
-		body := vectorBody(t, 40000) // ~5 MiB of valid vector JSON
+		// ~5 MiB — under maxUpstreamBytes (8 MiB), so the fix leaves this case exactly as the
+		// audit found it: the body is allocated whole. The over-cap side is the next sub-test.
+		body := vectorBody(t, 40000)
 		tr := &countingTransport{body: func(*http.Request) string { return body }}
 		c, err := collector.New(collector.Config{
 			BaseURL:   "http://prometheus-operated.monitoring.svc.cluster.local:9090",
@@ -595,6 +682,72 @@ func TestF04_UnboundedUpstreamRead(t *testing.T) {
 		}
 	})
 
+	// The over-the-cap assertion the WP27 report names: readUpstream allows one byte over
+	// maxUpstreamBytes (8 MiB) so "exceeded" is distinguishable from "exactly at the cap", and
+	// the failure is an error naming the cap — not a truncated body decodable as JSON.
+	t.Run("an over-the-cap upstream body is an error, not an allocation", func(t *testing.T) {
+		body := vectorBody(t, 70000) // ~9 MiB of valid vector JSON, over the 8 MiB cap
+		if len(body) <= 8<<20 {
+			t.Fatalf("corpus body is %d bytes, want over the %d-byte cap", len(body), 8<<20)
+		}
+		tr := &countingTransport{body: func(*http.Request) string { return body }}
+		c, err := collector.New(collector.Config{
+			BaseURL:   "http://prometheus-operated.monitoring.svc.cluster.local:9090",
+			Namespace: ns,
+			Transport: tr,
+		})
+		if err != nil {
+			t.Fatalf("collector.New: %v", err)
+		}
+		_, err = c.Query(context.Background(), nq.Expr, time.Unix(1700000000, 0).UTC())
+		if err == nil {
+			t.Fatalf("Query accepted a %d-byte upstream body, want an error over the %d-byte cap", len(body), 8<<20)
+		}
+		if !strings.Contains(err.Error(), "8388608-byte cap") {
+			t.Fatalf("err = %v, want the error naming the 8 MiB cap", err)
+		}
+	})
+
+	// The N+1-keys-evicts-LRU assertion the WP27 report names: maxCacheEntries is 1024 and put
+	// evicts the soonest-to-expire entry (the oldest insert under equal TTLs) once the cap is
+	// passed. 1324 distinct ?time= values — the cap plus 300 — must leave the map holding
+	// exactly the newest 1024: a replay of the 300th is a hit, a replay of the 0th a miss.
+	t.Run("the cap holds: N+300 keys evict the 300 oldest", func(t *testing.T) {
+		small := `{"status":"success","data":{"resultType":"vector","result":[]}}`
+		tr := &countingTransport{body: func(*http.Request) string { return small }}
+		c, err := collector.New(collector.Config{
+			BaseURL: "http://prometheus-operated.monitoring.svc.cluster.local:9090", Namespace: ns, Transport: tr,
+		})
+		if err != nil {
+			t.Fatalf("collector.New: %v", err)
+		}
+		base := time.Unix(1700000000, 0).UTC()
+		const fill = 1324 // maxCacheEntries (1024) + 300
+		for i := 0; i < fill; i++ {
+			if _, err := c.Query(context.Background(), nq.Expr, base.Add(time.Duration(i)*time.Second)); err != nil {
+				t.Fatalf("fill Query %d: %v", i, err)
+			}
+		}
+		if got := tr.count(); got != fill {
+			t.Fatalf("fill phase made %d upstream calls, want %d", got, fill)
+		}
+		// The 300th entry: inserted after the 300 oldest were evicted, so it must survive.
+		if _, err := c.Query(context.Background(), nq.Expr, base.Add(300*time.Second)); err != nil {
+			t.Fatalf("replay Query 300: %v", err)
+		}
+		if got := tr.count(); got != fill {
+			t.Fatalf("replay of entry 300 cost %d upstream calls, want 0 — the newest 1024 survive the cap", got-fill)
+		}
+		// The 0th entry: evicted first. One more upstream call — and exactly one, which is what
+		// bounds the map: the eviction removed the oldest entries, not everything above some age.
+		if _, err := c.Query(context.Background(), nq.Expr, base); err != nil {
+			t.Fatalf("replay Query 0: %v", err)
+		}
+		if got := tr.count(); got != fill+1 {
+			t.Fatalf("replay of entry 0 left %d upstream calls, want %d — entry 0 was evicted", got, fill+1)
+		}
+	})
+
 	t.Run("an upstream error reflects the upstream URL and 256 bytes of its body", func(t *testing.T) {
 		errTr := &statusTransport{status: http.StatusInternalServerError, body: strings.Repeat("boom ", 2000)}
 		c2, err := collector.New(collector.Config{
@@ -607,8 +760,8 @@ func TestF04_UnboundedUpstreamRead(t *testing.T) {
 		if err == nil {
 			t.Fatal("want an error for a 500 upstream")
 		}
-		ue, ok := err.(*collector.UpstreamError)
-		if !ok {
+		var ue *collector.UpstreamError
+		if !errors.As(err, &ue) {
 			t.Fatalf("error type %T, want *collector.UpstreamError", err)
 		}
 		if !strings.Contains(ue.Error(), "prometheus-operated.monitoring.svc.cluster.local:9090") {
@@ -656,85 +809,127 @@ func vectorBody(t *testing.T, n int) string {
 
 // ———————————————————————————————————————————————————————————————————— F-09 ————————————————————————————————————————————————————————————————————
 
-// TestF06_RequestIDReflection proves that api.withRequestID (internal/api/middleware.go:60-69)
-// echoes a caller-supplied X-Cmxweb-Request-Id (api.HeaderRequestID, internal/api/response.go:41;
-// auth declares a second constant whose value is X-Request-Id) verbatim — no length cap, no charset filter — and that Go's
-// own header-value validation is what stops a CRLF value from becoming response splitting (i.e. the
-// finding is reflection into a response header, not header injection).
+// isMintedRequestID reports whether id is the shape withRequestID mints: "req_" + 8 hex chars.
+func isMintedRequestID(id string) bool {
+	if !strings.HasPrefix(id, "req_") || len(id) != 12 {
+		return false
+	}
+	for _, c := range id[4:] {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// TestF09_RequestIDReflection proves what api.withRequestID (internal/api/middleware.go) enforces
+// about X-Cmxweb-Request-Id (api.HeaderRequestID). At the audit the header was echoed verbatim —
+// no length cap, no charset filter — so a caller could bounce megabyte-long values, or CR/LF where
+// a server was lax, back out of the response header. WP27's fix flips the proof: a client id is
+// honoured only when it is ≤64 bytes and httpguts.ValidHeaderFieldValue accepts it; anything else
+// is replaced by a minted id. The access-log half inverts the other way — withAccessLog now emits
+// request_id, which is what makes the correlation claim in observability §6.1 true.
 func TestF09_RequestIDReflection(t *testing.T) {
 	ts, _ := adminToken(t)
 	r := mustRouter(t, auth.Config{Auth: "token", AuthMetrics: "none", Tokens: ts})
 
-	t.Run("300-char value echoed verbatim", func(t *testing.T) {
+	t.Run("304-char value → a minted id replaces the echo", func(t *testing.T) {
+		// The audit sent "req_" + 300 A's and got them back. Past maxRequestIDLen (64) the
+		// value is discarded before it is set on the response, so what comes back is a fresh id.
 		long := "req_" + strings.Repeat("A", 300)
 		rec := do(r, http.MethodGet, "/healthz", map[string]string{api.HeaderRequestID: long}, "")
-		if got := rec.Header().Get(api.HeaderRequestID); got != long {
-			t.Fatalf("echoed %d bytes, want the %d-byte input verbatim (got %q)", len(got), len(long), got)
+		got := rec.Header().Get(api.HeaderRequestID)
+		if got == long {
+			t.Fatalf("the %d-byte input was echoed verbatim — the cap never applied", len(got))
+		}
+		if !isMintedRequestID(got) {
+			t.Fatalf("echoed %q, want a minted id (req_ + 8 hex chars)", got)
+		}
+	})
+
+	t.Run("exactly 64 bytes is honoured verbatim", func(t *testing.T) {
+		// The cap is ≤64, not <64: a UUID-shaped id at the boundary keeps its value.
+		v := strings.Repeat("B", 64)
+		rec := do(r, http.MethodGet, "/healthz", map[string]string{api.HeaderRequestID: v}, "")
+		if got := rec.Header().Get(api.HeaderRequestID); got != v {
+			t.Fatalf("a 64-byte id came back as %q, want it honoured verbatim", got)
 		}
 	})
 
 	t.Run("generated id is 8 hex chars", func(t *testing.T) {
 		rec := do(r, http.MethodGet, "/healthz", nil, "")
 		id := rec.Header().Get(api.HeaderRequestID)
-		if !strings.HasPrefix(id, "req_") || len(id) != 8+4 {
-			t.Fatalf("generated id = %q, want req_ + 8 hex chars (internal/api/middleware.go:34-40 uses 4 random bytes)", id)
+		if !isMintedRequestID(id) {
+			t.Fatalf("generated id = %q, want req_ + 8 hex chars (4 random bytes)", id)
 		}
 	})
 
-	t.Run("CRLF value is folded into the header value on the wire (reflection, not splitting)", func(t *testing.T) {
+	t.Run("CRLF value is replaced, not folded (the middleware validates before the wire ever sees it)", func(t *testing.T) {
+		// At the audit this value reached the header map verbatim and Go's serialisation path was
+		// what stopped it: http.Header.Write folds CR/LF into spaces — reflection into a response
+		// header, no splitting. With F-09's fix the value fails ValidHeaderFieldValue at the door
+		// and is replaced before it is ever set, so the wire carries a minted id and the injected
+		// text is gone rather than folded.
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 		req.Header.Set(api.HeaderRequestID, "a\r\nX-Injected: yes")
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, req)
-		// Go's http.Header.Write skips values that fail httpguts.ValidHeaderFieldValue, so the
-		// CRLF never reaches the wire: reflection yes, response splitting no.
-		// The header map holds the value verbatim; the serialisation path (http.Response.Write →
-		// http.Header.Write) is what rejects it, because a real http.Server writes headers the same
-		// way. So: reflection into the header value, no response splitting.
 		resp := rec.Result()
-		if got := resp.Header.Get(api.HeaderRequestID); got != "a\r\nX-Injected: yes" {
-			t.Fatalf("header map value = %q, want the verbatim input", got)
+		if got := resp.Header.Get(api.HeaderRequestID); !isMintedRequestID(got) {
+			t.Fatalf("header map value = %q, want a minted id — a CRLF value must not reach the map", got)
 		}
 		var buf bytes.Buffer
 		if err := resp.Write(&buf); err != nil {
 			t.Fatalf("serialise response: %v", err)
 		}
-		// net/http folds the CR and LF into spaces instead of dropping the value, so the attacker
-		// cannot start a new header line: the value on the wire is
-		//   X-Cmxweb-Request-Id: a  X-Injected: yes
-		// which is reflection into a response header, not response splitting.
 		wire := buf.String()
 		if strings.Count(wire, "X-Cmxweb-Request-Id:") != 1 {
 			t.Fatalf("%d X-Cmxweb-Request-Id header lines on the wire, want exactly 1\n%s",
 				strings.Count(wire, "X-Cmxweb-Request-Id:"), wire)
 		}
-		line := ""
-		for _, l := range strings.Split(wire, "\r\n") {
-			if strings.HasPrefix(l, "X-Cmxweb-Request-Id:") {
-				line = l
-			}
-		}
-		if line == "" {
-			t.Fatalf("no X-Cmxweb-Request-Id line on the wire:\n%s", wire)
-		}
-		if strings.ContainsAny(strings.TrimPrefix(line, "X-Cmxweb-Request-Id:"), "\r\n") {
-			t.Fatalf("a CR or LF survived in the serialised value: %q", line)
-		}
-		if !strings.Contains(line, "X-Injected") {
-			t.Fatalf("the injected text disappeared instead of being folded into the value: %q", line)
+		// The value on the wire is the minted id: no injected text, no CR/LF folded into it.
+		after := strings.SplitN(wire, "X-Cmxweb-Request-Id:", 2)[1]
+		value, _, _ := strings.Cut(strings.TrimPrefix(after, ":"), "\r\n")
+		if got := strings.TrimSpace(value); !isMintedRequestID(got) {
+			t.Fatalf("wire value = %q, want a minted id (no folded CRLF, no X-Injected text):\n%s", got, wire)
 		}
 	})
 
-	// The access-log side of the same function: withAccessLog documents request_id as a field and
-	// does not emit it, so a correlation id the client supplied is not searchable in the log.
-	t.Run("access log carries no request_id", func(t *testing.T) {
-		rec := do(r, http.MethodGet, "/healthz", map[string]string{api.HeaderRequestID: "req_deadbeef"}, "")
+	// The access-log half, inverting the audit's documented-vs-actual gap: withAccessLog now
+	// emits request_id. The router is built with a JSON handler into a buffer so the field is
+	// asserted, not assumed — a log line, a response header, and a client-side requestId are the
+	// same id.
+	t.Run("access log carries request_id", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		a, err := auth.New(auth.Config{Auth: "token", AuthMetrics: "none", Tokens: ts})
+		if err != nil {
+			t.Fatalf("auth.New: %v", err)
+		}
+		lr, err := api.NewRouter(api.Deps{
+			Auth:   a,
+			Kube:   testKube(t),
+			Logger: slog.New(slog.NewJSONHandler(&logBuf, nil)),
+		})
+		if err != nil {
+			t.Fatalf("api.NewRouter: %v", err)
+		}
+		rec := do(lr, http.MethodGet, "/healthz", map[string]string{api.HeaderRequestID: "req_deadbeef"}, "")
 		if got := rec.Header().Get(api.HeaderRequestID); got != "req_deadbeef" {
 			t.Fatalf("response header = %q", got)
 		}
-		// The log line itself is written to a logger, not the response; the assertion here is the
-		// documented-vs-actual pair cited in the report (middleware.go:124-140 fields are
-		// method/path/status/bytes/duration_ms/actor/actor_mode).
+		var entry struct {
+			RequestID string `json:"request_id"`
+			Path      string `json:"path"`
+		}
+		if err := json.Unmarshal(bytes.TrimSpace(logBuf.Bytes()), &entry); err != nil {
+			t.Fatalf("decode the access-log line %q: %v", logBuf.String(), err)
+		}
+		if entry.Path != "/healthz" {
+			t.Fatalf("log line path = %q, want /healthz", entry.Path)
+		}
+		if entry.RequestID != "req_deadbeef" {
+			t.Fatalf("log line request_id = %q, want the request's id — the correlation claim of observability §6.1", entry.RequestID)
+		}
 	})
 }
 

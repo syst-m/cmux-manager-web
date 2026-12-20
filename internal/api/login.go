@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
 // login.go — api.md §2.2 and §2.3, the three entry points that establish a credential.
@@ -33,7 +34,9 @@ func (r *Router) handleLogin(w http.ResponseWriter, req *http.Request) {
 	// The destination is the path the gate redirected here from. openapi.yaml declares /login with
 	// parameters: [] — the spec never names the parameter that carries it — so the handler reads
 	// `returnTo`, after auth.LoginState's field, and the gap is in the WP6 FOLLOW-UPS.
-	loginURL, err := r.deps.Auth.OIDC.BeginLogin(req.URL.Query().Get("returnTo"))
+	// sanitizeReturnTo (F-02) validates it before it reaches the state: an unvalidated value let an
+	// attacker aim the whole flow at their own origin.
+	loginURL, err := r.deps.Auth.OIDC.BeginLogin(sanitizeReturnTo(req.URL.Query().Get("returnTo")))
 	if err != nil {
 		WriteAuthError(w, req, err)
 		return
@@ -108,7 +111,7 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
 		return
 	}
-	ip := clientIP(req)
+	ip := r.clientIP(req)
 	if !r.deps.Auth.Local.AllowAttempt(body.Username, ip) {
 		WriteErrorf(w, req, http.StatusTooManyRequests, "rate_limited",
 			"too many failed attempts for this account and address (§14)")
@@ -134,17 +137,98 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 	_ = writeDTO(w, req, http.StatusOK, dto.LoginResult{Username: sub.Username, Role: dto.Role(sub.Role)})
 }
 
+// sanitizeReturnTo validates the returnTo query parameter before it is stored in the login state
+// (the audit's F-02: login.go stored it verbatim and handleLoginCallback 302'd to it, so an
+// attacker-crafted /login?returnTo=https://evil.example/steal aimed the whole OIDC flow — and the
+// session cookie set in the callback — at the attacker's origin).
+//
+// The rule is a whitelist: the value must be a root-relative path with no scheme, no protocol
+// relative "//host" form, no backslash (browsers treat it as "/"), and no control characters —
+// and it must match a path in auth.Default()'s set. Anything else falls back to "/", the home
+// page. Note for the report: the table's path set covers /login*, /healthz*, /, /assets/* and
+// /api/** — an SPA deep link (/sessions, /settings) does not match, so a returnTo naming one
+// falls back to "/" rather than the deep link. That is the conservative side of the trade the
+// report prescribes; widening the set is a follow-up if the SPA starts sending returnTo.
+func sanitizeReturnTo(raw string) string {
+	if raw == "" {
+		return "/"
+	}
+	if raw[0] != '/' {
+		return "/" // "evil.example/x" — no scheme test needed, it is not root-relative.
+	}
+	if strings.HasPrefix(raw, "//") || strings.ContainsAny(raw, `\\`) {
+		return "/"
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "/"
+		}
+	}
+	if returnToKnown(raw) {
+		return raw
+	}
+	return "/"
+}
+
+// returnToKnown reports whether path matches one of auth.Default()'s paths, treating `{…}` and a
+// trailing `*` as wildcards over non-empty segments.
+func returnToKnown(path string) bool {
+	segs := strings.Split(strings.Trim(path, "/"), "/")
+	for _, row := range auth.Default() {
+		pat := strings.Split(strings.Trim(row.Path, "/"), "/")
+		if len(pat) != len(segs) {
+			continue
+		}
+		ok := true
+		for i, p := range pat {
+			if p == segs[i] || strings.HasPrefix(p, "{") || p == "*" {
+				continue
+			}
+			ok = false
+			break
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
+}
+
 // clientIP is the caller's address for the per-(username, IP) rate limit. X-Forwarded-For is read
-// first because the Deployment sits behind a Service and a pod-local address would collapse every
-// caller into one key; the first entry is the client, the rest are proxies.
-func clientIP(req *http.Request) string {
-	if fwd := req.Header.Get("X-Forwarded-For"); fwd != "" {
+// only when the direct peer is inside a configured trusted-proxy CIDR (Deps.TrustedProxies, the
+// audit's F-03); otherwise the header is attacker-supplied text and the first entry becomes a
+// per-request key that defeats the limit. The default — no proxies configured — is to never trust
+// it, and the peer address alone.
+func (r *Router) clientIP(req *http.Request) string {
+	if fwd := req.Header.Get("X-Forwarded-For"); fwd != "" && r.peerTrusted(req) {
 		if first := strings.TrimSpace(strings.Split(fwd, ",")[0]); first != "" {
 			return first
 		}
 	}
-	if host, _, err := net.SplitHostPort(req.RemoteAddr); err == nil {
-		return host
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		return req.RemoteAddr
 	}
-	return req.RemoteAddr
+	return host
+}
+
+// peerTrusted reports whether the direct peer of req is inside the router's trusted-proxy set.
+func (r *Router) peerTrusted(req *http.Request) bool {
+	if len(r.trustedProxies) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		host = req.RemoteAddr
+	}
+	peer := net.ParseIP(host)
+	if peer == nil {
+		return false
+	}
+	for _, block := range r.trustedProxies {
+		if block.Contains(peer) {
+			return true
+		}
+	}
+	return false
 }

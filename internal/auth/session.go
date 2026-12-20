@@ -15,9 +15,14 @@ const CookieName = "cmxweb_session"
 // HeaderCSRF is the header api.md §2.5 requires on cookie-authenticated writes ("CSRF is covered by
 // X-Cmxweb: 1, rejected server-side"). HeaderRequestID is the correlation id the mux mints per
 // request and the error envelope echoes as requestId (api.md §1.3).
+//
+// HeaderRequestID is the single declaration of that header name: internal/api aliased its own
+// second copy (WP27's F-09) to it. The value keeps the app's X-Cmxweb- family — the X-Cmxweb-
+// prefix is what makes the header recognisable as this app's to a proxy or a scanner, and it is
+// the value the response side shipped before the collapse, so nothing on the wire moves.
 const (
 	HeaderCSRF      = "X-Cmxweb"
-	HeaderRequestID = "X-Request-Id"
+	HeaderRequestID = "X-Cmxweb-Request-Id"
 )
 
 // SessionConfig is the cookie policy from api.md §2.5: 12h idle, 7d absolute, refresh-on-use.

@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
 
 // response.go is the single implementation of api.md §1.1's "one shape everywhere": the JSON write,
@@ -38,7 +40,13 @@ const (
 // HeaderRequestID is the response header carrying the id api.md §1.3 puts in every error body;
 // middleware.go mints it and response.go echoes it, so a client that got a bare 200 can still
 // correlate the call with the audit log.
-const HeaderRequestID = "X-Cmxweb-Request-Id"
+//
+// WP27's F-09 collapsed the duplicate: internal/auth/session.go declared a second, differently-
+// valued constant (X-Request-Id) under the same name. The auth package owns the declaration — it
+// documents the id as "the correlation id the mux mints per request and the error envelope echoes"
+// — and the wire value keeps the repo's X-Cmxweb- family (the value this file shipped before the
+// collapse), so response headers do not move and the SPA's and the manifests' agreements hold.
+const HeaderRequestID = auth.HeaderRequestID
 
 // writeJSON serialises v and writes it with status. The encoder writes straight to w rather than
 // through a buffer so a large list does not cost two allocations, and the returned error is the
@@ -190,14 +198,51 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 	_ = writeJSON(w, status, body)
 }
 
+// internalErrorLog is the F-10 sink: WriteAuthError's 500 branch keeps the full error text here,
+// keyed by the request id, instead of shipping it to the caller.
+var internalErrorLog = logx.Named(nil, logx.LoggerAPI)
+
 // WriteAuthError renders an error from anywhere in the request path: the status and code come from
-// auth.Status / auth.Code (api.md §1.3's 401/403 rows), and any other error becomes a 500 `internal`
-// with the message passed through. Handlers use this instead of choosing a status per endpoint.
+// auth.Status / auth.Code (api.md §1.3's 401/403 rows), and any other error becomes a 500 `internal`.
+// Handlers use this instead of choosing a status per endpoint.
+//
+// F-10 (CWE-209) fixes what the 500 branch says. It used to pass err.Error() through verbatim for
+// every class of error, so any non-auth failure — a kube cache miss naming informer paths, a
+// collector failure naming the upstream Prometheus URL — handed the read-only caller the server's
+// internal topology in the response body. The auth classes (401/403/404) are the errors whose text
+// the caller can act on ("token expired", "no such session"), and those still pass through. The 500
+// branch now carries the fixed message "internal error"; the detail goes to internalErrorLog under
+// the request id the envelope already quotes, so an operator with the id can still read the whole
+// error from the server side.
 func WriteAuthError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
 		return
 	}
-	WriteError(w, r, auth.Status(err), auth.Code(err), err.Error(), nil)
+	status, code := auth.Status(err), auth.Code(err)
+	message := err.Error()
+	if status == http.StatusInternalServerError {
+		message = "internal error"
+		internalErrorLog.Error(err.Error(),
+			slog.String("request_id", RequestID(r)),
+			slog.String("request_method", requestMethodOrDash(r)),
+			slog.String("request_path", requestPathOrSlash(r)),
+		)
+	}
+	WriteError(w, r, status, code, message, nil)
+}
+
+func requestMethodOrDash(r *http.Request) string {
+	if r == nil || r.Method == "" {
+		return "-"
+	}
+	return r.Method
+}
+
+func requestPathOrSlash(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return "/"
+	}
+	return r.URL.Path
 }
 
 // WriteErrorf writes a formatted error with an explicit status and code — the form handlers use for

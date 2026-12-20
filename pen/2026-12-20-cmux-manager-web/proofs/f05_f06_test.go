@@ -1,10 +1,14 @@
 package proofs
 
-// Proof file for two of the audit's Medium findings, kept apart from harness_test.go so the
-// original engagement file stays byte-identical to what was first published:
+// Proof file for two of the audit's Medium findings, kept apart from harness_test.go by the
+// engagement's file split (commit 8ae17c2). The function names are the audit's original ones so
+// report.md's citations still resolve; after the WP27 remediation each proof asserts the FIXED
+// behaviour the comments narrate:
 //
-//	TestF05_CABundleErrorSwallowed      F-05  internal/auth/oidc.go:120-132
-//	TestF06_APITokenRoleDefaultsToAdmin F-06  internal/auth/token.go:137-165, internal/auth/local.go:168-175
+//	TestF05_CABundleErrorSwallowed      F-05  NewOIDCRP returns (*OIDCRP, error); an unreadable
+//	                                         CA bundle is a construction error, not a system pool
+//	TestF06_APITokenRoleDefaultsToAdmin F-06  unset admin-role means read-only, and the manifests
+//	                                         carry admin-role: admin explicitly
 
 import (
 	"crypto/ed25519"
@@ -46,14 +50,16 @@ func selfSignedCAPEM(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-// TestF05_CABundleErrorSwallowed proves F-05: NewOIDCRP's doc comment promises that "an unreadable
-// bundle is a construction error surfaced by New, not a silently weakened client", but the
-// constructor has no error to surface (oidc.go:120 returns only *OIDCRP) and its body discards the
-// one it gets (oidc.go:128, `if pool, err := caPool(cfg.CABundle); err == nil && pool != nil`).
+// TestF05_CABundleErrorSwallowed proves F-05 (the name is the audit's: the constructor used to
+// swallow the caPool error). At the audit the constructor returned only *OIDCRP and discarded the
+// one error it had, so every CA-bundle failure mode other than "no bundle configured" left the
+// token-exchange client on the *system* root pool — the configuration the type's own doc comment
+// rejects as making the issuer check decorative.
 //
-// The observable consequence is that every CA-bundle failure mode other than "no bundle configured"
-// leaves the token-exchange client on the *system* root pool — the exact configuration the type's own
-// doc comment (oidc.go:20-27) rejects as making the issuer check decorative.
+// WP27's fix changed the signature: NewOIDCRP now returns (*OIDCRP, error), and an unreadable
+// bundle is a construction error. The proof inverts accordingly — the two failure modes return a
+// nil RP and an error, "no bundle" stays the silent (nil, nil) fallback, and the audit's
+// indistinguishability finding becomes the assertion that the two cases are finally told apart.
 func TestF05_CABundleErrorSwallowed(t *testing.T) {
 	dir := t.TempDir()
 	good := filepath.Join(dir, "ca.pem")
@@ -77,7 +83,10 @@ func TestF05_CABundleErrorSwallowed(t *testing.T) {
 	}
 
 	t.Run("readable bundle installs the pinned pool", func(t *testing.T) {
-		rp := auth.NewOIDCRP(base(good))
+		rp, err := auth.NewOIDCRP(base(good))
+		if err != nil {
+			t.Fatalf("NewOIDCRP: %v", err)
+		}
 		tr, ok := rp.Client().Transport.(*http.Transport)
 		if !ok {
 			t.Fatalf("Transport = %T, want *http.Transport (the pinned path)", rp.Client().Transport)
@@ -91,49 +100,55 @@ func TestF05_CABundleErrorSwallowed(t *testing.T) {
 	})
 
 	// The two failure modes caPool can return (unreadable file, file with no certificates) both
-	// produce err != nil, and both are dropped: the resulting client has Transport == nil, i.e.
-	// http.DefaultTransport with the system root pool.
+	// produce err != nil — and both are now surfaced: the constructor returns nil, err.
 	for _, tc := range []struct{ name, bundle string }{
 		{"unreadable bundle (caPool: read CA bundle: no such file)", missing},
 		{"bundle with no certificates (caPool: contains no certificates)", empty},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rp := auth.NewOIDCRP(base(tc.bundle))
-			if rp.Client().Transport != nil {
-				t.Fatalf("Transport = %T, want nil: with the pin dropped the client falls back to the "+
-					"system pool, and NewOIDCRP returned no error to tell anyone", rp.Client().Transport)
+			rp, err := auth.NewOIDCRP(base(tc.bundle))
+			if err == nil {
+				t.Fatalf("NewOIDCRP(%s) returned no error, want the construction error — the swallow is back", tc.bundle)
 			}
-			if rp.Config().CABundle != tc.bundle {
-				t.Fatalf("Config().CABundle = %q, want %q — the config still advertises a pin the client is not using",
-					rp.Config().CABundle, tc.bundle)
+			if rp != nil {
+				t.Fatalf("NewOIDCRP returned rp %+v alongside the error; want nil so the caller cannot hold a "+
+					"half-built RP that claims a pin it never loaded", rp)
 			}
 		})
 	}
 
-	// The same constructor with no bundle at all is the documented fallback, and it is
-	// indistinguishable from the two error cases above: that is the finding. A caller cannot tell
-	// "no pin configured" from "pin configured but unreadable" by inspecting the RP.
-	t.Run("no bundle configured is indistinguishable from an unreadable one", func(t *testing.T) {
-		bare := auth.NewOIDCRP(base(""))
-		unreadable := auth.NewOIDCRP(base(missing))
-		if (bare.Client().Transport == nil) != (unreadable.Client().Transport == nil) {
-			t.Fatalf("configured-but-unreadable and unconfigured clients differ, contradicting the finding")
+	// The same constructor with no bundle at all is the documented fallback: (nil, nil), no pin,
+	// system pool. Where the audit found it *indistinguishable* from an unreadable bundle is now
+	// the assertion that the two cases are told apart — error versus no error.
+	t.Run("no bundle configured is distinguishable from an unreadable one", func(t *testing.T) {
+		bare, err := auth.NewOIDCRP(base(""))
+		if err != nil {
+			t.Fatalf("NewOIDCRP(no bundle): %v, want the (nil, nil) fallback", err)
 		}
-		if bare.Config().CABundle == unreadable.Config().CABundle {
-			t.Fatalf("expected the configs to differ (one names a bundle, one does not)")
+		if bare.Client().Transport != nil {
+			t.Fatalf("Transport = %T, want nil: no pin configured means the system pool", bare.Client().Transport)
+		}
+		unreadable, err := auth.NewOIDCRP(base(missing))
+		if err == nil {
+			t.Fatalf("NewOIDCRP(unreadable bundle): err = nil, want the construction error")
+		}
+		if unreadable != nil {
+			t.Fatalf("unreadable pin returned a non-nil RP alongside the error")
 		}
 	})
 }
 
-// TestF06_APITokenRoleDefaultsToAdmin proves F-06 (CWE-1188, insecure default): a bearer token
-// minted from the auth Secret is admin unless the Secret carries an explicit `admin-role`, and the
-// shipped manifests never set that key (deploy/templates/10-config.yaml.tmpl:140-141 defines
-// oidc-client-secret and admin-token only; deploy/plain-yaml/10-config.yaml:149-150 mirrors it).
-// The same default is on the local-account path (local.go:168).
+// TestF06_APITokenRoleDefaultsToAdmin proves F-06 (CWE-1188, insecure default). At the audit a
+// bearer token minted from the auth Secret was admin unless the Secret carried an explicit
+// `admin-role` — and the shipped manifests never set that key, so every caller of a leaked
+// admin-token was an admin. WP27's fix inverted the default on both paths that build the credential
+// from the Secret (token.go and local.go now start at `role := RoleReadOnly`), and the templates
+// set `admin-role: admin` explicitly so the live deploy keeps its behaviour.
 func TestF06_APITokenRoleDefaultsToAdmin(t *testing.T) {
 	const rawToken = "cmxweb_0123456789abcdef0123456789abcdef"
 
-	t.Run("no admin-role key → the token is admin", func(t *testing.T) {
+	t.Run("no admin-role key → the token is read-only", func(t *testing.T) {
+		// The flip: unset admin-role means read-only, not admin. Least privilege is the default.
 		ts, err := auth.TokenStoreFromSecretData(map[string][]byte{
 			"admin-token":    []byte(rawToken),
 			"admin-username": []byte("svc-backup"),
@@ -145,37 +160,53 @@ func TestF06_APITokenRoleDefaultsToAdmin(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Lookup: %v", err)
 		}
-		if sub.Role != auth.RoleAdmin {
-			t.Fatalf("role = %q, want %q — the default for an unspecified role", sub.Role, auth.RoleAdmin)
+		if sub.Role != auth.RoleReadOnly {
+			t.Fatalf("role = %q, want %q — an unspecified role must no longer be admin", sub.Role, auth.RoleReadOnly)
 		}
 		if sub.Credential != auth.KindToken {
 			t.Errorf("credential = %q, want %q", sub.Credential, auth.KindToken)
 		}
 	})
 
-	t.Run("an explicit read-only role is honoured (so the fix is a config line, not a code change)",
-		func(t *testing.T) {
-			ts, err := auth.TokenStoreFromSecretData(map[string][]byte{
-				"admin-token":    []byte(rawToken),
-				"admin-username": []byte("svc-backup"),
-				"admin-role":     []byte("read-only"),
-			})
-			if err != nil {
-				t.Fatalf("TokenStoreFromSecretData: %v", err)
-			}
-			sub, err := ts.Lookup(t.Context(), rawToken)
-			if err != nil {
-				t.Fatalf("Lookup: %v", err)
-			}
-			if sub.Role != auth.RoleReadOnly {
-				t.Fatalf("role = %q, want %q", sub.Role, auth.RoleReadOnly)
-			}
+	t.Run("an explicit role is honoured, so the fix is a default and not a straitjacket", func(t *testing.T) {
+		// Both directions: the deployed manifests set admin-role: admin to keep the live box an
+		// admin, and an operator who wants the old read-only posture can still say so explicitly.
+		ts, err := auth.TokenStoreFromSecretData(map[string][]byte{
+			"admin-token":    []byte(rawToken),
+			"admin-username": []byte("svc-backup"),
+			"admin-role":     []byte("read-only"),
 		})
+		if err != nil {
+			t.Fatalf("TokenStoreFromSecretData: %v", err)
+		}
+		sub, err := ts.Lookup(t.Context(), rawToken)
+		if err != nil {
+			t.Fatalf("Lookup: %v", err)
+		}
+		if sub.Role != auth.RoleReadOnly {
+			t.Fatalf("role = %q, want %q", sub.Role, auth.RoleReadOnly)
+		}
+		adminTS, err := auth.TokenStoreFromSecretData(map[string][]byte{
+			"admin-token":    []byte(rawToken),
+			"admin-username": []byte("svc-backup"),
+			"admin-role":     []byte("admin"),
+		})
+		if err != nil {
+			t.Fatalf("TokenStoreFromSecretData(admin-role: admin): %v", err)
+		}
+		adminSub, err := adminTS.Lookup(t.Context(), rawToken)
+		if err != nil {
+			t.Fatalf("Lookup: %v", err)
+		}
+		if adminSub.Role != auth.RoleAdmin {
+			t.Fatalf("role with admin-role: admin = %q, want %q", adminSub.Role, auth.RoleAdmin)
+		}
+	})
 
 	t.Run("the shipped Secret value is empty, so the bearer path is currently dark", func(t *testing.T) {
-		// deploy/templates/10-config.yaml.tmpl:141 ships admin-token: "". An empty value is the
-		// disabled path rather than an error — which is why F-06 is latent on the live box and not
-		// actively exploitable today.
+		// The template ships admin-token: "" until an operator sets it. An empty value is the
+		// disabled path rather than an error — which is why F-06 was latent on the live box and
+		// not actively exploitable at the audit.
 		ts, err := auth.TokenStoreFromSecretData(map[string][]byte{"admin-token": []byte("")})
 		if err != nil {
 			t.Fatalf("TokenStoreFromSecretData(empty): %v", err)
@@ -186,7 +217,8 @@ func TestF06_APITokenRoleDefaultsToAdmin(t *testing.T) {
 	})
 
 	t.Run("the local-account path carries the same default", func(t *testing.T) {
-		// local.go:168-175: role := RoleAdmin unless the Secret sets admin-role.
+		// The flat-pair path of the auth Secret, fixed on the same day: role starts at read-only
+		// and admin-role lifts it.
 		users, err := auth.LoadSecretData(map[string][]byte{
 			"admin-username": []byte("ops"),
 			"admin-password": []byte("not-a-real-password"),
@@ -197,8 +229,19 @@ func TestF06_APITokenRoleDefaultsToAdmin(t *testing.T) {
 		if len(users) != 1 {
 			t.Fatalf("len(users) = %d, want 1", len(users))
 		}
-		if users[0].Role != auth.RoleAdmin {
-			t.Fatalf("role = %q, want %q", users[0].Role, auth.RoleAdmin)
+		if users[0].Role != auth.RoleReadOnly {
+			t.Fatalf("role = %q, want %q", users[0].Role, auth.RoleReadOnly)
+		}
+		admins, err := auth.LoadSecretData(map[string][]byte{
+			"admin-username": []byte("ops"),
+			"admin-password": []byte("not-a-real-password"),
+			"admin-role":     []byte("admin"),
+		})
+		if err != nil {
+			t.Fatalf("LoadSecretData(admin-role: admin): %v", err)
+		}
+		if len(admins) != 1 || admins[0].Role != auth.RoleAdmin {
+			t.Fatalf("role with admin-role: admin = %+v, want admin", admins)
 		}
 	})
 }

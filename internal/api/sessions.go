@@ -3,7 +3,9 @@ package api
 import (
 	"fmt"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -287,9 +289,20 @@ func runtimeOfSegment(name string) string {
 // app.kubernetes.io/name label first, read by its leading segment through runtimeOfSegment, and the
 // container image — same rule, on its base — only as the fallback for a pod that carries no name
 // label at all. The label comes first because it is what the kube cache's session selector matches
-// on, and the image alone cannot separate a session from the manager's own pod. The manager's own
-// name is excluded by name, so cmux-manager-web returns "" where cmux-web and cmux-api return
-// "cmux".
+// on, and the image alone cannot separate a session from the manager's own pod.
+//
+// Two WP27/F-12 corrections:
+//
+//   - The manager exclusion is prefix-aware. It used to test `name == managerName`, so
+//     cmux-manager-web-2 — a second manager, a renamed install's replica — classified as a cmux
+//     machine and podConnect offered it an ssh endpoint. Anything under the manager's name is the
+//     manager.
+//   - The name is case-folded here, once, before both the exclusion and the segment read. The
+//     classification decision the audit left open is settled this way: `CMUX-x` is folded to
+//     `cmux-x` and classifies as cmux rather than being rejected, because a runtime label that
+//     differs from its lowercase twin only in case is a typo of it, not a different machine.
+//     The decision (fold, not reject) is recorded in
+//     pen/2026-12-20-cmux-manager-web/proofs/fuzz/runtimeofsegment.tsv.
 func podRuntime(pod *corev1.Pod) string {
 	name, labelled := pod.Labels["app.kubernetes.io/name"]
 	if !labelled {
@@ -307,7 +320,8 @@ func podRuntime(pod *corev1.Pod) string {
 		}
 		name = base
 	}
-	if name == managerName {
+	name = strings.ToLower(name)
+	if name == managerName || strings.HasPrefix(name, managerName+"-") {
 		return ""
 	}
 	return runtimeOfSegment(name)
@@ -362,21 +376,37 @@ func podResources(pod *corev1.Pod) dto.Resources {
 	return out
 }
 
+// dnsNameish is the character set a pod name or namespace may put into a URL: F-12's gate on
+// podConnect's ws branch. pod.Name lands inside `http://<name>.<namespace>.svc.cluster.local`,
+// and the informer cache answers whatever the API server holds — a name forged with a `;`, a quote
+// or a space would reshape the URL every caller renders. Deliberately a character set and not a
+// full RFC 1123 grammar: the fix is against metacharacters that re-shape the host, not against
+// every cosmetic name shape (an orca pod named `orca-` still gets its URL).
+var dnsNameish = regexp.MustCompile(`^[a-z0-9.-]+$`)
+
 // podConnect inlines the connect pair in the list, which §4.1 says is deliberate ("the Connect panel
 // on the list page costs zero extra requests"). A cmux session has an ssh endpoint on the pod IP and
 // no ws one until v1.1's lease exists; an orca session is the mirror image — no ssh, an in-cluster ws
 // URL on its service port.
+//
+// WP27/F-12: both fields are cluster data written back into the connect pair, so both are validated
+// before use — the PodIP through netip.ParseAddr (a pod with no usable address gets no ssh
+// endpoint rather than `cmux@<anything>:2222`), and the name and namespace through dnsNameish on
+// the ws branch. A failed validation drops that half of the pair; the pair stays optional per
+// endpoint, exactly as an absent PodIP already made it.
 func podConnect(pod *corev1.Pod) dto.SessionListConnect {
 	var out dto.SessionListConnect
 	switch podRuntime(pod) {
 	case "cmux":
-		if pod.Status.PodIP != "" {
+		if ip, err := netip.ParseAddr(pod.Status.PodIP); err == nil && !ip.IsUnspecified() {
 			ssh := fmt.Sprintf("cmux@%s:%d", pod.Status.PodIP, cmuxSSHPort)
 			out.SSH = &ssh
 		}
 	case "orca":
-		ws := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", pod.Name, pod.Namespace, orcaWSPort)
-		out.WS = &ws
+		if dnsNameish.MatchString(pod.Name) && dnsNameish.MatchString(pod.Namespace) {
+			ws := fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", pod.Name, pod.Namespace, orcaWSPort)
+			out.WS = &ws
+		}
 	}
 	return out
 }

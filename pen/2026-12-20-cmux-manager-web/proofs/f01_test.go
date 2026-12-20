@@ -13,13 +13,17 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
-// TestF01_OIDCIdTokenSignatureNotVerified proves that auth.OIDCRP.Verify
-// (internal/auth/oidc.go:335-355) never checks the JWS signature, and that each of the three
-// checks it does run is conditional on the claim being present — so a token that omits a claim
-// skips the matching check instead of failing it.
+// TestF01_OIDCIdTokenSignatureNotVerified proves what auth.OIDCRP.Verify enforces. At the audit
+// it proved the pre-remediation shape: no signature check at all, and each claim check conditional
+// on the claim being present — a token that omitted a claim skipped the matching check instead of
+// failing it. WP27's interim fix flipped the proof to assert the fixed behaviour: `alg` must be
+// RS256 or ES256 (the HS256/none downgrade pair is rejected), `iss`/`exp`/`sub` are mandatory
+// claims, and an empty signature segment is rejected outright.
 //
-// The signature segment is never read: every accepted token below carries the signature
-// "Z2FyYmFnZQ" ("garbage"), which no RS256 key over this payload would produce.
+// One row still accepts: the RS256 baseline under the garbage signature "Z2FyYmFnZQ". The
+// signature is not yet verified against the JWKS — M3 adds the key fetch — so a correctly shaped
+// token with a wrong-but-allowlisted signature still passes. That residual is F-01's M3 half and
+// is named in the WP27 report.
 func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 	future := time.Now().Add(time.Hour).Unix()
 	past := time.Now().Add(-time.Hour).Unix()
@@ -62,14 +66,16 @@ func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 		sig     string
 		wantErr bool
 	}{
-		// The baseline: a well-formed token with a bogus signature is accepted → no sig check.
+		// The baseline: a well-formed token with a bogus signature is accepted — signature
+		// verification is the M3 half of F-01, and this row is the documented residual.
 		{"RS256 header, garbage signature", hdrRS256, good, "Z2FyYmFnZQ", false},
-		{"alg:none, empty signature", hdrNone, good, "", false},
-		{"alg:HS256 header, garbage signature", map[string]any{"alg": "HS256", "typ": "JWT"}, good, "AAAA", false},
-		// Each check is conditional: omit the claim and the check disappears.
-		{"iss omitted → issuer check skipped", hdrRS256, without("iss"), "Z2FyYmFnZQ", false},
-		{"exp omitted → expiry check skipped", hdrRS256, without("exp"), "Z2FyYmFnZQ", false},
-		{"aud omitted → rejected (unlike iss/exp this check is gated on the config, not the claim)", hdrRS256, without("aud"), "Z2FyYmFnZQ", true},
+		// WP27/F-01: the downgrade pair flips to rejected.
+		{"alg:none, empty signature", hdrNone, good, "", true},
+		{"alg:HS256 header, garbage signature", map[string]any{"alg": "HS256", "typ": "JWT"}, good, "AAAA", true},
+		// WP27/F-01: iss/exp/sub are mandatory — omitting a claim fails it.
+		{"iss omitted → rejected (mandatory claim)", hdrRS256, without("iss"), "Z2FyYmFnZQ", true},
+		{"exp omitted → rejected (mandatory claim)", hdrRS256, without("exp"), "Z2FyYmFnZQ", true},
+		{"aud omitted → rejected (checked whenever client_id is configured)", hdrRS256, without("aud"), "Z2FyYmFnZQ", true},
 		// The checks that do run when the claim is present.
 		{"exp in the past → rejected", hdrRS256, with(map[string]any{"exp": past}), "Z2FyYmFnZQ", true},
 		{"wrong iss → rejected", hdrRS256, with(map[string]any{"iss": "https://other.idp"}), "Z2FyYmFnZQ", true},
@@ -79,10 +85,13 @@ func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 		{"two segments → rejected", hdrRS256, good, "", false}, // built below, see note
 	}
 
-	rp := auth.NewOIDCRP(auth.OIDCConfig{
+	rp, err := auth.NewOIDCRP(auth.OIDCConfig{
 		Issuer: "https://10.10.111.140", ClientID: "cmux-manager-web",
 		AuthorizationURL: "https://10.10.111.140/authorize", TokenURL: "https://10.10.111.140/token",
 	})
+	if err != nil {
+		t.Fatalf("auth.NewOIDCRP: %v", err)
+	}
 
 	for _, tc := range cases {
 		if tc.name == "two segments → rejected" {
@@ -117,12 +126,15 @@ func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 		}
 	})
 
-	// The audience check is gated on the *config* too: with ClientID empty, a token issued for a
-	// different client validates. internal/auth/auth.go:296 builds NewOIDCRP(cfg.OIDC) for every
-	// mode, and OIDCConfig.ClientID is only required by Validate() when OIDC is consulted — so this
-	// is the shape a --auth=local deploy with a partial oidc block ends up with.
+	// The audience check stays gated on the *config* after the fix: with ClientID empty, a token
+	// issued for a different client validates. That gate is deliberate — a deploy that never
+	// consults OIDC (auth.go builds NewOIDCRP(cfg.OIDC) for every mode) must not fail construction
+	// or verification over a partial oidc block — and this sub-test pins that it survived F-01.
 	t.Run("empty ClientID in config → any audience accepted", func(t *testing.T) {
-		other := auth.NewOIDCRP(auth.OIDCConfig{Issuer: "https://10.10.111.140"})
+		other, err := auth.NewOIDCRP(auth.OIDCConfig{Issuer: "https://10.10.111.140"})
+		if err != nil {
+			t.Fatalf("auth.NewOIDCRP: %v", err)
+		}
 		tok := jwt(t, hdrRS256, map[string]any{
 			"iss": "https://10.10.111.140", "aud": "a-different-client", "sub": "u-2",
 			"exp": future,
@@ -146,13 +158,6 @@ func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 	})
 }
 
-// ————————————————————————— F-02 —————————————————————————
-
-// TestF02_OpenRedirectAndAdminSessionFromUnsignedToken chains F-01 with the callback's unvalidated
-// redirect (internal/api/login.go:36 → internal/api/login.go:89-95).
-//
-// The IdP stub answers POST /token with a forged, unsigned id_token whose groups claim says
-// freeidp.admin. The attacker calls GET /login?returnTo=https://evil.example/steal (the SPA's only
-// login link sends no returnTo — web/src/api/client.ts:267 — but any link, bookmark, or redirect
-// from an earlier gated visit supplies it), then replays the callback URL with the code and state
-// the attacker already holds. The router answers 302 with Location: the attacker's URL and sets
+// The F-02 proof — TestF02_OpenRedirectAndAdminSessionFromUnsignedToken — lives in
+// harness_test.go with the rest of the HTTP-surface findings; it was split out of this file's
+// neighbour comment during the 8ae17c2 split and its full doc comment travels with the test.

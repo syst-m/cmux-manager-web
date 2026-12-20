@@ -101,8 +101,9 @@ func TestLoadSecretDataFlatPair(t *testing.T) {
 	if u.Username != "admin" {
 		t.Errorf("Username = %q, want admin", u.Username)
 	}
-	if u.Role != RoleAdmin {
-		t.Errorf("Role = %q, want admin (the documented default)", u.Role)
+	if u.Role != RoleReadOnly {
+		t.Errorf("Role = %q, want read-only (the F-06 default: an unset admin-role means least privilege, "+
+			"and the manifests set admin-role: admin explicitly)", u.Role)
 	}
 	if err := CheckPassword(u.PasswordHash, "correct horse"); err != nil {
 		t.Errorf("the stored hash does not verify against admin-password: %v", err)
@@ -118,7 +119,7 @@ func TestLoadSecretDataFlatPairRole(t *testing.T) {
 		want      Role
 		wantErr   string
 	}{
-		{"", RoleAdmin, ""},
+		{"", RoleReadOnly, ""}, // unset admin-role → read-only (F-06), not admin
 		{"admin", RoleAdmin, ""},
 		{"member", RoleMember, ""},
 		{"read-only", RoleReadOnly, ""},

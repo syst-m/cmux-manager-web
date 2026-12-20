@@ -1,8 +1,11 @@
 package api
 
 import (
+	"context"
 	"net"
 	"net/http"
+	"strings"
+	"sync"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/logx"
@@ -69,8 +72,11 @@ func (r *Router) handleAudit(w http.ResponseWriter, req *http.Request) {
 //
 // This is why the call site is here and not in the HTTP middleware: this is the point where the
 // action, the actor and the session target are all in scope and the mutation has actually happened.
-// A middleware incrementing the counter would count attempts the handler rejected — bad bodies,
-// 404s, 409s — under a route name the event never carries.
+// A middleware that naively counted every request would count attempts the handler rejected — bad
+// bodies, 404s, 409s — under a route name the event never carries. The auditWrite wrapper below
+// closes that objection from the other side: it defers the commit until after the handler answers,
+// so only a write that actually succeeded is counted — and a handler that forgot recordAction is
+// covered by the generic row rather than silently unaudited.
 //
 // The transport fields the §6.2 schema declares but the handler does not know are stamped here from
 // the request; the sink mints ID and At when they are empty.
@@ -85,10 +91,21 @@ func (r *Router) handleAudit(w http.ResponseWriter, req *http.Request) {
 // every counted action is an audited one, and every audited action is counted — in a nil-Store
 // deployment the pair is consistently empty, the same deployment whose /api/v1/audit answers 501.
 func (r *Router) recordAction(req *http.Request, ev logx.AuditEvent) {
-	if r.deps.Store == nil {
+	ev = r.stampAudit(req, ev)
+	// F-07: when the request went through a write row's auditWrite wrapper, the event is staged
+	// for the wrapper to commit — once, after the handler returns — instead of being appended
+	// here. One event per successful write row however many handlers staged into it.
+	if sink := auditSinkFrom(req.Context()); sink != nil {
+		sink.add(ev)
 		return
 	}
-	metrics.IncAction(ev.Action, ev.Actor, ev.Session)
+	// No wrapper: a caller invoking the handler directly (a unit test does exactly this).
+	r.commitAudit(req.Context(), []logx.AuditEvent{ev})
+}
+
+// stampAudit fills the transport fields the §6.2 schema declares but the event's author does not
+// know — the request id, user agent, and source IP — from the request.
+func (r *Router) stampAudit(req *http.Request, ev logx.AuditEvent) logx.AuditEvent {
 	if ev.RequestID == "" {
 		ev.RequestID = RequestID(req)
 	}
@@ -100,5 +117,128 @@ func (r *Router) recordAction(req *http.Request, ev logx.AuditEvent) {
 			ev.SourceIP = host
 		}
 	}
-	_ = r.deps.Store.Audit().Append(req.Context(), ev)
+	return ev
 }
+
+// commitAudit is where both sinks are finally fed: store.AuditRepository.Append gets the record,
+// cmxweb_actions_total is incremented with the event's own action/actor/session as the label
+// values. The nil-Store guard gates BOTH sinks (WP20 finding 3): every counted action is an
+// audited one, and every audited action is counted — in a nil-Store deployment the pair is
+// consistently empty, the same deployment whose /api/v1/audit answers 501.
+func (r *Router) commitAudit(ctx context.Context, events []logx.AuditEvent) {
+	if r.deps.Store == nil {
+		return
+	}
+	for _, ev := range events {
+		metrics.IncAction(ev.Action, ev.Actor, ev.Session)
+		_ = r.deps.Store.Audit().Append(ctx, ev)
+	}
+}
+
+// ——— the router-enforced audit (the audit's F-07) ———
+//
+// Auditing used to be per-handler opt-in: recordAction was called from exactly five call sites, and
+// the next write endpoint that forgot it was silently unaudited — the control model says "every exec
+// is audited" and "every mutation carries an audit event", and nothing structural made that true.
+//
+// handlers() now wraps every write-method row: auditWrite installs a per-request sink, lets the
+// gate and the handler run inside it, and commits afterwards. A handler that staged events (the five
+// call sites) has its events committed as-is. A handler that staged none but answered 2xx — every
+// write endpoint that does not know the audit vocabulary today — gets one generic row built from the
+// request. A write the handler rejected (400/401/404/409/501) staged nothing and answered non-2xx,
+// so it produces nothing: the same rule recordAction's comment always argued for ("the mutation has
+// actually happened"), now enforced at the row instead of trusted at the call site.
+
+type auditSinkKey struct{}
+
+// requestAuditSink collects the audit events one request's handler stages through recordAction.
+type requestAuditSink struct {
+	mu     sync.Mutex
+	events []logx.AuditEvent
+}
+
+func (s *requestAuditSink) add(ev logx.AuditEvent) {
+	s.mu.Lock()
+	s.events = append(s.events, ev)
+	s.mu.Unlock()
+}
+
+func (s *requestAuditSink) drain() []logx.AuditEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.events
+	s.events = nil
+	return out
+}
+
+func auditSinkFrom(ctx context.Context) *requestAuditSink {
+	sink, _ := ctx.Value(auditSinkKey{}).(*requestAuditSink)
+	return sink
+}
+
+// auditWrite wraps one write row's handler (under the auth gate, above it never matters — a 401
+// produces no event either way) so the router, not the handler, owns the audit row.
+func (r *Router) auditWrite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ctx := req.Context()
+		sink := &requestAuditSink{}
+		req = req.WithContext(context.WithValue(ctx, auditSinkKey{}, sink))
+		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, req)
+		events := sink.drain()
+		if len(events) == 0 && is2xx(rec.statusOr()) {
+			events = []logx.AuditEvent{r.routerAuditEvent(req)}
+		}
+		r.commitAudit(ctx, events)
+	})
+}
+
+// routerAuditEvent is the generic row the wrapper writes for a successful write handler that staged
+// no event of its own: the action derived from the request path ("sessions.restart", "config.env"),
+// the actor from the auth subject, the concrete path as the target.
+func (r *Router) routerAuditEvent(req *http.Request) logx.AuditEvent {
+	actor, mode := actorFrom(req)
+	action := auditActionForPath(req.URL.Path)
+	ev := logx.AuditEvent{
+		Event:     action,
+		Action:    action,
+		Actor:     actor,
+		ActorMode: mode,
+		Target:    req.URL.Path,
+		Result:    "ok",
+	}
+	if id := pathParam(req, "id"); id != "" {
+		ev.Session = id
+	}
+	return r.stampAudit(req, ev)
+}
+
+// auditActionForPath derives the fallback action name: the request path minus the /api/v1/
+// prefix, with wildcard and parameter segments dropped and the rest joined by dots —
+// "/api/v1/sessions/x/restart" reads "sessions.restart".
+func auditActionForPath(path string) string {
+	parts := strings.Split(strings.TrimPrefix(path, "/api/v1/"), "/")
+	segs := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "*" || strings.HasPrefix(p, "{") {
+			continue
+		}
+		segs = append(segs, p)
+	}
+	if len(segs) == 0 {
+		return "api.write"
+	}
+	return strings.Join(segs, ".")
+}
+
+// isWriteMethod reports whether a table row's method is a mutation verb — the rows the auditWrite
+// wrapper covers. A method-less row (the SPA shell) is not one.
+func isWriteMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+func is2xx(status int) bool { return status >= 200 && status < 300 }

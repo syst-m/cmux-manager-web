@@ -895,8 +895,9 @@ func TestCookieNameAndHeaderConstants(t *testing.T) {
 	if HeaderCSRF != "X-Cmxweb" {
 		t.Errorf("HeaderCSRF = %q, want %q", HeaderCSRF, "X-Cmxweb")
 	}
-	if HeaderRequestID != "X-Request-Id" {
-		t.Errorf("HeaderRequestID = %q, want %q", HeaderRequestID, "X-Request-Id")
+	if HeaderRequestID != "X-Cmxweb-Request-Id" {
+		// The single declaration since WP27's F-09 collapse; internal/api aliases this constant.
+		t.Errorf("HeaderRequestID = %q, want %q", HeaderRequestID, "X-Cmxweb-Request-Id")
 	}
 }
 

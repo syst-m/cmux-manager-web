@@ -1,24 +1,43 @@
-# Corpus for the session runtime classifier — finding F-12.
+# Corpus for the session runtime classifier — finding F-12, and the record of its remediation.
 #
-# Consumed by ../proofs/harness_test.go:TestF04_RuntimeClassifierCorpus, which loads every row as a
+# Consumed by ../proofs/harness_test.go:TestF12_RuntimeClassifierCorpus, which loads every row as a
 # pod in namespace `ade-sandbox` (one fake clientset), issues one authenticated
 # GET /api/v1/sessions, and asserts the decoded dto.SessionList agrees with the three `expected_*`
 # columns. The cluster supplies every one of the four inputs, so each row is a shape an attacker who
 # can create a pod in the namespace can force into the console's own output.
 #
-# Code under test (all in the primary checkout, read-only for this audit):
-#   internal/api/sessions.go:273  runtimeOfSegment  cuts the label at the first "-", accepts only the
-#                                                  exact lowercase strings "cmux" and "orca"
-#   internal/api/sessions.go:293  podRuntime        label first; the image base only when the label
-#                                                  is absent; excludes the manager's own pod by exact
-#                                                  name (sessions.go:265 managerName)
-#   internal/api/sessions.go:369  podConnect        ssh = fmt.Sprintf("cmux@%s:%d", pod.Status.PodIP, 2222)
-#                                                  ws  = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d",
-#                                                                     pod.Name, pod.Namespace, 6768)
-#   internal/api/sessions.go:425  splitImage        registry/path/tag split for the image fallback
+# Code under test (internal/api/sessions.go):
+#   runtimeOfSegment  cuts the input at the first "-", accepts only the exact strings "cmux" and "orca"
+#   podRuntime        label first; the image base only when the label is absent; the manager's own pod
+#                     excluded by name (sessions.go managerName)
+#   podConnect        ssh target built from pod.Status.PodIP, ws hostname from pod.Name/pod.Namespace
+#   splitImage        registry/path/tag split for the image fallback
 #
 # Columns are tab-separated. `label` empty means the pod carries no app.kubernetes.io/name label at
 # all (not an empty label value — the two take different branches).
+#
+# WP27 remediation (branch wp27-pen-remediation). Five rows flip against the audit's originals, and
+# every other row answers exactly what it answered before — the fixes must not move an unaffected
+# row:
+#
+#   CMUX-x / nolabel-CMUX     the open case decision, settled: FOLD, do not reject. A runtime name
+#                             that differs from its lowercase twin only in case is a typo of it, not
+#                             a different machine, so podRuntime case-folds the name once (label or
+#                             image base) before both the manager exclusion and the segment read.
+#                             These two rows now classify as cmux.
+#   cmux-manager-web-2        the exclusion is prefix-aware: anything under the manager's name is the
+#                             manager, so the canary/straggler replica no longer publishes itself as
+#                             a cmux session.
+#   orca-x;curl evil          podConnect gates the ws branch on dnsNameish (^[a-z0-9.-]+$): a pod
+#                             name that cannot reshape a URL keeps its URL; one that carries
+#                             metacharacters loses the ws half of the pair.
+#   cmux-ip"                  podConnect validates Status.PodIP with netip.ParseAddr: a pod with no
+#                             usable address gets no ssh target rather than cmux@<anything>:2222.
+#
+# The dash-cut-on-metacharacter rows (cmux-meta, orca-meta) do NOT flip: the cut still yields
+# "cmux;rm" / "orca;X", and the segment rule still removes the runtime. That quirk is accepted as
+# the dash rule's honest cost — F-12 fixed the two interpolations and the two classification
+# decisions, not the segment cut itself.
 pod_name	label	image	pod_ip	expected_runtime	expected_ssh	expected_ws	note
 cmux-dev	cmux-dev	ghcr.io/syst-m/cmux:1.9.0	10.42.0.11	cmux	cmux@10.42.0.11:2222		the normal case
 orca-ml	orca-ml	ghcr.io/syst-m/orca:0.4.2	10.42.0.12	orca		http://orca-ml.ade-sandbox.svc.cluster.local:6768	the normal case
@@ -28,17 +47,17 @@ cmux-	cmux-	img:1	10.42.0.15	cmux	cmux@10.42.0.15:2222		trailing dash: the cut y
 orca-	orca-	img:1		orca		http://orca-.ade-sandbox.svc.cluster.local:6768	ws hostname built from a pod name that is only a dash (empty PodIP does not stop the orca branch)
 cmuxbox	cmuxbox	img:1	10.42.0.16				not the substring test: "cmuxbox" is not "cmux", so no runtime and no connect block
 oracled	oracled	img:1	10.42.0.17				"oracled" is not "orca" (the real-world neighbour of the orca runtime)
-CMUX-x	CMUX-x	img:1	10.42.0.18				case-sensitive: an upstream that labels with CMUX- loses the runtime AND the ssh endpoint it would otherwise advertise
+CMUX-x	CMUX-x	img:1	10.42.0.18	cmux	cmux@10.42.0.18:2222		WP27/F-12 flipped: the case decision is fold — CMUX-x folds to cmux-x and keeps the runtime and the ssh endpoint
 -	-	img:1	10.42.0.19				leading dash → the segment before the first dash is empty → no runtime
 cmuxbox2	cmuxbox2	img:1					no runtime, so no connect block either
-cmux-manager-web	cmux-manager-web	ghcr.io/syst-m/cmux-manager-web:59a36a8	10.42.0.20				the console's own pod, excluded by exact name (sessions.go:265)
-cmux-manager-web-2	cmux-manager-web-2	img:1	10.42.0.21	cmux	cmux@10.42.0.21:2222		quirk: the exclusion is exact-name only, so a second manager replica (a canary, a rollout straggler) is published to every caller as a cmux session with an ssh endpoint
+cmux-manager-web	cmux-manager-web	ghcr.io/syst-m/cmux-manager-web:59a36a8	10.42.0.20				the console's own pod, excluded by name (sessions.go managerName)
+cmux-manager-web-2	cmux-manager-web-2	img:1	10.42.0.21				WP27/F-12 flipped: the exclusion is prefix-aware, so a second manager replica (canary, rollout straggler) is excluded like the original instead of being published as a cmux session
 nolabel-cmux		registry.example/cmux-dev:v1	10.42.0.22	cmux	cmux@10.42.0.22:2222		image fallback path, reached only because the label is absent
 nolabel-manager		ghcr.io/syst-m/cmux-manager-web@sha256:5ce4a51e	10.42.0.23				the manager exclusion also applies to the image base, so an unlabelled manager pod is still excluded
-nolabel-CMUX		img:CMUX	10.42.0.24				the image fallback is case-sensitive too
+nolabel-CMUX		registry.example/CMUX:v1	10.42.0.24	cmux	cmux@10.42.0.24:2222		WP27/F-12 flipped: the case fold applies to the image base too, so the base CMUX classifies as cmux like the label path (the tag carries the version, as in the cmux-dev:v1 row)
 cmux-meta	cmux;rm -rf /	img:1	10.42.0.25				the cut is at the first dash, so the segment is "cmux;rm": a label with shell metacharacters after cmux loses the runtime AND the ssh endpoint
 orca-meta	orca;X	img:1	10.42.0.26				same rule: the segment "orca;X" is not "orca", so the ws URL disappears with the runtime
 weird;name	cmux	img:1	10.42.0.29	cmux	cmux@10.42.0.29:2222		for a labelled pod the label is the classifier input; the pod name never reaches the cmux ssh string
-orca-x;curl evil	orca-x	img:1	10.42.0.27	orca		http://orca-x;curl evil.ade-sandbox.svc.cluster.local:6768	the ws URL interpolates pod.Name unescaped (sessions.go:378): a pod name with a space and a semicolon becomes part of the URL the SPA renders for every caller
-cmux-ip"	cmux-ip	img:1	1.2.3.4"	cmux	cmux@1.2.3.4":2222		the ssh target interpolates Status.PodIP unescaped (sessions.go:373): a pod IP containing a quote survives into the string the SPA renders
+orca-x;curl evil	orca-x	img:1	10.42.0.27	orca			WP27/F-12 flipped: pod.Name fails the dnsNameish gate, so the ws URL is dropped instead of carrying a space and a semicolon into every caller's rendered URL
+cmux-ip"	cmux-ip	img:1	1.2.3.4"	cmux			WP27/F-12 flipped: Status.PodIP fails netip.ParseAddr, so the ssh target is dropped instead of carrying the quote into the rendered string
 cmux-../../etc	cmux-../../etc	img:1	10.42.0.28	cmux	cmux@10.42.0.28:2222		path metacharacters in the pod name; the classifier only looks at the segment before the first dash, so the traversal survives into the label-derived runtime name

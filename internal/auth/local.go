@@ -165,7 +165,10 @@ func LoadSecretData(data map[string][]byte) ([]LocalUser, error) {
 		return nil, fmt.Errorf("auth: local: Secret has no users.yaml/users.json and no "+
 			"admin-username+admin-password pair (secret %s)", DefaultLocalConfig().SecretName)
 	}
-	role := RoleAdmin
+	// F-06: least privilege is the default — an unset admin-role means read-only, and the manifests
+	// set `admin-role: admin` explicitly. (Same default the flat-pair path of the auth Secret gets
+	// on the token side in token.go's TokenStoreFromSecretData.)
+	role := RoleReadOnly
 	if r := string(data["admin-role"]); r != "" {
 		parsed, err := ParseRole(r)
 		if err != nil {
@@ -255,14 +258,34 @@ func (l *LocalUsers) AllowAttempt(username, ip string) bool {
 }
 
 // RecordFailure notes a failed attempt for the rate limiter.
+//
+// It also evicts globally: the attempts map is keyed "username|ip", so a caller rotating both —
+// one IP per attempt, or a spoofed X-Forwarded-For before the F-03 fix — grew it without bound.
+// Every recorded key is swept against the window and empty entries deleted, which bounds the map
+// to the pairs with at least one live failure: memory that tracks the attack surface instead of
+// the attacker's vocabulary.
 func (l *LocalUsers) RecordFailure(username, ip string) {
 	if l.cfg.MaxAttempts <= 0 {
 		return
 	}
 	key := strings.ToLower(username) + "|" + ip
 	l.mu.Lock()
-	l.attempts[key] = append(l.attempts[key], time.Now().UTC())
-	l.mu.Unlock()
+	defer l.mu.Unlock()
+	now := time.Now().UTC()
+	for k, times := range l.attempts {
+		kept := times[:0]
+		for _, t := range times {
+			if now.Sub(t) <= l.cfg.AttemptWindow {
+				kept = append(kept, t)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.attempts, k)
+		} else {
+			l.attempts[k] = kept
+		}
+	}
+	l.attempts[key] = append(l.attempts[key], now)
 }
 
 // ClearFailures resets the counter after a successful login.

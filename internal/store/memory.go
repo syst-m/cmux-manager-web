@@ -208,6 +208,14 @@ const DefaultPageSize = 50
 // scan into a request.
 const MaxPageSize = 1000
 
+// MaxAuditEvents caps the in-memory audit ring (the audit's F-08: MemoryAudit.Append grew the
+// slice forever, so every audited action pinned its event — and its DTO projections — on the
+// heap for the process's lifetime). Past the cap the oldest events drop, which is what a ring
+// buffer does: the v1.1 Postgres table is the durable history; this one only has to answer the
+// console's paginated reads. 10 000 is the report's figure — ample for a v1 process that never
+// writes the sink to disk.
+const MaxAuditEvents = 10000
+
 // AuditRepository is the audit-log surface (api.md §10). The record type is logx.AuditEvent because
 // that struct is documented as the one both sinks share: v1 writes it as a log line, v1.1 writes it
 // to Postgres, and a call site passes the same value to either.
@@ -242,6 +250,11 @@ func (a *MemoryAudit) Append(_ context.Context, ev logx.AuditEvent) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.events = append(a.events, ev)
+	// Drop the oldest events past the cap. Amortised: one slice copy per Append once the ring
+	// is full, dropping exactly the overflow.
+	if overflow := len(a.events) - MaxAuditEvents; overflow > 0 {
+		a.events = append(a.events[:0], a.events[overflow:]...)
+	}
 	return nil
 }
 
@@ -253,21 +266,38 @@ func (a *MemoryAudit) List(_ context.Context, q AuditQuery) ([]logx.AuditEvent, 
 	}
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	matching := make([]logx.AuditEvent, 0, len(a.events))
+	// F-08: count the matches first, then allocate the result at the page window's size — not at
+	// len(a.events), which made every read allocate the whole store and copy it into the page.
+	total := 0
+	for i := range a.events {
+		if matchAudit(a.events[i], q) {
+			total++
+		}
+	}
+	if offset >= total {
+		return []logx.AuditEvent{}, total, nil
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
+	// The window, pre-sized to the page: each match is placed at its own slot, so the matches
+	// before the offset are never copied into it at all.
+	matching := make([]logx.AuditEvent, end-offset)
+	n := 0
 	for i := len(a.events) - 1; i >= 0; i-- {
 		if !matchAudit(a.events[i], q) {
 			continue
 		}
-		matching = append(matching, a.events[i])
+		if n >= end {
+			break // the page is full; the window's bound is exact because total was counted above
+		}
+		if n >= offset {
+			matching[n-offset] = a.events[i]
+		}
+		n++
 	}
-	if offset >= len(matching) {
-		return []logx.AuditEvent{}, len(matching), nil
-	}
-	end := offset + limit
-	if end > len(matching) {
-		end = len(matching)
-	}
-	return matching[offset:end], len(matching), nil
+	return matching, total, nil
 }
 
 // matchAudit applies the filter set. An empty field in the query means "any".

@@ -115,9 +115,11 @@ type LoginState struct {
 }
 
 // NewOIDCRP builds the RP. A config with no CA bundle falls back to the system pool rather than
-// skipping verification; an unreadable bundle is a construction error surfaced by New, not a
-// silently weakened client.
-func NewOIDCRP(cfg OIDCConfig) *OIDCRP {
+// skipping verification; an unreadable bundle is a construction error surfaced by the return value,
+// not a silently weakened client (the audit's F-05: the error existed and was discarded, so a
+// configured-but-unreadable pin fell back to the system root pool indistinguishably from no pin
+// at all).
+func NewOIDCRP(cfg OIDCConfig) (*OIDCRP, error) {
 	rp := &OIDCRP{
 		cfg:      cfg,
 		client:   &http.Client{Timeout: 15 * time.Second},
@@ -125,12 +127,16 @@ func NewOIDCRP(cfg OIDCConfig) *OIDCRP {
 		stateTTL: 5 * time.Minute,
 	}
 	if cfg.CABundle != "" {
-		if pool, err := caPool(cfg.CABundle); err == nil && pool != nil {
+		pool, err := caPool(cfg.CABundle)
+		if err != nil {
+			return nil, fmt.Errorf("auth: oidc: building relying party: %w", err)
+		}
+		if pool != nil {
 			tlsCfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 			rp.client.Transport = &http.Transport{TLSClientConfig: tlsCfg, ForceAttemptHTTP2: true}
 		}
 	}
-	return rp
+	return rp, nil
 }
 
 // caPool loads the mounted bundle named by --oidc-ca. Exported behaviour: an empty path yields
@@ -329,15 +335,27 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 
 // Verify validates an ID token and returns its claims.
 //
-// M2 status: the JWT is parsed and its `iss`/`aud`/`exp` are checked against the config (the checks
-// api.md §2.2 calls the load-bearing ones), but the JWKS signature is not yet verified — M3 adds the
-// key fetch. The function signature is final so callers do not change when the verification lands.
+// The audit's F-01 interim: the signature is not yet verified against the JWKS — M3 adds the key
+// fetch — but the shape holes around it are closed. The algorithm must be one the issuer signs with
+// (RS256 or ES256: HS256 and alg:none are the classic downgrade pair), the signature segment must
+// be present, and `iss`/`exp` are mandatory claims rather than conditionally checked ones, so
+// omitting a claim fails it instead of skipping the check. Until the JWKS fetch lands, a correctly
+// shaped token with a wrong-but-allowlisted-alg signature still passes; that residual is F-01's
+// M3 half and is named in the WP27 report.
 func (rp *OIDCRP) Verify(ctx context.Context, idToken string) (*Claims, error) {
-	claims, err := decodeJWTPayload(idToken)
+	claims, alg, err := decodeJWTPayload(idToken)
 	if err != nil {
 		return nil, err
 	}
-	if claims.Issuer != "" && claims.Issuer != rp.cfg.Issuer {
+	switch alg {
+	case "RS256", "ES256":
+	default:
+		return nil, fmt.Errorf("auth: oidc: id_token alg %q is not in the allowlist [RS256 ES256]", alg)
+	}
+	if claims.Issuer == "" {
+		return nil, fmt.Errorf("auth: oidc: id_token has no iss claim")
+	}
+	if claims.Issuer != rp.cfg.Issuer {
 		return nil, fmt.Errorf("auth: oidc: issuer %q does not match configured %q",
 			claims.Issuer, rp.cfg.Issuer)
 	}
@@ -345,7 +363,10 @@ func (rp *OIDCRP) Verify(ctx context.Context, idToken string) (*Claims, error) {
 		return nil, fmt.Errorf("auth: oidc: audience %v does not include client_id %q",
 			claims.Audience, rp.cfg.ClientID)
 	}
-	if claims.ExpiresAt > 0 && time.Now().Unix() > claims.ExpiresAt {
+	if claims.ExpiresAt == 0 {
+		return nil, fmt.Errorf("auth: oidc: id_token has no exp claim")
+	}
+	if time.Now().Unix() > claims.ExpiresAt {
 		return nil, fmt.Errorf("auth: oidc: id_token expired")
 	}
 	if claims.Subject == "" {
@@ -381,29 +402,49 @@ func RoleFromGroups(groups []string) Role {
 	return RoleReadOnly
 }
 
-// decodeJWTPayload splits a compact JWS and decodes the payload segment. Signature verification is
-// deliberately not here (see Verify).
-func decodeJWTPayload(token string) (*Claims, error) {
+// decodeJWTPayload splits a compact JWS and decodes the payload segment, returning it alongside the
+// header's `alg`. Signature verification proper is deliberately not here (see Verify); what is here
+// is the F-01 structural floor: exactly three segments, a non-empty signature — the "alg:none"
+// token literally ships an empty one — and a header that names an algorithm at all.
+func decodeJWTPayload(token string) (*Claims, string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, fmt.Errorf("auth: oidc: malformed JWT (%d segments)", len(parts))
+		return nil, "", fmt.Errorf("auth: oidc: malformed JWT (%d segments)", len(parts))
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if parts[2] == "" {
+		return nil, "", fmt.Errorf("auth: oidc: id_token carries an empty signature")
+	}
+	head, err := decodeJWTSegment(parts[0])
 	if err != nil {
-		// Some IdPs emit padded base64url; accept that too rather than fail a valid token.
-		raw, err = base64.URLEncoding.DecodeString(parts[1])
-		if err != nil {
-			return nil, fmt.Errorf("auth: oidc: decode JWT payload: %w", err)
-		}
+		return nil, "", fmt.Errorf("auth: oidc: decode JWT header: %w", err)
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+	}
+	if err := json.Unmarshal(head, &hdr); err != nil {
+		return nil, "", fmt.Errorf("auth: oidc: parse JWT header: %w", err)
+	}
+	raw, err := decodeJWTSegment(parts[1])
+	if err != nil {
+		return nil, "", fmt.Errorf("auth: oidc: decode JWT payload: %w", err)
 	}
 	var claims Claims
 	if err := json.Unmarshal(raw, &claims); err != nil {
-		return nil, fmt.Errorf("auth: oidc: parse JWT payload: %w", err)
+		return nil, "", fmt.Errorf("auth: oidc: parse JWT payload: %w", err)
 	}
 	// No post-hoc `aud` normalisation any more: Audience.UnmarshalJSON covers the string and
 	// array spellings during the unmarshal itself (WP19 finding 1).
 	_ = json.Unmarshal(raw, &claims.Raw)
-	return &claims, nil
+	return &claims, hdr.Alg, nil
+}
+
+// decodeJWTSegment decodes one base64url segment. Some IdPs emit padded base64url; accept that too
+// rather than fail a valid token.
+func decodeJWTSegment(s string) ([]byte, error) {
+	if raw, err := base64.RawURLEncoding.DecodeString(s); err == nil {
+		return raw, nil
+	}
+	return base64.URLEncoding.DecodeString(s)
 }
 
 func contains(haystack []string, needle string) bool {

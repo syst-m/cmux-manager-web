@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"golang.org/x/net/http/httpguts"
+
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/metrics"
 )
@@ -55,11 +57,27 @@ func RequestID(r *http.Request) string {
 	return r.Header.Get(HeaderRequestID)
 }
 
+// maxRequestIDLen caps a client-supplied request id (the audit's F-09): the echo exists so a
+// caller that chose its own id can correlate its call, and 64 bytes covers any UUID or hex form
+// with room to spare. Over the cap the value is discarded and a fresh id minted.
+const maxRequestIDLen = 64
+
 // withRequestID mints the id, puts it on the context, and echoes it in the response header. It runs
 // before routing so every response — 200, 401, 404, 501 — carries one.
+//
+// F-09 fixes what may come back out. A client-supplied id used to be echoed verbatim, so any
+// caller could put arbitrary content — response splitting via CR/LF where a server is lax, log
+// injection via crafted text, megabyte-long values — into a response header the client's own
+// next request could bounce back. An incoming id is honoured only when it is at most
+// maxRequestIDLen bytes and httpguts.ValidHeaderFieldValue accepts it; anything else is replaced
+// by a minted id. The minted shape (`req_` + 8 hex) already satisfies both, so the echo path is
+// symmetric: what comes back out is always a well-formed request id.
 func withRequestID(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get(HeaderRequestID)
+		if len(id) > maxRequestIDLen || !httpguts.ValidHeaderFieldValue(id) {
+			id = ""
+		}
 		if id == "" {
 			id = newRequestID()
 		}
@@ -133,6 +151,9 @@ func withAccessLog(log *slog.Logger, next http.Handler) http.Handler {
 			slog.Int("bytes", rec.bytes),
 			slog.Float64("duration_ms", float64(time.Since(start).Microseconds())/1000),
 		}
+		// F-09: the access log carries the request id, which is what makes §6.1's correlation
+		// claim true — a log line, an audit row, and a client-side requestId are the same id.
+		fields = append(fields, slog.String("request_id", RequestID(r)))
 		if sub, ok := auth.SubjectFrom(r); ok {
 			fields = append(fields, slog.String("actor", sub.ID), slog.String("actor_mode", string(sub.Credential)))
 		}
