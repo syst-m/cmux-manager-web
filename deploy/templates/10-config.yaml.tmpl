@@ -56,7 +56,7 @@ data:
       local_enabled:   true        # bootstrap floor: works when freeidp is down
       oidc:
         issuer:        https://10.10.111.140
-        redirect_base: https://cmux-manager-web.ade-sandbox.svc
+        redirect_base: https://10.10.111.144
         scopes:        ["openid", "profile", "email"]
         # freeidp's discovery document reports issuer https://10.10.111.140 even when fetched
         # over in-cluster DNS, so the expected issuer MUST be the IP form. Validating the

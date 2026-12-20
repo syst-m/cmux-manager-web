@@ -813,9 +813,11 @@ spec:
     - cmux-manager-web.ade-sandbox.svc.cluster.local
     - cmux-manager-web.ade-sandbox
   ipAddresses:
-    - 10.10.111.143        # LB IP from pool serv-net — the address §12's freeidp
-                           # redirect_uri already uses. The .139 that was here is
-                           # cmux-dev-lb's address (verified 2026-12-18), not this app's.
+    - 10.10.111.144        # LB IP from pool serv-net, and the address the live Certificate
+                           # actually carries (verified 2026-12-20 against the cluster's
+                           # Certificate, not against this document). The .139 written here
+                           # first was cmux-dev-lb's address; the .143 that replaced it was
+                           # never this app's either — see §11.4.
 ```
 
 The `ipAddresses` entry cannot be known at authoring time — the IP is assigned by MetalLB after
@@ -1204,7 +1206,30 @@ you hit — the classic split-brain credential rotation. Same procedure for `oid
 
 ### 11.4 Rotate the OIDC client secret
 
-Two routes, both valid against this freeidp:
+**As of 2026-12-20 there is no `cmux-manager-web` client in this freeidp to rotate.** Verified
+against the database rather than against this document:
+
+```bash
+kubectl -n freeidp exec freeidp-pg-1 -c postgres -- psql -U postgres -d freeidp \
+  -Atc "select id from clients where id ilike '%cmux%' or id ilike '%manager%'"
+```
+
+Zero rows, out of 27 clients. The `redirect_uris` value this section carried —
+`https://10.10.111.143/oidc/callback` — matches nothing on the freeidp side on either the host or
+the path, and the `invalid_client` the app received at `/authorize` was correct behaviour rather
+than a bad credential: the row did not exist. The row freeidp will create, agreed with the freeidp
+session on 2026-12-20, is `client_type='public'`, `token_endpoint_auth_method='none'`,
+`consent_mode='explicit'`, `id_token_signed_response_alg='ES256'`, with `redirect_uris` set to
+`https://10.10.111.144/login/callback` and `https://cmux-manager-web.ade-sandbox.svc/login/callback`.
+It flips to `confidential` + `client_secret_basic` on 2026-12-23, pegged to the deploy of a build
+containing `1476dbc` — which v0.1.2 is, so the peg is already satisfied and the date is the
+binding constraint. Creating the row is blocked on freeidp's own admin path, not on a decision
+here: `/admin` needs a token carrying `freeidp.admin`, minting that token needs a client that
+already holds it, the only holder in this cluster is the public `freeidp-console` (so it cannot do
+a `client_credentials` grant), and `freeidp-admin` has never been bootstrapped here. Until that
+circle is broken, login from a browser cannot succeed no matter what this repo's config says.
+
+Two routes, both valid against this freeidp once the row exists:
 
 ```bash
 # Route 1: the CRD. Authoritative, survives a freeidp restart.
@@ -1217,7 +1242,9 @@ kubectl -n freeidp edit oauthclients.freeidp.io cmux-manager-web     # client_se
 # and TLS is self-signed, so this needs the CA.
 curl -sSk --cacert freeidp-ca.pem \
   -H 'Content-Type: application/json' \
-  -d '{"client_name":"cmux-manager-web","redirect_uris":["https://10.10.111.143/oidc/callback"],
+  -d '{"client_name":"cmux-manager-web",
+       "redirect_uris":["https://10.10.111.144/login/callback",
+                       "https://cmux-manager-web.ade-sandbox.svc/login/callback"],
        "token_endpoint_auth_method":"client_secret_basic","grant_types":["authorization_code","refresh_token"],
        "response_types":["code"]}' \
   https://10.10.111.140/register
