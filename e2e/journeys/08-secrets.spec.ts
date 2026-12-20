@@ -1,5 +1,5 @@
 /**
- * 08-secrets — the fingerprint ledger, and the reveal that cannot complete.
+ * 08-secrets — the fingerprint ledger, and the reveal that now completes.
  *
  * Secrets.tsx builds its table by fetching every session detail (Secrets.tsx:61, `ids.slice(0, 50)`),
  * walking each one's `secretRefs`, deduping on `session:name` and sorting by session then key. That
@@ -8,10 +8,14 @@
  * one table; if the projection, the dedupe, or the sort moves, the failure names which one.
  *
  * The reveal is the half the component tests get wrong by construction. Their stub answers
- * POST …/secrets/{key}:reveal with a value, so the revealed card and its countdown render. The real
- * handler is the M2 scaffold (internal/api/sessions.go:164 → 501), so the real page closes the dialog
- * and raises a toast carrying the error name instead. The leg asserts the dialog's contract (title,
- * the 8-character reason gate) and then the failure path the stub hides.
+ * POST …/secrets/{key}:reveal with a value, and the real handler was the M2 scaffold (501), so the real
+ * page closed the dialog and raised a toast carrying the error name instead — the revealed card, the one
+ * thing the page exists to show, never rendered outside a test. WP28 implemented the endpoint, so this leg
+ * now asserts both halves: the dialog's contract (title, the 8-character reason gate) *and* the card a
+ * successful reveal produces, with the value it carries checked against the endpoint's own body. The
+ * response's headers are part of the assertion because §12.1 makes them load-bearing — a revealed secret
+ * is `Cache-Control: no-store` and carries no ETag, so a cache cannot keep a copy of a secret the window
+ * has already closed.
  */
 
 import type { Locator } from '@playwright/test';
@@ -22,6 +26,15 @@ import { apiBody, callApi, open } from '../lib/session';
 interface SessionDetail {
   id: string;
   secretRefs?: { name: string; fingerprint: string; byteLength?: number; lastModified?: string }[];
+}
+
+/** POST …/secrets/{key}:reveal (api.md §12.1) — the body the revealed card renders from. */
+interface RevealBody {
+  revealed?: boolean;
+  key?: string;
+  value?: string;
+  revealedAt?: string;
+  expiresIn?: string;
 }
 
 /** The first ledger row — the pair the reveal tests operate on. */
@@ -67,7 +80,7 @@ test.describe('08-secrets', () => {
     );
   });
 
-  test('the reveal dialog gates on the reason, then reports the 501 the reveal endpoint returns', async ({ page }) => {
+  test('the reveal dialog gates on the reason, then renders the value the endpoint returns', async ({ page }) => {
     await open(page, '/secrets');
 
     await page.locator('table.table.stacks tbody tr td button.btn').first().click();
@@ -84,26 +97,42 @@ test.describe('08-secrets', () => {
     await reason.fill('rotating after node migration');
     await expect(dialog.locator('.hint')).toHaveCount(0);
 
-    // The endpoint, read directly: the M2 scaffold's 501 (sessions.go:164). The client's URL carries
-    // the `:reveal` verb, which Go's router registers as …/secrets/{key} (router.go:233-235).
-    const probe = await callApi<{ error?: { code?: string; message?: string } }>(
+    // The endpoint, read directly: the client's URL carries the `:reveal` verb, which Go's router
+    // registers as …/secrets/{key} (router.go:233-235). The 501 the old leg asserted here is gone, and
+    // what replaced it is asserted in full — including the two headers §12.1 requires of a response that
+    // carries a secret: no-store, and no ETag (writeJSON, not writeDTO, so a conditional GET can never
+    // replay a value the window has closed).
+    const probe = await callApi<RevealBody>(
       page.request,
       `/api/v1/sessions/${encodeURIComponent(row.session)}/secrets/${encodeURIComponent(row.name)}:reveal`,
       { method: 'POST', data: { reason: 'rotating after node migration' } },
     );
-    expect(probe.status).toBe(501);
-    expect(probe.body.error?.code).toBe('not_implemented');
+    expect(probe.status).toBe(200);
+    expect(probe.body.revealed).toBe(true);
+    expect(probe.body.key, 'the data key the Secret holds').toBeTruthy();
+    expect(probe.body.value).toBeTruthy();
+    expect(probe.body.expiresIn).toBeTruthy();
+    expect(probe.headers['cache-control']).toBe('no-store');
+    expect(probe.headers.etag, 'a revealed secret must not be cacheable').toBeUndefined();
 
-    // Confirm: the dialog closes (Secrets.tsx:109 clears `revealing` in the catch) and the failure
-    // surfaces as a toast whose text is errorName(err) — the error's code, not its message.
+    // Confirm: the dialog closes and the revealed card takes its place (Secrets.tsx:103 sets `revealed`
+    // from the response, :106 clears the dialog, :107 clears the reason). No toast — the toast is the
+    // catch's only output (Secrets.tsx:110), and this path has no error to report.
     await dialog.locator('.dialog-actions button.btn-primary').click();
     await expect(page.locator('.dialog[role="dialog"]')).toHaveCount(0);
-    await expect(page.locator('.toasts[role="status"] .toast-msg')).toHaveText('not_implemented');
+    await expect(page.locator('.toasts[role="status"]')).toHaveCount(0);
 
-    // The revealed card only renders from a 200, so it cannot exist here — the state the component
-    // test's stub produces and the real server never does.
-    await expect(page.locator('.card-head h3', { hasText: /^Revealed ·/ })).toHaveCount(0);
-    // The ledger is still intact after the failed reveal.
+    // The card the component test used to be the only place this rendered: heading naming the key the
+    // response returned and the row it came from, the value verbatim, and the countdown that blanks it.
+    const card = page.locator('.card', { has: page.locator('.card-head h3', { hasText: /^Revealed ·/ }) });
+    await expect(card).toHaveCount(1);
+    await expect(card.locator('.card-head h3').first()).toHaveText(
+      `Revealed · ${probe.body.key ?? row.name} on ${row.session}`,
+    );
+    await expect(card.locator('.access-row .v').first()).toHaveText(probe.body.value ?? '');
+    await expect(card.locator('.card-head .hint').last()).toHaveText(/blanks in \d+s/);
+
+    // The ledger is still intact after the reveal.
     await expect(page.locator('table.table.stacks tbody tr')).toHaveCount(secretLedger.length);
   });
 

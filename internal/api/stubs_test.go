@@ -6,7 +6,9 @@ package api
 // the session projections and the two Prometheus-proxy routes had never been hit by a test. This
 // file pins what those routes owe today so M3's body-filling breaks something visible when it lands:
 //
-//   - every stub answers 501 with the §1.3 envelope and the not_implemented code;
+//   - every remaining stub answers 501 with the §1.3 envelope and the not_implemented code — after
+//     WP28 filled the fifteen session routes, the two config writes and the user role write, that is
+//     the two query routes (no Collector on this fixture) and the three ws streams (WP29's);
 //   - /readyz is the one probe whose 503 path is load-bearing (unsynced informers);
 //   - the detail projection's every branch — the image tag/digest pair, the persistence survivors,
 //     the secret fingerprint, the volume claims and the runtime discriminator;
@@ -14,6 +16,10 @@ package api
 //   - the config surface against a cache that actually holds the ConfigMaps;
 //   - the query proxy's three error shapes (422 allowlist, degraded 200, plain fail) through the
 //     collector's Transport seam.
+//
+// The routes WP28 implemented are asserted in their own files (sessions_test.go, config_test.go,
+// users_test.go) rather than left here: a table of 501s cannot pin a route that no longer answers one,
+// and the brief's instruction was to delete the implemented rows and keep the test.
 
 import (
 	"encoding/json"
@@ -40,44 +46,25 @@ import (
 // lean one (router_test.go's newTestRouter: token auth + kube, no Store, no Issuer, no Local, no
 // Collector, no OIDC) so each row's 501 comes from the stub itself and not from a missing
 // dependency — the same dependency set that makes the implemented routes answer.
+//
+// WP28 removed the fifteen sessions.go rows, the two config.go write rows and the users.go role row
+// from this table: those handlers are implemented now, so a 501 assertion about them would be an
+// assertion about a body the package no longer has. What is left is the two query routes (their 501 is
+// the `deps.Collector == nil` branch, which is why the lean fixture still reaches it) and the three
+// ws.go streams, which are WP29's. The login routes are absent for the mirror reason they always were:
+// they are implemented (login.go says so at the top), so GET /login 302s off an unconfigured issuer and
+// POST /api/v1/login/local rejects credentials — TestConfigSurface pins the latter.
 func TestNotImplementedStubs(t *testing.T) {
 	router, token := newTestRouter(t)
 
 	stubs := []struct{ method, path string }{
-		// sessions.go — the fifteen routes api.md §4.3-§6.2 declares and M3 fills.
-		{"GET", "/api/v1/sessions/sess-x/events"},
-		{"GET", "/api/v1/sessions/sess-x/containers"},
-		{"GET", "/api/v1/sessions/sess-x/stats"},
-		{"GET", "/api/v1/sessions/sess-x/metrics"},
-		{"GET", "/api/v1/sessions/sess-x/connect"},
-		{"GET", "/api/v1/sessions/sess-x/drift"},
-		{"GET", "/api/v1/sessions/sess-x/config"},
-		{"GET", "/api/v1/sessions/sess-x/logs"},
-		{"POST", "/api/v1/sessions/sess-x/restart"},
-		{"POST", "/api/v1/sessions/sess-x/rollout"},
-		{"POST", "/api/v1/sessions/sess-x/scale"},
-		{"GET", "/api/v1/sessions/sess-x/keys"},
-		{"PUT", "/api/v1/sessions/sess-x/keys/authorized"},
-		{"POST", "/api/v1/sessions/sess-x/keys/host:regenerate"},
-		{"POST", "/api/v1/sessions/sess-x/secrets/api:reveal"},
-		// users.go — the one mutation v1 cannot do in place (§9.2). The user list is *not* here:
-		// auth.New always builds a LocalUsers, so GET /api/v1/users answers 200 even on this lean
-		// fixture (asserted in TestConfigSurface).
-		{"PUT", "/api/v1/users/tester/role"},
-		// query.go — an unwired proxy is §11.3's "broken proxy" … 501 until M3 wires one. The
-		// login routes are absent from this table for the mirror reason: they are implemented
-		// (login.go says so at the top), so GET /login 302s off an unconfigured issuer and
-		// POST /api/v1/login/local rejects credentials — TestConfigSurface pins the latter.
+		// query.go — an unwired proxy is §11.3's "broken proxy" … 501 until M3 wires one.
 		{"GET", "/api/v1/query?query=up"},
 		{"GET", "/api/v1/query_range?query=up&start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z"},
-		// ws.go — the three streams await M3's pumps.
+		// ws.go — the three streams await WP29's pumps.
 		{"GET", "/api/v1/ws/live"},
 		{"GET", "/api/v1/ws/logs"},
 		{"GET", "/api/v1/ws/exec"},
-		// config.go — the two writes are 501 in every dependency configuration (unconditional
-		// stub); the four reads depend on the store and are asserted in TestConfigSurface.
-		{"PUT", "/api/v1/config/env/TZ"},
-		{"PUT", "/api/v1/config/files/claude-settings.json"},
 	}
 
 	for _, s := range stubs {
