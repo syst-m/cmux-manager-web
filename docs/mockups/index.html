@@ -11,7 +11,7 @@
         it cannot drift from the file it represents. Each frame renders in the
         theme its own file declares, so the toggle in this page's head restyles
         the review surface only, not the thumbnails.
-     2. The `../e2e/artifacts/*.png` tiles are <img> tags pointing at files that
+     2. The `../../e2e/artifacts/*.png` tiles are <img> tags pointing at files that
         do not exist yet — WP23 is producing them this wave. A broken image here
         is a known-pending artifact; a *missing* tile (no <img>, no row) would be
         a bug, because the list below is the contract for what must arrive. The
@@ -389,25 +389,63 @@
   <div class="page-head"><h2 style="font-size:var(--fs-lg)">As built</h2></div>
   <p class="note" style="margin-bottom:var(--s-4)">
     Screenshots of the running app, from WP23's Playwright layer — the third thing to compare the
-    mockups against. Every tile below is an <span class="mono">&lt;img&gt;</span> whose file has
-    not landed yet; they are marked pending rather than hidden, and the list is the contract for
-    what must arrive. Note that <span class="mono">e2e/playwright.config.ts</span> defines one
-    project, <span class="mono">chromium</span> at Desktop Chrome's viewport, so the two mobile
-    tiles have no journey that would produce them — that gap is WP23's to close, not a missing file.
+    mockups against. The set has since landed: <span class="mono">e2e/artifacts/</span> holds 32
+    PNGs, 16 routes rendered at both the desktop (1440) and mobile (390) viewports. The tiles below
+    name the files that exist and link them directly.
+  </p>
+  <p class="note" style="margin-bottom:var(--s-4)">
+    Two corrections to the first version of this grid, which listed twelve names before any
+    artifact existed. <span class="mono">config-keys-desktop.png</span> shipped as
+    <span class="mono">config-desktop.png</span>, and the three tiles it called
+    <span class="mono">machine-detail</span>, <span class="mono">logs</span> and
+    <span class="mono">terminal</span> shipped keyed by machine —
+    <span class="mono">machines-cmux-dev-0-desktop.png</span>,
+    <span class="mono">machines-cmux-api-2-logs-desktop.png</span>,
+    <span class="mono">machines-cmux-dev-0-terminal-desktop.png</span> — because the journeys
+    render one screenshot per fixture machine rather than one per screen. The
+    <span class="mono">login-desktop.png</span> tile is dropped rather than renamed, because no
+    login screenshot exists and none can be produced today: matrix
+    <span class="mono">G4</span> records that the login form is unreachable in a browser in every
+    auth mode except <span class="mono">off</span>, since <span class="mono">internal/auth</span>
+    answers a logged-out browser with the OIDC redirect. That makes login the one screen still
+    unrendered in every medium — <span class="mono">ux.md:47</span> lists five screens with no
+    mockup, and the artifact set has since supplied a rendering for the other four (Machines,
+    Secrets, Audit, Settings). Closing it needs the second harness profile G4 names, not a
+    screenshot.
   </p>
   <div class="tiles">
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/login-desktop.png" alt="Running app — login, desktop viewport"></div><figcaption>login-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/overview-desktop.png" alt="Running app — overview, desktop viewport"></div><figcaption>overview-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/machines-desktop.png" alt="Running app — machines list, desktop viewport"></div><figcaption>machines-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/machine-detail-desktop.png" alt="Running app — machine detail, desktop viewport"></div><figcaption>machine-detail-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/logs-desktop.png" alt="Running app — logs, desktop viewport"></div><figcaption>logs-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/terminal-desktop.png" alt="Running app — terminal, desktop viewport"></div><figcaption>terminal-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/config-keys-desktop.png" alt="Running app — config and keys, desktop viewport"></div><figcaption>config-keys-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/secrets-desktop.png" alt="Running app — secrets, desktop viewport"></div><figcaption>secrets-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/audit-desktop.png" alt="Running app — audit log, desktop viewport"></div><figcaption>audit-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/settings-desktop.png" alt="Running app — settings, desktop viewport"></div><figcaption>settings-desktop.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/overview-mobile.png" alt="Running app — overview, mobile viewport"></div><figcaption>overview-mobile.png</figcaption></figure>
-    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/attention-mobile.png" alt="Running app — needs attention, mobile viewport"></div><figcaption>attention-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/overview-desktop.png" alt="Running app — overview, desktop viewport"></div><figcaption>overview-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/overview-mobile.png" alt="Running app — overview, mobile viewport"></div><figcaption>overview-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-desktop.png" alt="Running app — machines list, desktop viewport"></div><figcaption>machines-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-mobile.png" alt="Running app — machines list, mobile viewport"></div><figcaption>machines-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-dev-0-desktop.png" alt="Running app — machine detail (cmux-dev-0), desktop viewport"></div><figcaption>machines-cmux-dev-0-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-dev-0-mobile.png" alt="Running app — machine detail (cmux-dev-0), mobile viewport"></div><figcaption>machines-cmux-dev-0-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-logs-desktop.png" alt="Running app — logs (cmux-api-2), desktop viewport"></div><figcaption>machines-cmux-api-2-logs-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-logs-mobile.png" alt="Running app — logs (cmux-api-2), mobile viewport"></div><figcaption>machines-cmux-api-2-logs-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-dev-0-terminal-desktop.png" alt="Running app — terminal (cmux-dev-0), desktop viewport"></div><figcaption>machines-cmux-dev-0-terminal-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-dev-0-terminal-mobile.png" alt="Running app — terminal (cmux-dev-0), mobile viewport"></div><figcaption>machines-cmux-dev-0-terminal-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/config-desktop.png" alt="Running app — config and keys, desktop viewport"></div><figcaption>config-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/config-mobile.png" alt="Running app — config and keys, mobile viewport"></div><figcaption>config-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/secrets-desktop.png" alt="Running app — secrets, desktop viewport"></div><figcaption>secrets-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/secrets-mobile.png" alt="Running app — secrets, mobile viewport"></div><figcaption>secrets-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/audit-desktop.png" alt="Running app — audit log, desktop viewport"></div><figcaption>audit-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/audit-mobile.png" alt="Running app — audit log, mobile viewport"></div><figcaption>audit-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/settings-desktop.png" alt="Running app — settings, desktop viewport"></div><figcaption>settings-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/settings-mobile.png" alt="Running app — settings, mobile viewport"></div><figcaption>settings-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/attention-desktop.png" alt="Running app — needs attention, desktop viewport"></div><figcaption>attention-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/attention-mobile.png" alt="Running app — needs attention, mobile viewport"></div><figcaption>attention-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-web-1-desktop.png" alt="Running app — machine detail (cmux-web-1), desktop viewport"></div><figcaption>machines-cmux-web-1-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-web-1-mobile.png" alt="Running app — machine detail (cmux-web-1), mobile viewport"></div><figcaption>machines-cmux-web-1-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-web-1-terminal-desktop.png" alt="Running app — terminal (cmux-web-1), desktop viewport"></div><figcaption>machines-cmux-web-1-terminal-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-web-1-terminal-mobile.png" alt="Running app — terminal (cmux-web-1), mobile viewport"></div><figcaption>machines-cmux-web-1-terminal-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-desktop.png" alt="Running app — machine detail (cmux-api-2), desktop viewport"></div><figcaption>machines-cmux-api-2-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-mobile.png" alt="Running app — machine detail (cmux-api-2), mobile viewport"></div><figcaption>machines-cmux-api-2-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-terminal-desktop.png" alt="Running app — terminal (cmux-api-2), desktop viewport"></div><figcaption>machines-cmux-api-2-terminal-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-cmux-api-2-terminal-mobile.png" alt="Running app — terminal (cmux-api-2), mobile viewport"></div><figcaption>machines-cmux-api-2-terminal-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-orca-ml-0-desktop.png" alt="Running app — machine detail (orca-ml-0), desktop viewport"></div><figcaption>machines-orca-ml-0-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-orca-ml-0-mobile.png" alt="Running app — machine detail (orca-ml-0), mobile viewport"></div><figcaption>machines-orca-ml-0-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-orca-ml-0-terminal-desktop.png" alt="Running app — terminal (orca-ml-0), desktop viewport"></div><figcaption>machines-orca-ml-0-terminal-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../../e2e/artifacts/machines-orca-ml-0-terminal-mobile.png" alt="Running app — terminal (orca-ml-0), mobile viewport"></div><figcaption>machines-orca-ml-0-terminal-mobile.png</figcaption></figure>
   </div>
 
   <hr class="sep">
