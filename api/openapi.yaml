@@ -8,6 +8,8 @@
 # Conventions encoded here:
 #   §1.2  timestamps are RFC 3339 UTC strings; quantities are Kubernetes quantity strings.
 #   §1.3  one error envelope — components.schemas.Error, x-error-codes at root.
+#   §1.3  response headers live in components.headers; RequestID is the one declared
+#         there and it is on every response the router writes.
 #   §1.4  cursor pagination — components.parameters.Limit / Cursor.
 #   §1.5  weak ETag + If-None-Match/304 on cacheable GETs; If-Match on ETag'd writes.
 #   §1.6  ?watch=true — components.parameters.Watch, on app-group read endpoints.
@@ -43,12 +45,22 @@ x-route-groups:
   description: >-
     §2.1 — a table of route groups, not one global middleware. The /api/v1/*
     probe mirrors exist so the SPA can read health before login and scripts have
-    one base path; they serve the same handlers and are declared open here.
-    --auth / --auth-metrics take oidc | local | both | off; unset or invalid is a
-    startup error.
+    one base path; they serve the same handlers and are declared open here. The
+    three login routes are open for the same structural reason: a route behind
+    the gate cannot authenticate anyone, and the flow each one belongs to is the
+    flow that produces the credential the gate then checks. --auth /
+    --auth-metrics take oidc | local | both | off; unset or invalid is a startup
+    error.
   groups:
     - name: open
-      paths: ["/healthz", "/readyz", "/api/v1/healthz", "/api/v1/readyz"]
+      paths:
+        - "/healthz"
+        - "/readyz"
+        - "/api/v1/healthz"
+        - "/api/v1/readyz"
+        - "/login"
+        - "/login/callback"
+        - "/api/v1/login/local"
       gate: none
       flag: null
       note: distroless image has no shell — probes carry no Authorization header.
@@ -62,8 +74,17 @@ x-route-groups:
       flag: "--auth"
 
 x-error-codes:
-  description: §1.3 — code is stable and machine-readable; the SPA switches on it, never on message.
+  description: >-
+    §1.3 — code is stable and machine-readable; the SPA switches on it, never on
+    message. WP31 added the two codes the handlers emit that this table omitted:
+    invalid_request (400), which is by count the most-emitted code in
+    internal/api, and not_implemented (501), the M2 scaffold's stub body that
+    response.go itself flagged as a spec gap. The 500 row carries F-10's rule:
+    the message is the fixed string "internal error" and the detail goes to the
+    server-side log under the requestId, because a kube or collector failure
+    used to hand a read-only caller the server's internal topology.
   codes:
+    invalid_request: {http: 400, meaning: "Malformed, empty, or oversized request body; bad query parameter"}
     unauthenticated: {http: 401, meaning: "No/invalid credentials (§2.6)"}
     forbidden: {http: 403, meaning: "Authenticated, insufficient role"}
     not_found: {http: 404, meaning: "Unknown resource"}
@@ -73,7 +94,8 @@ x-error-codes:
     rate_limited: {http: 429, meaning: "§14 — Retry-After header present"}
     dry_run_required: {http: 428, meaning: "Mutating call refused without explicit confirmation"}
     metrics_unavailable: {http: 503, meaning: "Proxy itself broken — only /api/v1/query* (§11.3)"}
-    internal: {http: 500, meaning: "Catch-all"}
+    internal: {http: 500, meaning: "Catch-all. Message is the fixed string \"internal error\" (F-10); the detail is logged server-side under the requestId, never returned."}
+    not_implemented: {http: 501, meaning: "Declared route with no handler body yet (M2 scaffold marker)"}
 
 x-asyncapi-conventions:
   description: >-
@@ -188,16 +210,36 @@ paths:
         §3 endpoint index; included so the auth flow is part of the contract.
       x-index-row: null
       x-source: "docs/api.md §2.2"
-      x-auth-group: app
+      x-auth-group: open
       x-version: v1
       tags: [Auth]
       security: []
-      parameters: []
+      # WP31/F-02: this operation declared `parameters: []` while the handler had always read a
+      # `returnTo` query parameter and stored it verbatim in the login state — so the parameter the
+      # whole flow is aimed by existed in the code and not in the contract. Declared here with the
+      # validation WP27's F-02 added (internal/api/login.go's sanitizeReturnTo).
+      parameters:
+        - name: returnTo
+          in: query
+          required: false
+          schema: {type: string}
+          description: >-
+            Root-relative path to land on once login completes; defaults to "/".
+            Validated before it reaches the state: must start with exactly one
+            "/", must not be the protocol-relative "//host" form, must contain no
+            backslash (a browser reads it as "/"), and no control character — and
+            it must match a path in the auth route table, where "{…}" and a
+            trailing "*" are wildcards over non-empty segments. Anything failing
+            those checks falls back to "/" rather than erroring, so the parameter
+            is never rejected, only redirected home. The consequence of that last
+            rule: an SPA deep link (/sessions, /settings) is not a route-table
+            path, so a returnTo naming one also lands on "/".
       responses:
         "302":
           description: Redirect to /authorize.
           headers:
             Location: {schema: {type: string}}
+            RequestID: {$ref: "#/components/headers/RequestID"}
 
   /login/callback:
     get:
@@ -206,10 +248,12 @@ paths:
       description: >-
         §2.2. Exchanges the code server-side (token exchange never reaches the
         browser), validates iss/aud against the IP-form issuer, maps claims to
-        roles, sets cmxweb_session. Not in the §3 endpoint index.
+        roles, sets cmxweb_session. The Location is the returnTo the /login call
+        carried — already sanitized, so it is always root-relative — never a value
+        read back off this request. Not in the §3 endpoint index.
       x-index-row: null
       x-source: "docs/api.md §2.2"
-      x-auth-group: app
+      x-auth-group: open
       x-version: v1
       tags: [Auth]
       security: []
@@ -222,6 +266,13 @@ paths:
           headers:
             Location: {schema: {type: string}}
             Set-Cookie: {schema: {type: string}, description: "cmxweb_session — HttpOnly, Secure, SameSite=Lax."}
+            RequestID: {$ref: "#/components/headers/RequestID"}
+        # WP31: the handler answers 400 invalid_request when either parameter is
+        # present-but-empty. Both are declared required above, so this is the
+        # contract's own required-ness being enforced rather than a new case.
+        "400":
+          description: Missing code or state (invalid_request).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "401":
           description: Failed exchange or state validation.
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
@@ -234,10 +285,14 @@ paths:
         §2.3. bcrypt against Secret cmux-manager-web-credentials (assumed name) —
         the always-working floor when freeidp is down. Failed attempts are
         rate-limited per (username, IP). Not in the §3 endpoint index; the only
-        JSON auth endpoint defined in the doc.
+        JSON auth endpoint defined in the doc. The IP half of that key is the
+        peer address; X-Forwarded-For is consulted only when the direct peer is
+        inside a configured trusted-proxy CIDR, and with no proxies configured it
+        is never trusted (F-03) — so a spoofed XFF cannot rotate the bucket an
+        attacker is filling. The request body is read to at most 1 MiB.
       x-index-row: null
       x-source: "docs/api.md §2.3"
-      x-auth-group: app
+      x-auth-group: open
       x-version: v1
       tags: [Auth]
       security: []
@@ -249,14 +304,24 @@ paths:
       responses:
         "200":
           description: Authenticated; session cookie set.
+          headers:
+            RequestID: {$ref: "#/components/headers/RequestID"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/LoginResult"}
+        # WP31: a body that is empty, oversized, or not the declared JSON is 400
+        # invalid_request — the decode failure, distinct from a bad password.
+        "400":
+          description: Undecodable or empty JSON body (invalid_request).
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "401":
           description: Bad credentials.
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "429":
           description: Rate limited per (username, IP) — §14.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        "501":
+          description: No session store configured (not_implemented).
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
 
   # ── app group: meta ───────────────────────────────────────────────────────
@@ -312,6 +377,7 @@ paths:
           description: Paginated session summaries.
           headers:
             ETag: {schema: {type: string}}
+            RequestID: {$ref: "#/components/headers/RequestID"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/SessionList"}
@@ -344,6 +410,7 @@ paths:
           description: Full session detail.
           headers:
             ETag: {schema: {type: string}}
+            RequestID: {$ref: "#/components/headers/RequestID"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/SessionDetail"}
@@ -1367,7 +1434,19 @@ paths:
       description: >-
         §10. Every lifecycle action, key op, config write, role change, lease
         op, secret reveal, and exec attach/detach lands here. requestId correlates
-        with the error envelope (§1.3) and app logs.
+        with the error envelope (§1.3) and app logs. F-07 made the "every" structural
+        rather than a handler's good intention: the router wraps every write-method
+        row, so a handler that staged an audit event has it committed once the
+        handler returns, and a successful write that staged none gets one generic
+        row built from the request. A write the handler rejected — 400, 401, 404,
+        409, 501 — stages nothing and produces no event, which is the rule the
+        handler-side call sites always argued for ("the mutation has actually
+        happened"), now enforced at the row instead of trusted at the call site.
+        The action vocabulary is "<resource>.<verb>" — session.scale, lease.issue,
+        auth.token.create. The generic router-derived row is the one place that
+        deviates: it is derived mechanically from the path, so it reads
+        "sessions.restart" where the authored names are singular. Flagged in WP31's
+        report rather than resolved here, since fixing it is a Go change.
       x-index-row: 33
       x-auth-group: app
       x-role: admin
@@ -1397,6 +1476,8 @@ paths:
       responses:
         "200":
           description: Audit entries, newest first (§10).
+          headers:
+            RequestID: {$ref: "#/components/headers/RequestID"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/AuditListResponse"}
@@ -1712,6 +1793,28 @@ components:
         §2.4 — API token, stored hashed, with owner, role, optional expiry.
         Authorizes identically to a cookie session; own rate-limit buckets.
 
+  headers:
+
+    # §1.3 / F-09 (WP27) — the single declaration of the correlation-id response
+    # header. Every response the router writes carries it, including 302, 304 and
+    # 500; the header exists so a *successful* response is correlatable too, the
+    # body's requestId being what a client that got an error reads.
+    RequestID:
+      schema: {type: string, example: "req_01JH2Z7C", maxLength: 64}
+      description: >-
+        X-Cmxweb-Request-Id — the id §1.3 puts in the error body, echoed as a
+        header. Minted per request as "req_" plus 8 hex characters. A client may
+        send its own value on the request and have it echoed, but only when it is
+        at most 64 bytes and is a valid HTTP header field value (RFC 9110's
+        field-value grammar) — F-09. A value over the cap, or one carrying CR/LF
+        or any octet a header field cannot hold, is discarded and a fresh id is
+        minted rather than echoed, so what comes back out is always a well-formed
+        request id and a caller cannot bounce its own next request's header back at
+        it as arbitrary content. The 64-byte cap admits any UUID or hex form with
+        room to spare. The X-Cmxweb- prefix is what marks the header as this app's
+        to a proxy or a scanner; the name is declared once, in internal/auth, and
+        internal/api aliases it.
+
   parameters:
 
     # path params
@@ -1828,6 +1931,15 @@ components:
       description: >-
         One shape everywhere. details is per-code and redacted server-side — an
         error echoing a rejected PUT body echoes the fingerprint, not the value.
+        F-10 fixed what the 500 branch says: its message is the fixed string
+        "internal error" and the underlying error is filed in the server log under
+        the requestId this body already quotes, because the branch used to pass any
+        error's text through verbatim and so handed a read-only caller the server's
+        internal topology — informer paths, the upstream Prometheus URL — from a
+        class of failure the caller cannot act on. The auth classes (401/403/404)
+        still pass their text through. Every field below is present on a real
+        response; the shared writer serialises them all, and code falls back to
+        "internal" when a caller leaves it empty.
       required: [error]
       properties:
         error:
@@ -1867,7 +1979,18 @@ components:
 
     SessionListConnect:
       type: object
-      description: Inlined in the list deliberately (§4.1) — ssh is null for orca sessions, ws is null for cmux sessions.
+      description: >-
+        Inlined in the list deliberately (§4.1) — ssh is null for orca
+        sessions, ws is null for cmux sessions. F-12 added a second reason
+        either half is absent: both values are cluster data the API server
+        hands back and the response writes straight back out, so each is
+        validated before use. A Pod whose address does not parse gets no ssh
+        endpoint rather than an endpoint built from whatever string the cache
+        held, and the ws URL is built only from a name and namespace that are
+        both in the DNS-label character set — a forged name carrying a ";", a
+        quote or a space would otherwise reshape the host every caller renders.
+        A value that fails validation drops that half of the pair, exactly as
+        an absent address already did; the pair itself stays optional.
       properties:
         ssh: {type: ["string", "null"], example: "cmux@10.10.111.139:2222"}
         ws: {type: ["string", "null"], example: "http://orca-dev-0.orca-dev.ade-sandbox.svc.cluster.local:6768"}
@@ -1877,7 +2000,19 @@ components:
       required: [id, runtime, state, ready, restarts, drift]
       properties:
         id: {type: string}
-        runtime: {type: string, description: "Session runtime — cmux or orca."}
+        runtime:
+          type: string
+          description: >-
+            Session runtime — cmux or orca, read from the app.kubernetes.io/name
+            label's leading segment (the image is the fallback only for a pod with
+            no name label at all). F-12 settled two cases the classifier left
+            open: the name is case-folded first, so CMUX-x classifies as cmux
+            rather than being rejected, and the manager's own pod is excluded by
+            prefix, so cmux-manager-web-2 is the manager and not a cmux machine.
+            A pod that classifies as neither — the manager pod, a pod whose name
+            yields no runtime token — carries "" here; the field is required and
+            always present, so an unclassified pod is an empty string rather than
+            an absent field.
         state: {type: string, description: Pod state (running, pending, terminated, …).}
         ready: {type: boolean}
         readyContainers: {type: integer}
