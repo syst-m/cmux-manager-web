@@ -28,6 +28,12 @@ and `plan.md` lists JWKS verification as an M3 deliverable.
   not have: a correctly-shaped RS256 token whose signature does not match the key must now be
   **rejected**.
 - `pen/2026-12-20-cmux-manager-web/proofs/last-run.txt` — re-capture it from your run.
+- `pen/2026-12-20-cmux-manager-web/proofs/harness_test.go` — **added to this list at merge time.**
+  WP30 edited it (19 lines) without being told to, disclosed it as an ownership exception, and was
+  right to: `run.sh` runs every proof and this package's DoD requires `PROOFS_OK`, so once an
+  unsigned token stopped verifying, F-02's proof — which chained one — could not stay as written.
+  No other wave-11 brief claims the file. The brief's original list was short one file, not the
+  agent's discipline short one line.
 
 ## You do not touch
 

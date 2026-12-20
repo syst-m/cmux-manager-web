@@ -14,6 +14,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp-hacker-man` | `2c55ee4` | `f152b38` |
 | `wp27-pen-remediation` | `b9361be` | fast-forward, `b9361be` is main |
 | `wp31-contract` | `d5ed751` | `a16e1c1` |
+| `wp30-jwks` | `f76947a` | `6b6a479` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
