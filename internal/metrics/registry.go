@@ -32,8 +32,12 @@ func mustRegister(cs ...prometheus.Collector) {
 	}
 }
 
-// StatusClass reduces an HTTP status code to the observability.md §1.2 label value: "2xx",
-// "4xx", "5xx". 304 is a 2xx for alerting purposes (the request succeeded).
+// StatusClass reduces an HTTP status code to the observability.md §1.2 label value: one of "1xx",
+// "2xx", "3xx", "4xx", "5xx". §1.2's decision is "`status_class`, not `status`. `500` and `503`
+// behave identically for alerting; `404` and `400` do not need separate series." — the label is the
+// hundred, so a 304 is a 3xx, which is what the switch below returns. The comment used to read "304
+// is a 2xx for alerting purposes (the request succeeded)"; the docstring was the side that drifted
+// and registry_test.go pins the shipped class.
 func StatusClass(status int) string {
 	switch {
 	case status >= 100 && status < 200:

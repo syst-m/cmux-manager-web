@@ -258,26 +258,42 @@ func (r *Router) sessionDetail(pod *corev1.Pod) dto.SessionDetail {
 	return out
 }
 
-// podRuntime answers "cmux or orca" the way data-flow.md §3's table says to: the
-// app.kubernetes.io/name label, with the container image as the discriminator when the label is
-// absent. The image is the honest source — data-flow.md names it "the discriminator" — so it is
-// consulted first when it names a runtime, and the label is the fallback.
+// labelRuntime is the documented session vocabulary for the app.kubernetes.io/name label: the two
+// values deployment.md §6.1 and internal/kube's session selector put on a machine pod (cmux-dev,
+// orca-dev), plus the bare runtime names. It is a lookup and not a substring test on purpose — the
+// same namespace holds the manager's own pods under cmux-manager-web, and a substring read of
+// "cmux" classifies the manager as one of the machines it manages.
+var labelRuntime = map[string]string{
+	"cmux-dev": "cmux",
+	"orca-dev": "orca",
+	"cmux":     "cmux",
+	"orca":     "orca",
+}
+
+// podRuntime answers "cmux or orca" the way data-flow.md §3's table orders it: the
+// app.kubernetes.io/name label first, matched exactly against labelRuntime, and the container image
+// only as the fallback for a pod that carries no name label at all. The label comes first because it
+// is what the kube cache's session selector matches on, and the image alone cannot separate a
+// session from the manager's own pod — both images begin with the same word.
 func podRuntime(pod *corev1.Pod) string {
-	if image := firstImage(pod); image != "" {
-		base := image
-		if i := strings.LastIndex(base, "/"); i >= 0 {
-			base = base[i+1:]
-		}
-		base = strings.SplitN(base, ":", 2)[0]
-		for _, runtime := range []string{"cmux", "orca"} {
-			if strings.HasPrefix(base, runtime) {
-				return runtime
-			}
-		}
+	name, labelled := pod.Labels["app.kubernetes.io/name"]
+	if runtime, ok := labelRuntime[name]; ok {
+		return runtime
 	}
-	name := pod.Labels["app.kubernetes.io/name"]
+	if labelled {
+		return ""
+	}
+	image := firstImage(pod)
+	if image == "" {
+		return ""
+	}
+	base := image
+	if i := strings.LastIndex(base, "/"); i >= 0 {
+		base = base[i+1:]
+	}
+	base = strings.SplitN(base, ":", 2)[0]
 	for _, runtime := range []string{"cmux", "orca"} {
-		if strings.Contains(name, runtime) {
+		if strings.HasPrefix(base, runtime) {
 			return runtime
 		}
 	}

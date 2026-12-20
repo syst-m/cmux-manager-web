@@ -11,9 +11,14 @@ package metrics
 // a bug that only shows up as an empty panel in a dashboard three weeks later.
 
 import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -27,12 +32,13 @@ import (
 // catch the group constants drifting away from the doc.
 var documentedRouteGroups = []string{"app", "metrics", "open"}
 
-// statusClassForNotModified is the one status class where the implementation and its own docstring
-// disagree. registry.go's comment on StatusClass says: `304 is a 2xx for alerting purposes (the
-// request succeeded)`, and the switch below it returns "3xx" for it, because 304 is neither < 300
-// nor caught by the 2xx arm. The read path answers 304 constantly (api.md §1.5's If-None-Match), so
-// this is not an edge case. The test pins the shipped behaviour and names the line; FOLLOW-UPS asks
-// for the one-line fix, at which point this constant becomes "2xx" and the comment stops lying.
+// statusClassForNotModified is the status the implementation and its own docstring used to disagree
+// about. registry.go's comment on StatusClass said `304 is a 2xx for alerting purposes (the request
+// succeeded)` while the switch answers "3xx", because 304 is neither < 300 nor caught by the 2xx
+// arm. The read path answers 304 constantly (api.md §1.5's If-None-Match), so it was not an edge
+// case. WP21 settled it: observability.md §1.2 defines the label as the status class, the switch is
+// the class, and the docstring is the side that moved — the constant stays "3xx" and
+// TestStatusClassDocstringMatchesTheSwitch keeps the two files from drifting apart again.
 const statusClassForNotModified = "3xx"
 
 func TestStatusClass(t *testing.T) {
@@ -72,10 +78,9 @@ func TestStatusClass(t *testing.T) {
 			continue
 		}
 		if tc.status == http.StatusNotModified {
-			t.Errorf("StatusClass(304) = %q, want %q — registry.go's docstring says a 304 is a 2xx "+
-				"while the shipped classifier puts it in 3xx. The test pins the shipped one because "+
-				"§1.2's help text and §7's alerts query the label as it is served; the docstring is "+
-				"the thing that drifted", got, tc.want)
+			t.Errorf("StatusClass(304) = %q, want %q — §1.2 defines the label as the status class, so "+
+				"the classifier is the reference and the docstring is the side that moved; "+
+				"TestStatusClassDocstringMatchesTheSwitch pins the pair", got, tc.want)
 			continue
 		}
 		t.Errorf("StatusClass(%d) = %q, want %q", tc.status, got, tc.want)
@@ -95,6 +100,64 @@ func TestStatusClass(t *testing.T) {
 	if len(seen) != len(want) {
 		t.Errorf("StatusClass produced %d distinct values (%v), want the closed set %v",
 			len(seen), seen, want)
+	}
+}
+
+// classInQuotes finds every status class a doc comment names in quotes: "2xx", "5xx", …
+var classInQuotes = regexp.MustCompile(`"([1-5]xx)"`)
+
+// TestStatusClassDocstringMatchesTheSwitch reads registry.go and compares the classes StatusClass's
+// doc comment names against the set the switch returns. The two used to disagree — the comment
+// listed "2xx", "4xx", "5xx" and called a 304 a 2xx while the switch answers 3xx — and a docstring
+// bug is invisible to every test that only calls the function. Parsing the file is the only way to
+// pin the pair: observability.md §1.2 defines the label, the switch implements it, and now the
+// comment cannot drift from either without failing a test in the same package.
+func TestStatusClassDocstringMatchesTheSwitch(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "registry.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parse registry.go: %v", err)
+	}
+	var doc string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "StatusClass" {
+			continue
+		}
+		if fn.Doc == nil {
+			t.Fatal("StatusClass has no doc comment — an exported helper in a package whose whole job " +
+				"is documented labelling cannot be undocumented")
+		}
+		doc = fn.Doc.Text()
+	}
+	if doc == "" {
+		t.Fatal("registry.go declares no StatusClass to document")
+	}
+
+	named := map[string]bool{}
+	for _, match := range classInQuotes.FindAllStringSubmatch(doc, -1) {
+		named[match[1]] = true
+	}
+	produced := map[string]bool{}
+	for status := 0; status < 600; status++ {
+		produced[StatusClass(status)] = true
+	}
+	for class := range produced {
+		if !named[class] {
+			t.Errorf("the switch returns %q but StatusClass's doc comment never names it", class)
+		}
+	}
+	for class := range named {
+		if !produced[class] {
+			t.Errorf("StatusClass's doc comment names %q but the switch never returns it", class)
+		}
+	}
+
+	// The sentence the finding was about, rebuilt from the code so the comment cannot answer the
+	// question by dodging it.
+	want := fmt.Sprintf("304 is a %s", StatusClass(http.StatusNotModified))
+	if !strings.Contains(doc, want) {
+		t.Errorf("StatusClass's doc comment does not contain %q — a comment that calls a 304 anything "+
+			"other than what the classifier returns is the drift this test exists to catch", want)
 	}
 }
 

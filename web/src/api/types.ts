@@ -454,9 +454,9 @@ export interface ConfigRevision {
   target?: string;
 }
 export interface ConfigHistoryResponse {
-  revisions?: ConfigRevision[];
-  nextCursor?: string | null;
-  totalCount?: number;
+  revisions: ConfigRevision[];
+  nextCursor: string | null;
+  totalCount: number;
 }
 export interface ConfigDiffResponse {
   revId?: string;
@@ -489,9 +489,9 @@ export interface LeaseTTLRequest {
   ttl: Duration;
 }
 export interface LeaseListResponse {
-  items?: Lease[];
-  nextCursor?: string | null;
-  totalCount?: number;
+  items: Lease[];
+  nextCursor: string | null;
+  totalCount: number;
 }
 
 // ─── Users and tokens (§9, v1.1) ────────────────────────────────────────────
@@ -508,9 +508,9 @@ export interface User {
   lastSeenAt?: Timestamp;
 }
 export interface UserListResponse {
-  users?: User[];
-  nextCursor?: string | null;
-  totalCount?: number;
+  users: User[];
+  nextCursor: string | null;
+  totalCount: number;
 }
 export interface RoleChangeRequest {
   role: Role;
@@ -545,9 +545,9 @@ export interface TokenCreateResult extends ApiToken {
   token: string;
 }
 export interface TokenListResponse {
-  tokens?: ApiToken[];
-  nextCursor?: string | null;
-  totalCount?: number;
+  tokens: ApiToken[];
+  nextCursor: string | null;
+  totalCount: number;
 }
 
 // ─── Audit (§10) ────────────────────────────────────────────────────────────
@@ -571,9 +571,9 @@ export interface AuditEntry {
   userAgent?: string | null;
 }
 export interface AuditListResponse {
-  items?: AuditEntry[];
-  nextCursor?: string | null;
-  totalCount?: number;
+  items: AuditEntry[];
+  nextCursor: string | null;
+  totalCount: number;
 }
 
 // ─── Metrics proxy (§11) ────────────────────────────────────────────────────
