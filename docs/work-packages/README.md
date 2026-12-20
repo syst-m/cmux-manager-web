@@ -132,6 +132,22 @@ orchestrator work: a first-ever deploy means editing the manifests until they ap
 `deploy/**` while an agent owns it produces a merge nobody understands. So the deploy is a package
 this wave and the orchestrator reads its report instead of driving `kubectl`.
 
+## Wave 10 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave10-pen-remediation](wave10-pen-remediation.md) | `internal/auth/**` `internal/api/**` `internal/collector/**` `internal/store/memory.go`+test, `deploy/templates/00-rbac.yaml.tmpl` `deploy/templates/10-config.yaml.tmpl` `deploy/templates/plain-yaml/10-config.yaml` + rendered `deploy/00-rbac.yaml` `deploy/10-config.yaml`, `pen/2026-12-20-cmux-manager-web/proofs/**`, `go.mod`+`go.sum` | strong |
+
+One package rather than a wave of them, and deliberately so: the audit's proofs are themselves a
+seam. Every proof asserts the *vulnerable* behaviour, so fixing a finding turns its own proof red —
+which means the fixer must own the proof for whatever it fixes — and three files are each edited by
+two findings (`internal/auth/oidc.go` by F-01 and F-05, `internal/auth/local.go` by F-03 and F-06,
+`internal/api/response.go` by F-09 and F-10). Splitting that across agents splits one file three
+ways over work that is mostly one-line changes, where the risk sits entirely in the merge.
+
+Merged as a fast-forward to `b9361be`: the agent's `01fd25c`, then `3091529` and `b9361be`, both the
+orchestrator's and both recorded in [merged-branches.md](merged-branches.md).
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
@@ -150,4 +166,5 @@ session that made it.
 | **`docs/mockups/index.html`'s artifact tiles pointed one directory level too high** | All 33 refs read `../e2e/artifacts/…`; from `docs/mockups/` that resolves to `docs/e2e/artifacts/`, which has never existed. The real path is `../../e2e/artifacts/`. WP24 had read the 12 unresolvable refs as "files not landed yet" and marked them pending — they had landed, 32 PNGs across 16 routes × 2 viewports. My first audit of the same set reported 21 missing where WP24 reported 12, because my script didn't strip URL fragments and tested `config-desktop.html#agent-files` as a filename; WP24's number was exactly right and mine was wrong. Fixed in `20a980e`, which also brought the tile grid from 12 authored names to the real 32. |
 | **`make render-check` could never pass with pure defaults** | Three `?=` defaults in the Makefile were wrong together, and fixing only the one WP25 named left it still red: `CMXW_IMAGE` carried a tag so the render came out `repo:v0.1.0@sha256:…` (valid syntax, but `scripts/render-manifests.py:14-17` documents `repo@sha256:…` when a digest is given, and that is what the golden holds), `CMXW_IMAGE_DIGEST` was empty, and `CMXW_LB_IP` said `.143` while the deployed service is on `.144`. Fixed in `e7fcc53`. The pre-existing failure was confirmed pre-existing by adding a throwaway worktree at `3783706` and running the check there rather than assuming my own commits caused it. |
 | **M2 marked done, M3 marked in progress** | `plan.md`'s §9 table still read M2 "in progress — wave 1 … `web/` in flight" nine waves after wave 1 closed. Re-derived from the gates rather than from the row's own text: every M2 deliverable exists and every gate passes on `7d3a161`. M3's *deployed behind TLS* half is met by WP25 and its *read path* half is 29 of 50 routes, so it is marked in progress with the route count and the OIDC blocker stated, not rounded up. **M1 stays "Awaiting your approval"** — that cell is closable only by the user, and the WP24 options index is the mechanism for reviewing it. |
+| **WP27 was green on every gate it owned and still broke `make e2e`** | The branch passed build/vet/gofmt/golangci-lint/go-test/proofs/cover/render-check and its report claimed `make e2e` at 38 passed. Main passed 38; the branch could not start the server at all. Three causes, each one a fix whose dependants sat on the do-not-touch list: F-05's error propagation exposed that `defaultConfig()` hardcoded a pod-only CA path as a global default (so every off-pod run inherited a file that cannot resolve); F-06's role default needed `admin-role` in `e2e/fixtures/kube.json`, which the brief forbade them to edit, so the fixture user authenticated read-only and 34 specs failed on one assertion; F-07's structural auditing made every login an audit event, invalidating `09-audit.spec.ts`'s empty-store premise. The brief *did* name `make e2e` in its DoD, and the reported number was the one claim I could not reproduce — which is the skill's point about reports being claims restated. The durable lesson is wider than the missing gate: **a fix that changes a default has to be chased to every file that reads that default, including the files the package is not allowed to touch**, and the merger's job is to re-run the list, not to read it. |
 | **Branches deleted, tips recorded** | All five wave-9 branches were deleted after merging, with their tip SHAs and merge commits tabulated in [merged-branches.md](merged-branches.md). A branch whose content is demonstrably in `main` but which still reads as "ahead" is the thing the next reader mistakes for live work; the reflog keeps the SHA and the table keeps it findable. |

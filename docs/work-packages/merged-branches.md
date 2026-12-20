@@ -11,3 +11,15 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp24-ui-options` | `ee76617` | `dba97e7` |
 | `wp25-deploy` | `84a860c` | `3783706` |
 | `wp26-podruntime-vocabulary` | `70b8ac9` | fast-forward, `70b8ac9` is on main |
+| `wp-hacker-man` | `2c55ee4` | `f152b38` |
+| `wp27-pen-remediation` | `b9361be` | fast-forward, `b9361be` is main |
+
+`wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
+not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
+gate list named as `golangci-lint run ./...` and so never ran — `make lint` is broader than
+`make lint-go` and also runs `scripts/check-openapi.py` and `scripts/gen-licenses.py --check`.
+`b9361be` fixes the e2e regression the branch introduced: F-05's CA-bundle error, F-06's role
+default and F-07's structural auditing each broke a file the brief put on the do-not-touch list
+(`cmd/cmxweb/config.go`, `e2e/fixtures/kube.json`, `e2e/journeys/09-audit.spec.ts`). Both are
+recorded as instructed deviations in [wave10-pen-remediation.md](wave10-pen-remediation.md) and
+the decision log, not folded into the agent's own commit.
