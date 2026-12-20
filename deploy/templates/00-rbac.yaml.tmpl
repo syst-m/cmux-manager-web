@@ -83,12 +83,16 @@ metadata:
 rules:
   # F-11 (the audit): the old shape listed `secrets` inside the namespace-wide read rule AND
   # granted it get/list/watch/patch/update unscoped — every Secret in ade-sandbox, readable raw
-  # by the projected token. Split into the two resourceNames rules below. The read verbs stay
-  # because the manager's Secrets informer (internal/kube/cache.go) fills its cache with a
-  # list/watch and both shapes answer it under their name restriction; the write verbs stay on
-  # the pair the manager actually rotates. The cross-namespace shape of this Role was not
-  # verifiable from the audit box (namespace-scoped kube context, `kubectl auth can-i` at
-  # cluster scope Forbidden); the resourceNames narrowing is the fix WP27 could verify here.
+  # by the projected token. Split into the two resourceNames rules below. The list/watch verbs
+  # on those rules authorise nothing and are harmless decoration: a request that carries a name
+  # matches the rule, but a collection LIST carries an empty resource name and matches none of
+  # them. They stay because they cost nothing and pruning them would change the rule shape for
+  # no effect. What the manager reads is a by-name GET — GetSecret (internal/kube/cache.go);
+  # the informer that used to fill a Secrets cache from a list/watch left the set in WP32, once
+  # this name restriction proved it could never LIST. The write verbs stay on the pair the
+  # manager actually rotates. The cross-namespace shape of this Role was not verifiable from the
+  # audit box (namespace-scoped kube context, `kubectl auth can-i` at cluster scope Forbidden);
+  # the resourceNames narrowing is the fix WP27 could verify here.
   - apiGroups: [""]
     resources: ["pods", "services", "events", "persistentvolumeclaims",
                 "configmaps", "statefulsets"]

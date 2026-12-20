@@ -7,6 +7,12 @@
 // M polls × K types rate-limits the ServiceAccount and makes the first user's page slow for the
 // second one — so even in scaffold form the read path goes through the cache and not the API.
 //
+// One read is the exception, and it is by name: GetSecret fetches the named Secret from the API. It
+// was an informer read until WP32, and its informer was the one the Role's resourceNames rules could
+// never authorise (see Informers). The rule the exception does not break is the one it was written
+// against — a GET per *poll* per *dashboard object*, which is what a read path with no cache turns
+// into thousands of requests.
+//
 // /readyz answers 503 until every informer reports HasSynced(): a pod that answers 200 with an
 // empty cache shows the user an empty dashboard and looks healthy while lying (data-flow.md §2
 // "Readiness"). HasSynced here is therefore per-resource-type and not one boolean, so the probe can
@@ -135,14 +141,18 @@ func (c Config) RESTConfig() (*rest.Config, error) {
 	}
 }
 
-// Informers is the set of shared informers the factory exposes — exactly the seven resource types
+// Informers is the set of shared informers the factory exposes — the six resource types
 // data-flow.md §2 draws. One per type is the contract: a second informer for a type doubles the
 // watch load and the memory, and the pattern's whole argument is that the cost is per type.
+//
+// Secrets are absent from the set and from the lister accessors in cache.go. They were a seventh
+// until WP32: the Role grants them through resourceNames rules, a collection LIST has an empty
+// resource name and so matches none of them, and the informer's LIST was Forbidden from the first
+// start — see wireInformers for the full account. Secrets are read by name through GetSecret.
 type Informers struct {
 	Pods                   corev1informers.PodInformer
 	Services               corev1informers.ServiceInformer
 	ConfigMaps             corev1informers.ConfigMapInformer
-	Secrets                corev1informers.SecretInformer
 	Events                 corev1informers.EventInformer
 	PersistentVolumeClaims corev1informers.PersistentVolumeClaimInformer
 	StatefulSets           appsv1informers.StatefulSetInformer
@@ -151,7 +161,7 @@ type Informers struct {
 // Synced reports HasSynced per resource type, keyed by the same names the cmxweb_cache_objects
 // metric uses (observability.md §1.2), so /readyz can answer 503 and name the lagging informer.
 //
-// The typed informers (PodInformer, SecretInformer, …) expose sync state through their embedded
+// The typed informers (PodInformer, ConfigMapInformer, …) expose sync state through their embedded
 // SharedIndexInformer, so every entry goes through .Informer(): that is also the object whose
 // Indexer the read path in cache.go queries.
 func (i Informers) Synced() map[string]bool {
@@ -159,7 +169,6 @@ func (i Informers) Synced() map[string]bool {
 		"pods":                   i.Pods.Informer().HasSynced(),
 		"services":               i.Services.Informer().HasSynced(),
 		"configmaps":             i.ConfigMaps.Informer().HasSynced(),
-		"secrets":                i.Secrets.Informer().HasSynced(),
 		"events":                 i.Events.Informer().HasSynced(),
 		"persistentvolumeclaims": i.PersistentVolumeClaims.Informer().HasSynced(),
 		"statefulsets":           i.StatefulSets.Informer().HasSynced(),
@@ -178,7 +187,7 @@ func (i Informers) AllSynced() bool {
 }
 
 // Client is the assembled Kubernetes surface: the typed clientset, the namespace-scoped informer
-// factory, the seven informers, and the cache they populate. One instance is built in main.go and
+// factory, the six informers, and the cache they populate. One instance is built in main.go and
 // shared by every handler.
 type Client struct {
 	cfg     Config
@@ -206,7 +215,7 @@ type Client struct {
 	log     *slog.Logger
 }
 
-// New builds the clientset and the seven informers from cfg. It does not start them — Start does —
+// New builds the clientset and the six informers from cfg. It does not start them — Start does —
 // so main.go can finish wiring and open the listener before the first LIST lands.
 func New(cfg Config) (*Client, error) {
 	cfg = cfg.Normalize()
@@ -294,10 +303,12 @@ func (c *Client) Config() Config { return c.cfg }
 func (c *Client) RESTConfig() *rest.Config { return c.restCfg }
 
 // Clientset exposes the typed client for the write path. Reads go through the cache: a handler that
-// reaches for the clientset to read is the pattern this package exists to prevent.
+// reaches for the clientset to read is the pattern this package exists to prevent. The one read that
+// does reach for it is GetSecret (cache.go) — a by-name GET of one of three Secrets, which is also
+// what the Role grants.
 func (c *Client) Clientset() kubernetes.Interface { return c.clientset }
 
-// Informers exposes the seven informers, and through them their Listers and Indexers.
+// Informers exposes the six informers, and through them their Listers and Indexers.
 func (c *Client) Informers() Informers { return c.informers }
 
 // Generation returns the informer delta counter — the first half of an ETag (api.md §1.5).

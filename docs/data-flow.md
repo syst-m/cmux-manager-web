@@ -28,11 +28,10 @@ never optimistically invents state it hasn't seen come back.
    │   SharedInformerFactory (client-go, namespace-scoped: ade-sandbox)      │
    │                                                                          │
    │    pods ──────┐  one LIST at start, then one long-lived WATCH per type.  │
-   │    services ──┤  No per-request GET anywhere in the read path.           │
+   │    services ──┤  No per-request GET in the read path.                    │
    │    configmaps┤                                                           │
-   │    secrets ───┤  resync period: 10m  (re-delivers known state so a       │
-   │    events ────┤  missed watch event can't strand the cache forever)      │
-   │    pvcs ──────┘                                                          │
+   │    events ────┤  resync period: 10m  (re-delivers known state so a       │
+   │    pvcs ──────┘  missed watch event can't strand the cache forever)      │
    │    statefulsets                                                          │
    │                                                                          │
    │   → DeltaFIFO → Indexer (by namespace/name) → handlers                   │
@@ -47,10 +46,14 @@ API server rate-limits the ServiceAccount, and the first user to open the page m
 user's page slow. One shared informer per type costs one LIST + one WATCH per type **regardless
 of client count** — the standard pattern, and the reason this app can run one replica.
 
-**Secrets are read but never served raw.** The informer watches Secrets so the UI can show which
-keys exist and when they changed. The DTO layer reduces each Secret to `{name, keys[],
-fingerprints{}, modified}` — a SHA-256 per value — and the raw bytes never enter the response
-struct. Detail in [api](api.md#secrets).
+**Secrets are read by name and never served raw.** Secrets have no informer: the Role grants them
+through `resourceNames` rules, a collection LIST carries an empty resource name and matches none of
+them, so the Secrets informer that used to sit in the set above LISTed Forbidden from the first
+start and its `HasSynced()` was never true — the v0.1.1 pod never passed `/readyz` on it.
+`GetSecret` is a by-name GET of one of the three Secrets the Role names — exactly what the Role
+authorises. The DTO layer reduces each Secret to `{name, keys[], fingerprints{}, modified}` — a
+SHA-256 per value — and the raw bytes never enter the response struct. Detail in
+[api](api.md#secrets).
 
 **Namespace scoping is a hard edge, not a config nicety.** The identity in use
 (`system:serviceaccount:ade-sandbox:cmux-dev`) is namespace-scoped: cluster-scope `kubectl get
@@ -262,7 +265,8 @@ the original query string so the UI can render a "open in Prometheus" link.
 
 | Data | Cache | TTL / invalidation | Shown as |
 |---|---|---|---|
-| pods/svcs/cm/secrets/pvcs | informer Indexer | watch-driven, 10m resync | "live" |
+| pods/svcs/cm/pvcs | informer Indexer | watch-driven, 10m resync | "live" |
+| one Secret, by name | none — live by-name GET per read | not cached; API round-trip | "live" |
 | instant metrics | collector map | 15s | "live" |
 | range metrics | collector map | 60s, keyed by query+window | "live" |
 | latest-available versions | disk-backed cache | 6h | "checked 4h ago" |
