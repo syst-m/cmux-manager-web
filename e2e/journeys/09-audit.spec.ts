@@ -32,7 +32,13 @@ interface AuditListBody {
 const AUDIT_PATH = '/api/v1/audit';
 
 test.describe('09-audit', () => {
-  test('the page renders the empty state the empty store produces', async ({ page }) => {
+  // The store is no longer empty by the time this runs, and that is the 2026-12-20 audit's F-07 fix
+  // showing up in the UI: auditing is structural now, so the router writes an event for every write
+  // row and each spec's own POST /api/v1/login/local lands in this trail. The test used to assert an
+  // empty store, which was only true while login.local was one of the five handlers that audited
+  // itself. The empty-state *rendering* — the glyph, the copy, the absent table — is pinned by the
+  // second test below, which reaches it with a filter that matches nothing, so nothing is lost here.
+  test('the page renders the trail the structural audit produces, and the API behind it', async ({ page }) => {
     await open(page, '/audit');
     await expect(page.locator('.page-head h1')).toHaveText('Audit');
 
@@ -41,22 +47,30 @@ test.describe('09-audit', () => {
     await expect(page.getByLabel('Filter by actor')).toHaveAttribute('placeholder', 'Actor…');
     await expect(page.getByLabel('Filter by action')).toHaveAttribute('placeholder', 'Action…');
 
-    // The endpoint: 200 with an empty list (no entries), the §1.4 trio intact — nextCursor is the
-    // required "null when exhausted" value, not an absent key.
+    // The endpoint: 200, and the §1.4 cursor rule asserted as a *rule* rather than as one page shape.
+    // Pinning `nextCursor === null` outright is no longer possible: since F-07 audits every write
+    // row, the store's size now depends on how many logins ran before this one (and, locally, on
+    // whether Playwright reused a server a previous run left alive). So: the page never exceeds the
+    // requested limit, and the cursor is null exactly when the page is exhausted — an offset string
+    // otherwise, never an absent key.
     const body = await apiBody<AuditListBody>(page, AUDIT_PATH);
-    expect(body.items ?? [], 'audit items').toEqual([]);
-    expect(body.nextCursor, 'audit nextCursor').toBeNull();
+    const items = body.items ?? [];
+    expect(items.length, 'audit page size within the requested limit').toBeLessThanOrEqual(50);
+    if (items.length < 50) {
+      expect(body.nextCursor, 'audit nextCursor (exhausted page)').toBeNull();
+    } else {
+      expect(body.nextCursor, 'audit nextCursor (offset of a full page)').toBe(String(items.length));
+    }
+    const actions = items.map((i) => i.action);
+    expect(actions, 'audit trail carries the login that authenticated this page').toContain('login.local');
 
-    // The page's rendering of that body: the empty state, and no table.
-    await expect(page.locator('.empty')).toBeVisible();
-    await expect(page.locator('.empty .glyph')).toHaveText('☰');
-    await expect(page.locator('.empty h3')).toHaveText('No audit entries match');
-    await expect(page.locator('.empty p')).toHaveText(
-      'Mutations, reveals and key edits land here the moment they happen — the trail only grows.',
-    );
-    await expect(page.locator('table.table')).toHaveCount(0);
-    // The `Load older` button only renders when the list does (Audit.tsx:96), so it is absent too.
-    await expect(page.getByRole('button', { name: 'Load older' })).toHaveCount(0);
+    // The page renders that body as a table with exactly one row per entry (Audit.tsx:89-96, and
+    // EntryRow emits a second <tr> only when a row is expanded, which it is not at mount).
+    await expect(page.locator('table.table')).toBeVisible();
+    await expect(page.locator('table.table tbody tr')).toHaveCount(items.length);
+    // `Load older` renders exactly when a cursor exists (Audit.tsx:98) — so this pins both halves of
+    // the rule above against the DOM, not just against the body.
+    await expect(page.getByRole('button', { name: 'Load older' })).toHaveCount(body.nextCursor ? 1 : 0);
   });
 
   test('each filter change refires the query with the parameters the client documents', async ({ page }) => {

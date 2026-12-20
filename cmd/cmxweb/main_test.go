@@ -37,12 +37,6 @@ func buildTestDeps(t *testing.T, mode string, secretData map[string][]byte) api.
 	cfg := defaultConfig()
 	cfg.Auth.Mode = mode
 	cfg.Auth.AuthMetrics = "none"
-	// defaultConfig points the OIDC CA bundle at /etc/cmxweb/freeidp/freeidp-ca.pem, a path that
-	// exists only on a deployed pod. Since WP27's F-05 fix an unreadable bundle is a hard error
-	// from auth.New, so clear the path here: empty means "no pinned bundle", and the bundle
-	// behaviour itself is pinned in internal/auth/oidc_test.go. What these tests build is the
-	// Secret wiring, which has nothing to do with the CA file.
-	cfg.Auth.OIDC.CAFile = ""
 
 	var objs []runtime.Object
 	if secretData != nil {

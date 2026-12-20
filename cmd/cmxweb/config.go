@@ -144,7 +144,13 @@ func defaultConfig() config {
 	c.Auth.OIDC.UserInfoURL = oidc.UserInfoURL
 	c.Auth.OIDC.JWKSURL = oidc.JWKSURL
 	c.Auth.OIDC.Scopes = oidc.Scopes
-	c.Auth.OIDC.CAFile = "/etc/cmxweb/freeidp/freeidp-ca.pem"
+	// The CA bundle is not defaulted. The path the Deployment mounts it at lives in the manifest
+	// (deploy/templates/10-config.yaml.tmpl:64), which names it explicitly; hardcoding it here too
+	// made every off-pod run — the e2e server, a dev box — inherit a path that cannot resolve, and
+	// since F-05 an unreadable bundle is a hard error from auth.New rather than a silent fallback.
+	// DefaultOIDCConfig leaves it empty, which is the auth package's own "no pinned bundle, use the
+	// system pool" case, so the default now matches what that package documents.
+	c.Auth.OIDC.CAFile = oidc.CABundle
 	c.Auth.OIDC.ClientID = "cmux-manager-web"
 
 	c.Prometheus.BaseURL = collector.DefaultConfig().BaseURL

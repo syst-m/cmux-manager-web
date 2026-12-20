@@ -383,6 +383,7 @@
       "type": "Opaque",
       "data": {
         "admin-username": "YWRtaW4=",
+        "admin-role": "YWRtaW4=",
         "admin-password": "ZTJlLWZpeHR1cmUtcGFzc3dvcmQ=",
         "admin-token": "Y214d2ViLWUyZS1iZWFyZXItdG9rZW4=",
         "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA=="
