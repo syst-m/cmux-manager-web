@@ -487,7 +487,7 @@ Emitted through `internal/logx` as `logger=audit` JSON lines, and (v1.1, into Po
 | `session` | `cmux-dev` | target, absent for namespace-level events |
 | `request_id` | `01JD…` | joins the log line to the HTTP request |
 | `source_ip` | `10.10.111.44` | `X-Forwarded-For`, first hop, taken from the LB not the client |
-| `action` | `restart` | matches `cmxweb_actions_total{action=...}` exactly |
+| `action` | `session.scale` | dotted like `event`, and in the code the two carry the same value; matches `cmxweb_actions_total{action=...}` exactly |
 | `target` | `statefulset/cmux-dev` | the API object, so the audit record is readable without the app |
 | `before` | `{"replicas":1,"image":"…@sha256:aaa…"}` | **the pre-change value**, not just the fact of change |
 | `after` | `{"replicas":0}` | |
@@ -595,7 +595,7 @@ spec:
         - alert: CmuxManagerPrometheusQueriesFailing
           expr: |
             sum(rate(cmxweb_prometheus_query_errors_total[10m]))
-              / sum(rate(cmxweb_http_requests_total{route_group="api"}[10m])) > 0.5
+              / sum(rate(cmxweb_http_requests_total{route_group="app"}[10m])) > 0.5
           for: 10m
           labels: {severity: warning}
           annotations:

@@ -37,9 +37,16 @@ Three jobs, in priority order:
                          └──────────────────────────────────────┘
 ```
 
-Ten screens, plus login — the table below lists all ten, and the prose used to say "nine",
+Ten screens, plus login — the table below lists all eleven, and the prose used to say "nine",
 counting Secrets as a v1.1-only screen and therefore not one of the v1 set. It is a screen; it is
-versioned 1.1. Two of them are unusual and worth defending:
+versioned 1.1. **Needs attention** re-enters the table here: the prose has always called it a
+first-class screen, and `docs/mockups/` renders it on its own
+([`attention-mobile.html`](mockups/attention-mobile.html)) — the omission was the table's drift,
+not the screen's. Of the eleven, the mockup set tabulated in
+[design §8](design.md#8-the-mockups) covers Overview, Machine detail, Terminal + logs, Config &
+keys, and Needs attention; **Login, Machines, Secrets, Audit, and Settings have no mockup** —
+the gap is recorded here rather than invented away. Two of the screens below are unusual and
+worth defending:
 
 - **Needs attention** is a first-class screen, not a filter on Machines. Its job is the
   agent-status question — *which agents are waiting on me* — which has no other home and is the
@@ -69,8 +76,8 @@ the top bar. Content max-width 1440px, left-aligned with a right metrics rail on
 ## 3. Screen inventory
 
 ```
-Login · Overview · Machines · MachineDetail · Logs · Terminal · Config & keys
-  · Secrets · Audit · Settings
+Login · Overview · Machines · MachineDetail · Needs attention · Logs · Terminal ·
+  Config & keys · Secrets · Audit · Settings
 ```
 
 | Screen | Job | v |
@@ -79,6 +86,7 @@ Login · Overview · Machines · MachineDetail · Logs · Terminal · Config & k
 | Overview | fleet at a glance; the attention inbox; version drift | 1 |
 | Machines | the full list, filterable and sortable | 1 |
 | MachineDetail | one machine: overview, logs, terminal, config, secrets, metrics | 1 |
+| Needs attention | the inbox: which agents are waiting on you; the heading carries the total, the badge the unread | 1 |
 | Logs | follow logs, tail, filter | 1 |
 | Terminal | xterm on the machine | 1 |
 | Config & keys | shared env + config files across the fleet | 1 |
