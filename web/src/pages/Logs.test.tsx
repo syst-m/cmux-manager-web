@@ -12,7 +12,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
 import { Logs } from './Logs';
 import * as fx from '../test/fixtures';
-import { mount, resetStores, setSelect, stubWebSocket, tableWith, text } from '../test/harness';
+import { mount, res, resetStores, setSelect, stubWebSocket, tableWith, text } from '../test/harness';
 
 const page = (
   <Routes>
@@ -77,5 +77,58 @@ describe('Logs', () => {
     await m.load();
     expect(text(m.container)).toContain('Silent container');
     expect(sockets).toHaveLength(1);
+  });
+
+  // ——— the two error slots (WP43 item 4) ———————————————————————————————
+  //
+  // Both transports can fail and the page has to say which. The tail failure below is the case
+  // that has always passed: an error arrives before any content exists, so the panel is the only
+  // thing on the page. The one after it is the case the page got wrong — an error arriving while
+  // `lines` is populated, which `err && !lines` made undisplayable.
+
+  it('reports a failed tail read on a page with no content yet', async () => {
+    const sockets = stubWebSocket();
+    const m = mount(`/machines/${fx.SESSION}/logs`, page, tableWith({
+      // §1.3's envelope: what api.sessionLogs rejects with when the route answers 500.
+      [`GET /api/v1/sessions/${fx.SESSION}/logs`]: res(
+        { error: { code: 'internal', message: 'internal error' } },
+        { status: 500 },
+      ),
+    }));
+    await m.load();
+
+    const panel = m.container.querySelector('.error-panel[role="alert"]');
+    expect(panel).not.toBeNull();
+    expect(panel?.querySelector('div')?.textContent).toBe('internal error');
+    // errorName(client.ts) reduces an ApiError with no details to its code.
+    expect(panel?.querySelector('.code')?.textContent).toBe('internal');
+    // The failed tail replaced the table, so the skeleton is gone with it.
+    expect(m.container.querySelector('.skel-rows')).toBeNull();
+    expect(m.container.querySelectorAll('.logline')).toHaveLength(0);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it('reports a stream error frame while the tail is already rendered', async () => {
+    const sockets = stubWebSocket();
+    const m = mount(`/machines/${fx.SESSION}/logs`, page);
+    await m.load();
+
+    // Content first: the tail landed, so `lines` is populated when the error arrives.
+    const rows = m.container.querySelectorAll('.logline').length;
+    expect(rows).toBe(fx.logPage.lines.length);
+    expect(m.container.querySelector('.error-panel[role="alert"]')).toBeNull();
+
+    const sock = sockets[0] as (typeof sockets)[number];
+    sock.push({ v: 1, type: 'error', code: 'log_unavailable', message: 'pods/log: container is not running' });
+
+    // …and the error is displayable: the panel reports the frame's two slots…
+    const panel = m.container.querySelector('.error-panel[role="alert"]');
+    expect(panel).not.toBeNull();
+    expect(panel?.querySelector('div')?.textContent).toBe('pods/log: container is not running');
+    expect(panel?.querySelector('.code')?.textContent).toBe('log_unavailable');
+    // …without taking the content down with it. A page with content and a dead transport is not
+    // a silent page: this is the assertion `err && !lines` failed.
+    expect(m.container.querySelectorAll('.logline')).toHaveLength(rows);
+    expect(text(m.container)).toContain(fx.logPage.lines[0].text);
   });
 });
