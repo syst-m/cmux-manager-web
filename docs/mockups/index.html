@@ -1,73 +1,434 @@
 <!doctype html>
-<html lang="en">
+<!-- M1 design review surface (WP24). Replaces the flat file list this page used to
+     be: one page where the shipped design and the two proposed alternatives can be
+     compared per screen, with a place to record the answer.
+
+     Two things to know before reading the markup:
+
+     1. The iframes below are the mockup files themselves, scaled down — not
+        screenshots. `transform: scale(.25)` on a 1440x900 frame gives a 360x225
+        thumbnail that is still live HTML (hover states, real type metrics), and
+        it cannot drift from the file it represents. Each frame renders in the
+        theme its own file declares, so the toggle in this page's head restyles
+        the review surface only, not the thumbnails.
+     2. The `../e2e/artifacts/*.png` tiles are <img> tags pointing at files that
+        do not exist yet — WP23 is producing them this wave. A broken image here
+        is a known-pending artifact; a *missing* tile (no <img>, no row) would be
+        a bug, because the list below is the contract for what must arrive. The
+        full filename list is in the "As built" section and in the WP24 report. -->
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>cmux-manager-web — Mockups</title>
+<title>cmux-manager-web — M1 design review</title>
 <link rel="stylesheet" href="mockups.css">
+<style>
+  /* ── review-surface chrome (this page only, not product CSS) ──────────── */
+  .review { max-width: 1240px; margin: 0 auto; padding: var(--s-8) var(--s-6) var(--s-16); }
+
+  .lede { max-width: 74ch; color: var(--ink-2); font-size: var(--fs-md); line-height: 1.6; }
+  .lede code { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: .9em; color: var(--ink); }
+
+  .gate {
+    border: 1px solid var(--border-strong);
+    border-left: 3px solid var(--accent);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    padding: var(--s-5) var(--s-6);
+    margin-bottom: var(--s-8);
+  }
+  .gate .quote {
+    font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: var(--fs-sm); color: var(--ink);
+    background: var(--surface-2); border-radius: var(--r-sm);
+    padding: var(--s-3) var(--s-4); margin-bottom: var(--s-3);
+  }
+  .gate p { color: var(--ink-2); font-size: var(--fs-sm); max-width: 78ch; }
+  .gate p + p { margin-top: var(--s-2); }
+
+  /* direction cards: the header text each direction must carry (brief item 1) */
+  .dirs { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); margin-bottom: var(--s-10); }
+  .dir {
+    border: 1px solid var(--border); border-radius: var(--r-md);
+    background: var(--surface); padding: var(--s-5);
+    display: flex; flex-direction: column; gap: var(--s-3);
+    box-shadow: var(--shadow-1);
+  }
+  .dir h3 { display: flex; align-items: center; gap: var(--s-2); }
+  .dir .swatch { display: flex; gap: 2px; margin-left: auto; }
+  .dir .swatch i { width: 12px; height: 12px; border-radius: 3px; }
+  .dir dl { display: grid; grid-template-columns: 84px 1fr; gap: var(--s-1) var(--s-3); margin: 0; font-size: var(--fs-sm); }
+  .dir dt { color: var(--ink-3); font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .04em; padding-top: 2px; }
+  .dir dd { margin: 0; color: var(--ink-2); }
+  .dir .files { display: flex; flex-wrap: wrap; gap: var(--s-2); font-size: var(--fs-xs); }
+
+  /* the comparison grid: three fixed 360px columns so one scale factor (.25)
+     covers every breakpoint — 1440 * .25 = 360, 900 * .25 = 225 */
+  .compare { display: grid; gap: var(--s-4); grid-template-columns: repeat(3, 360px); justify-content: start; margin-bottom: var(--s-4); }
+  .shot {
+    width: 360px; height: 225px;
+    border: 1px solid var(--border); border-radius: var(--r-sm);
+    background: var(--surface); overflow: hidden; position: relative;
+  }
+  .shot > iframe {
+    width: 1440px; height: 900px; border: 0;
+    transform: scale(.25); transform-origin: top left;
+    display: block;
+  }
+  .shot--phone { width: 195px; height: 422px; }
+  .shot--phone > iframe { width: 390px; height: 844px; transform: scale(.5); }
+  .shot figcaption {
+    position: absolute; left: 0; right: 0; bottom: 0;
+    padding: 2px var(--s-2);
+    font-size: 10px; font-weight: 600; letter-spacing: .03em;
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    border-top: 1px solid var(--border);
+    color: var(--ink-2);
+    display: flex; gap: var(--s-2);
+  }
+  .shot figcaption a { color: var(--accent); text-decoration: none; margin-left: auto; }
+  figure.shot { margin: 0; }
+
+  .row { margin-bottom: var(--s-10); }
+  .row > .head { display: flex; align-items: baseline; gap: var(--s-3); margin-bottom: var(--s-3); flex-wrap: wrap; }
+  .row > .head h2 { font-size: var(--fs-lg); }
+  .row > .head .file { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: var(--fs-xs); color: var(--ink-3); }
+  .row > .tradeoff { font-size: var(--fs-sm); color: var(--ink-2); max-width: 100ch; margin-bottom: var(--s-3); }
+
+  /* recording the choice */
+  .pick { display: flex; gap: var(--s-4); flex-wrap: wrap; align-items: center; font-size: var(--fs-sm); color: var(--ink-2); }
+  .pick label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .pick input { accent-color: var(--accent); margin: 0; }
+  .pick .head-label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); }
+
+  /* pending e2e tiles */
+  .tiles { display: grid; gap: var(--s-4); grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
+  .tile { margin: 0; display: flex; flex-direction: column; gap: var(--s-1); }
+  .tile .frame {
+    position: relative; width: 100%; aspect-ratio: 1280 / 720;
+    border: 1px dashed var(--border-strong); border-radius: var(--r-sm);
+    background: var(--surface-2); overflow: hidden;
+  }
+  .tile .frame img { width: 100%; height: 100%; object-fit: cover; display: block; color: var(--ink-3); font-size: var(--fs-xs); }
+  .tile .frame::after {
+    content: 'pending'; position: absolute; top: 6px; right: 6px;
+    font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase;
+    padding: 1px 6px; border-radius: var(--r-full);
+    background: var(--status-warning); color: #3a2c05;
+  }
+  .tile figcaption { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: var(--fs-xs); color: var(--ink-3); word-break: break-all; }
+
+  .note { font-size: var(--fs-xs); color: var(--ink-3); max-width: 90ch; }
+  hr.sep { border: 0; border-top: 1px solid var(--border); margin: var(--s-10) 0; }
+
+  @media (max-width: 1179px) {
+    .compare { grid-template-columns: repeat(2, 360px); }
+  }
+  @media (max-width: 820px) {
+    .compare { grid-template-columns: 360px; }
+    .review { padding: var(--s-5) var(--s-4) var(--s-12); }
+  }
+</style>
 </head>
 <body>
-<main class="content" style="max-width:880px">
+<div class="review">
 
-  <div class="page-head">
-    <h1>cmux-manager-web — mockups</h1>
+  <div class="page-head" style="margin-bottom:var(--s-5)">
+    <h1>M1 design review</h1>
+    <div class="actions">
+      <a class="btn btn-sm" href="../design.md">design.md</a>
+      <a class="btn btn-sm" href="components.html">Component variants</a>
+      <button class="btn btn-sm theme-toggle">Light</button>
+    </div>
   </div>
-  <p style="margin-bottom:var(--s-8)">
-    The look and feel, as static HTML — no build step, open any page directly. Each screen has a
-    Light / Dark toggle in the corner pill. Order per <code>docs/README.md</code>.
+
+  <p class="lede" style="margin-bottom:var(--s-6)">
+    Three style directions, rendered on the three highest-traffic screens, plus a component
+    variant sheet. Pick one per screen — or split the answer, which is a legitimate result and
+    the reason the choices are recorded per screen rather than once.
   </p>
 
-  <div class="card" style="margin-bottom:var(--s-4)">
-    <div class="card-head"><h3>Desktop — 1440px</h3></div>
-    <table class="table">
-      <tbody>
-        <tr>
-          <td><a href="overview-desktop.html">overview-desktop.html</a></td>
-          <td>Overview</td>
-          <td style="color:var(--ink-3)">dark</td>
-        </tr>
-        <tr>
-          <td><a href="machine-desktop.html">machine-desktop.html</a></td>
-          <td>Machine detail</td>
-          <td style="color:var(--ink-3)">dark</td>
-        </tr>
-        <tr>
-          <td><a href="terminal.html">terminal.html</a></td>
-          <td>Terminal + logs</td>
-          <td style="color:var(--ink-3)">dark</td>
-        </tr>
-        <tr>
-          <td><a href="config-desktop.html">config-desktop.html</a></td>
-          <td>Config &amp; keys</td>
-          <td style="color:var(--ink-3)">light</td>
-        </tr>
-        <tr>
-          <td><a href="light.html">light.html</a></td>
-          <td>Overview</td>
-          <td style="color:var(--ink-3)">light</td>
-        </tr>
-      </tbody>
-    </table>
+  <!-- ── the gate this package exists to close ─────────────────────────── -->
+  <section class="gate">
+    <div class="quote">docs/plan.md:289 — “mockups complete 8/8. `Awaiting your approval`”</div>
+    <p>
+      That line is the oldest open item in the repo. M2 started with it still open, and it has
+      never been shut — because there has only ever been one design to approve, so approving it
+      meant approving the only option on the table. This package puts three there.
+    </p>
+    <p>
+      Nothing in <code>web/src/**</code> changes from this review. The chosen direction becomes a
+      rewrite of <code>web/src/styles/tokens.css</code> (rule 3: hand-written custom properties,
+      no Tailwind, no CSS-in-JS, no UI kit), which is wave 10's scope — see
+      <a href="../design.md" style="color:var(--accent)">docs/design.md §1</a> for what changing
+      direction costs, screen by screen.
+    </p>
+  </section>
+
+  <!-- ── the three directions ──────────────────────────────────────────── -->
+  <div class="page-head"><h2 style="font-size:var(--fs-lg)">The directions</h2></div>
+  <div class="dirs">
+
+    <div class="dir">
+      <h3>A · Vellum <span class="chip" style="margin-left:var(--s-2)">in production</span>
+        <span class="swatch" aria-hidden="true"><i style="background:var(--s1)"></i><i style="background:var(--s2)"></i><i style="background:var(--s3)"></i><i style="background:var(--s4)"></i><i style="background:var(--s5)"></i><i style="background:var(--s6)"></i><i style="background:var(--s7)"></i><i style="background:var(--s8)"></i></span>
+      </h3>
+      <dl>
+        <dt>Optimises</dt><dd>Warmth and calm. A warm off-white paper with a violet accent, a
+          4px spacing rhythm, Inter + JetBrains Mono, and shadow-led elevation — the direction
+          that reads as a considered product rather than a dashboard.</dd>
+        <dt>Gives up</dt><dd>Density. Four stat tiles and three machine cards per screen, and a
+          light mode whose pastel ramp slots sit under 3:1 on their own surface, which is why
+          design.md §2.4 obligates a second cue (glyph or label) on every coloured surface.</dd>
+        <dt>Palette</dt><dd>Documented in <code>palettes.json → current</code>; the eight hexes
+          in <code>design.md §2.1</code>. Passes all six checks in both modes.</dd>
+      </dl>
+      <div class="files">
+        <a class="chip" href="mockups.css">mockups.css</a>
+        <a class="chip" href="overview-desktop.html">Overview</a>
+        <a class="chip" href="machine-desktop.html">Machine</a>
+        <a class="chip" href="config-desktop.html">Config</a>
+        <a class="chip" href="light.html">Light sheet</a>
+        <a class="chip" href="terminal.html">Terminal</a>
+        <a class="chip" href="overview-mobile.html">Overview · mobile</a>
+        <a class="chip" href="attention-mobile.html">Attention · mobile</a>
+      </div>
+    </div>
+
+    <div class="dir">
+      <h3>B · Foundry <span class="chip" style="margin-left:var(--s-2)">proposed</span>
+        <span class="swatch" aria-hidden="true"><i style="background:#6250d6"></i><i style="background:#eb6834"></i><i style="background:#1baf7a"></i><i style="background:#eda100"></i><i style="background:#e87ba4"></i><i style="background:#008300"></i><i style="background:#2a78d6"></i><i style="background:#e34948"></i></span>
+      </h3>
+      <dl>
+        <dt>Optimises</dt><dd>Density and scanning. A 72px icon rail, a 2px spacing root, 30px
+          controls, flat bordered cells instead of shadows — machine detail fits a laptop without
+          scrolling.</dd>
+        <dt>Gives up</dt><dd>The 40px hero figure (largest number drops 30px → 24px), the
+          whitespace-led hierarchy, and both webfonts: Foundry ships on system-ui + the system
+          mono, a flagged departure from design.md §3.</dd>
+        <dt>Palette</dt><dd>Inherits Vellum's validated hexes verbatim
+          (<code>palettes.json → foundry</code>) — which is the proof that a direction can rebuild
+          the whole layout system without touching a gate-validated colour.</dd>
+      </dl>
+      <div class="files">
+        <a class="chip" href="mockups-foundry.css">mockups-foundry.css</a>
+        <a class="chip" href="overview-desktop--foundry.html">Overview</a>
+        <a class="chip" href="machine-desktop--foundry.html">Machine</a>
+        <a class="chip" href="config-desktop--foundry.html">Config</a>
+      </div>
+    </div>
+
+    <div class="dir">
+      <h3>C · Ledger <span class="chip" style="margin-left:var(--s-2)">proposed</span>
+        <span class="swatch" aria-hidden="true"><i style="background:#2877c2"></i><i style="background:#0d8e00"></i><i style="background:#f250ad"></i><i style="background:#b9673f"></i><i style="background:#9178dd"></i><i style="background:#ee0042"></i><i style="background:#01a483"></i><i style="background:#a27900"></i></span>
+      </h3>
+      <dl>
+        <dt>Optimises</dt><dd>Reading. A white sheet on a cool grey desk, a 1360px measure, an
+          8px spacing scale that gets generous fast, serif figures, and tabular numerals in every
+          column so a table lines up the way a ledger does.</dd>
+        <dt>Gives up</dt><dd>The violet brand accent (Ledger's is blue), the compact rhythm that
+          lets Vellum pack four tiles per row, and §3's “no display or serif face anywhere” — the
+          serif is applied to numerals and titles only, and is flagged as a departure.</dd>
+        <dt>Palette</dt><dd>The only re-stepped ramp (<code>palettes.json → ledger</code>): all
+          eight light slots clear 3:1 on their own surface, so light mode needs no contrast relief.
+          The cost is the pastel end of Vellum's set — a muted eight-slot set cannot clear the
+          chroma floor and CVD separation at once.</dd>
+      </dl>
+      <div class="files">
+        <a class="chip" href="mockups-ledger.css">mockups-ledger.css</a>
+        <a class="chip" href="overview-desktop--ledger.html">Overview</a>
+        <a class="chip" href="machine-desktop--ledger.html">Machine</a>
+        <a class="chip" href="config-desktop--ledger.html">Config</a>
+      </div>
+    </div>
+
   </div>
 
-  <div class="card">
-    <div class="card-head"><h3>Mobile — 390px</h3></div>
-    <table class="table">
-      <tbody>
-        <tr>
-          <td><a href="overview-mobile.html">overview-mobile.html</a></td>
-          <td>Overview</td>
-          <td style="color:var(--ink-3)">dark</td>
-        </tr>
-        <tr>
-          <td><a href="attention-mobile.html">attention-mobile.html</a></td>
-          <td>Needs attention</td>
-          <td style="color:var(--ink-3)">light</td>
-        </tr>
-      </tbody>
-    </table>
+  <!-- ── per-screen comparison ─────────────────────────────────────────── -->
+  <div class="page-head"><h2 style="font-size:var(--fs-lg)">Per screen</h2></div>
+
+  <section class="row" id="overview">
+    <div class="head">
+      <h2>Overview · desktop</h2>
+      <span class="file">1440 × 900 · dark</span>
+    </div>
+    <div class="compare">
+      <figure class="shot"><iframe src="overview-desktop.html" title="Overview desktop — Vellum" loading="lazy"></iframe>
+        <figcaption>Vellum<a href="overview-desktop.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="overview-desktop--foundry.html" title="Overview desktop — Foundry" loading="lazy"></iframe>
+        <figcaption>Foundry<a href="overview-desktop--foundry.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="overview-desktop--ledger.html" title="Overview desktop — Ledger" loading="lazy"></iframe>
+        <figcaption>Ledger<a href="overview-desktop--ledger.html">Open ↗</a></figcaption></figure>
+    </div>
+    <p class="tradeoff">
+      The same four tiles, four machines and one inbox row set. Vellum makes the numbers the
+      headline; Foundry makes the grid the headline and fits six machine cards where Vellum fits
+      three; Ledger makes it a document you read top to bottom. Highest-traffic screen, so this
+      is the pick that matters most.
+    </p>
+    <div class="pick">
+      <span class="head-label">Choose</span>
+      <label><input type="radio" name="overview-desktop" value="vellum" checked> Vellum</label>
+      <label><input type="radio" name="overview-desktop" value="foundry"> Foundry</label>
+      <label><input type="radio" name="overview-desktop" value="ledger"> Ledger</label>
+    </div>
+  </section>
+
+  <section class="row" id="machine">
+    <div class="head">
+      <h2>Machine detail · desktop</h2>
+      <span class="file">1440 × 900 · dark</span>
+    </div>
+    <div class="compare">
+      <figure class="shot"><iframe src="machine-desktop.html" title="Machine detail desktop — Vellum" loading="lazy"></iframe>
+        <figcaption>Vellum<a href="machine-desktop.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="machine-desktop--foundry.html" title="Machine detail desktop — Foundry" loading="lazy"></iframe>
+        <figcaption>Foundry<a href="machine-desktop--foundry.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="machine-desktop--ledger.html" title="Machine detail desktop — Ledger" loading="lazy"></iframe>
+        <figcaption>Ledger<a href="machine-desktop--ledger.html">Open ↗</a></figcaption></figure>
+    </div>
+    <p class="tradeoff">
+      The densest screen in the product, and where the directions separate most: the detail grid
+      is three columns of cards in Vellum, a tighter grid of flat cells in Foundry, and a wider,
+      larger-typed grid in Ledger. The terminal and the diff are the two components whose metrics
+      change most between them.
+    </p>
+    <div class="pick">
+      <span class="head-label">Choose</span>
+      <label><input type="radio" name="machine-desktop" value="vellum" checked> Vellum</label>
+      <label><input type="radio" name="machine-desktop" value="foundry"> Foundry</label>
+      <label><input type="radio" name="machine-desktop" value="ledger"> Ledger</label>
+    </div>
+  </section>
+
+  <section class="row" id="config">
+    <div class="head">
+      <h2>Config &amp; keys · desktop</h2>
+      <span class="file">1440 × 900 · dark</span>
+    </div>
+    <div class="compare">
+      <figure class="shot"><iframe src="config-desktop.html" title="Config and keys desktop — Vellum" loading="lazy"></iframe>
+        <figcaption>Vellum<a href="config-desktop.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="config-desktop--foundry.html" title="Config and keys desktop — Foundry" loading="lazy"></iframe>
+        <figcaption>Foundry<a href="config-desktop--foundry.html">Open ↗</a></figcaption></figure>
+      <figure class="shot"><iframe src="config-desktop--ledger.html" title="Config and keys desktop — Ledger" loading="lazy"></iframe>
+        <figcaption>Ledger<a href="config-desktop--ledger.html">Open ↗</a></figcaption></figure>
+    </div>
+    <p class="tradeoff">
+      A key/value screen — mostly a table, so this is the pick that tests the type scale rather
+      than the layout. Foundry's 12px mono table reads as a config file; Ledger's 15px tabular
+      table reads as a printed register; Vellum's sits between them at 13px.
+    </p>
+    <div class="pick">
+      <span class="head-label">Choose</span>
+      <label><input type="radio" name="config-desktop" value="vellum" checked> Vellum</label>
+      <label><input type="radio" name="config-desktop" value="foundry"> Foundry</label>
+      <label><input type="radio" name="config-desktop" value="ledger"> Ledger</label>
+    </div>
+  </section>
+
+  <!-- ── screens with one rendering only ───────────────────────────────── -->
+  <div class="page-head">
+    <h2 style="font-size:var(--fs-lg)">Screens without alternatives</h2>
+    <span class="file">brief scope is the three highest-traffic screens — these ship as drawn</span>
+  </div>
+  <div class="compare" style="grid-template-columns:repeat(3,360px)">
+    <figure class="shot shot--phone" style="width:195px;height:422px">
+      <iframe src="overview-mobile.html" title="Overview mobile" loading="lazy"></iframe>
+      <figcaption>Overview · mobile<a href="overview-mobile.html">Open ↗</a></figcaption></figure>
+    <figure class="shot shot--phone" style="width:195px;height:422px">
+      <iframe src="attention-mobile.html" title="Needs attention mobile" loading="lazy"></iframe>
+      <figcaption>Attention · mobile<a href="attention-mobile.html">Open ↗</a></figcaption></figure>
+  </div>
+  <div class="compare" style="margin-top:var(--s-4)">
+    <figure class="shot"><iframe src="attention-desktop.html" title="Needs attention desktop" loading="lazy"></iframe>
+      <figcaption>Attention · desktop<a href="attention-desktop.html">Open ↗</a></figcaption></figure>
+    <figure class="shot"><iframe src="light.html" title="Light mode sheet" loading="lazy"></iframe>
+      <figcaption>Light sheet<a href="light.html">Open ↗</a></figcaption></figure>
+    <figure class="shot"><iframe src="terminal.html" title="Terminal" loading="lazy"></iframe>
+      <figcaption>Terminal<a href="terminal.html">Open ↗</a></figcaption></figure>
+  </div>
+  <p class="note" style="margin-bottom:var(--s-10)">
+    <strong>attention-desktop.html is new in this package.</strong> ux.md:42 makes Needs attention
+    first-class, but the only rendering was the mobile one — overview-desktop.html:207's
+    <span class="mono">Open inbox →</span> linked at the mobile mockup, so a desktop user had no
+    page to land on. WP24's call: render it as master-detail, not a longer list, because the
+    actions an inbox exists to prompt (approve, open, snooze) need a place to be taken and a list
+    alone makes the desktop nav item a read-only duplicate of the overview card it comes from.
+  </p>
+
+  <!-- ── components ────────────────────────────────────────────────────── -->
+  <div class="page-head"><h2 style="font-size:var(--fs-lg)">Components</h2></div>
+  <div class="compare" style="grid-template-columns:minmax(0,1fr)">
+    <figure class="shot" style="width:100%;height:520px">
+      <iframe src="components.html" title="Component variants" loading="lazy"
+              style="width:1440px;height:3400px;transform:scale(.34);transform-origin:top left"></iframe>
+      <figcaption>Variant sheet — Table · StatTile · Drawer · Chip · SegmentedBar · ErrorPanel · nav
+        <a href="components.html">Open ↗</a></figcaption></figure>
+  </div>
+  <p class="note" style="margin-bottom:var(--s-4)">
+    Two variants per component, three where the shipped component is the one the wiring audit
+    flagged. <strong>SegmentedBar</strong> sums <span class="mono">total</span> over every segment
+    but renders only the first four, so a five-segment bar stops short of its row;
+    <strong>ErrorPanel</strong> prints the message twice for a plain <span class="mono">Error</span>
+    because the heading and the body fall back to the same value. Both fixes are variants here, not
+    patches — picking one closes the finding, and the app change is wave 10's.
+  </p>
+  <div class="pick" style="margin-bottom:var(--s-10)">
+    <span class="head-label">Component fixes</span>
+    <label><input type="radio" name="segmentedbar" value="a" checked> SegmentedBar A (first four, as shipped)</label>
+    <label><input type="radio" name="segmentedbar" value="b"> B (render all, ramp cycles)</label>
+    <label><input type="radio" name="segmentedbar" value="c"> C (top four + Other)</label>
+    <label><input type="radio" name="errorpanel" value="a" checked> ErrorPanel A (as shipped)</label>
+    <label><input type="radio" name="errorpanel" value="b"> B (name + message)</label>
+    <label><input type="radio" name="errorpanel" value="c"> C (inline)</label>
   </div>
 
-</main>
+  <hr class="sep">
+
+  <!-- ── as built ──────────────────────────────────────────────────────── -->
+  <div class="page-head"><h2 style="font-size:var(--fs-lg)">As built</h2></div>
+  <p class="note" style="margin-bottom:var(--s-4)">
+    Screenshots of the running app, from WP23's Playwright layer — the third thing to compare the
+    mockups against. Every tile below is an <span class="mono">&lt;img&gt;</span> whose file has
+    not landed yet; they are marked pending rather than hidden, and the list is the contract for
+    what must arrive. Note that <span class="mono">e2e/playwright.config.ts</span> defines one
+    project, <span class="mono">chromium</span> at Desktop Chrome's viewport, so the two mobile
+    tiles have no journey that would produce them — that gap is WP23's to close, not a missing file.
+  </p>
+  <div class="tiles">
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/login-desktop.png" alt="Running app — login, desktop viewport"></div><figcaption>login-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/overview-desktop.png" alt="Running app — overview, desktop viewport"></div><figcaption>overview-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/machines-desktop.png" alt="Running app — machines list, desktop viewport"></div><figcaption>machines-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/machine-detail-desktop.png" alt="Running app — machine detail, desktop viewport"></div><figcaption>machine-detail-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/logs-desktop.png" alt="Running app — logs, desktop viewport"></div><figcaption>logs-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/terminal-desktop.png" alt="Running app — terminal, desktop viewport"></div><figcaption>terminal-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/config-keys-desktop.png" alt="Running app — config and keys, desktop viewport"></div><figcaption>config-keys-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/secrets-desktop.png" alt="Running app — secrets, desktop viewport"></div><figcaption>secrets-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/audit-desktop.png" alt="Running app — audit log, desktop viewport"></div><figcaption>audit-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/settings-desktop.png" alt="Running app — settings, desktop viewport"></div><figcaption>settings-desktop.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/overview-mobile.png" alt="Running app — overview, mobile viewport"></div><figcaption>overview-mobile.png</figcaption></figure>
+    <figure class="tile"><div class="frame"><img src="../e2e/artifacts/attention-mobile.png" alt="Running app — needs attention, mobile viewport"></div><figcaption>attention-mobile.png</figcaption></figure>
+  </div>
+
+  <hr class="sep">
+
+  <!-- ── recording ─────────────────────────────────────────────────────── -->
+  <div class="page-head"><h2 style="font-size:var(--fs-lg)">Recording the answer</h2></div>
+  <p class="note" style="margin-bottom:var(--s-3)">
+    The radios above are the record: they are the only state on this page, they default to the
+    shipped direction, and they are per screen because a split answer is a real outcome (a reviewer
+    who wants Foundry's density on machine detail and Vellum's warmth on overview is not asking an
+    impossible thing — it is two token sets, which rule 3 allows).
+  </p>
+  <p class="note" style="margin-bottom:var(--s-8)">
+    What happens to the answer: it is written into <a href="../design.md" style="color:var(--accent)">docs/design.md §1</a>
+    as the implemented direction, and into <span class="mono">docs/plan.md:289</span>, which is the
+    line this package exists to close. Wave 10 then rewrites
+    <span class="mono">web/src/styles/tokens.css</span> — one file, all the tokens, per rule 3 — and
+    the component fixes from the variant sheet land with it.
+  </p>
+
+</div>
+<script src="mockups.js"></script>
 </body>
 </html>

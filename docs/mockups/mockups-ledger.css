@@ -1,0 +1,208 @@
+/* ─── Ledger — style direction C (docs/mockups/index.html, WP24) ─────────
+   Optimises for: reading. The page behaves like a document — a white sheet on
+   a cool grey desk, a 1360px measure, an 8px-rooted spacing scale that gets
+   generous fast, serif figures for the numbers you are meant to read rather
+   than scan, and tabular figures in every column so a table lines up as a
+   ledger does.
+   Gives up: the violet brand accent (Ledger's accent is blue), the compact
+   4px spacing rhythm that lets Vellum pack four stat tiles into a row, and
+   design.md §3's "no display or serif face anywhere" — the serif figure is a
+   deliberate, flagged departure, applied to numerals only, never to prose.
+   Colour: the only direction that re-steps the ramp (palettes.json → `ledger`).
+   All eight light slots clear 3:1 on their own surface, so the light mode needs
+   no contrast relief — which is also its cost: a muted 8-slot categorical set
+   cannot clear the chroma floor and CVD separation at once, so the pastel end
+   of Vellum's light ramp (aqua 2.72, yellow 2.09, magenta 2.60) is traded for
+   eight saturated steps. See the notes on the manifest entry.
+   ------------------------------------------------------------------------ */
+
+@import url("mockups.css");
+
+/* ─── tokens: light (Ledger's primary mode) ─────────────────────────────── */
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+
+  --plane: #f7f8fa;
+  --surface: #ffffff;          /* gate-checked: palettes.json → ledger.light.surface */
+  --surface-2: #f2f5f9;
+  --surface-3: #e7ecf3;
+
+  --border: rgba(20,26,33,.12);
+  --border-strong: rgba(20,26,33,.22);
+
+  --ink: #141a21;              /* 17.51:1 on --surface */
+  --ink-2: #4a5563;            /* 7.58:1 */
+  --ink-3: #6d7787;            /* 4.53:1 */
+  --ink-on-accent: #ffffff;
+
+  --accent: #2877c2;           /* 4.66:1 on --surface */
+  --accent-strong: #1f56b0;    /* 6.96:1 */
+  --accent-subtle: #eaf2fc;
+  --accent-ring: rgba(40,119,194,.45);
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  /* categorical ramp — re-stepped, order blue>green>magenta>orange>violet>red>aqua>yellow */
+  --s1: #2877c2; --s2: #0d8e00; --s3: #f250ad; --s4: #b9673f;
+  --s5: #9178dd; --s6: #ee0042; --s7: #01a483; --s8: #a27900;
+
+  --meter-ok: #0ca30c;        --meter-ok-track: #d7ecd4;
+  --meter-warn: #fab219;      --meter-warn-track: #fbeacb;
+  --meter-danger: #d03b3b;    --meter-danger-track: #f6d7d7;
+  --meter-accent: #2877c2;    --meter-accent-track: #dbe9f8;
+
+  --chart-surface: #ffffff;
+  --grid: #e9edf2;
+  --axis: #c8d0da;
+
+  /* two-layer elevation: a tight contact shadow plus a soft cast one */
+  --shadow-1: 0 1px 2px rgba(20,26,33,.04), 0 1px 1px rgba(20,26,33,.03);
+  --shadow-2: 0 2px 4px rgba(20,26,33,.05), 0 8px 20px rgba(20,26,33,.06);
+  --shadow-3: 0 4px 8px rgba(20,26,33,.06), 0 20px 48px rgba(20,26,33,.10);
+
+  --scrim: rgba(20,26,33,.32);
+}
+
+/* ─── tokens: dark ──────────────────────────────────────────────────────── */
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --plane: #141821;
+  --surface: #1b2028;          /* gate-checked: palettes.json → ledger.dark.surface */
+  --surface-2: #222935;
+  --surface-3: #2b3341;
+
+  --border: rgba(255,255,255,.10);
+  --border-strong: rgba(255,255,255,.17);
+
+  --ink: #e8edf4;
+  --ink-2: #a3aebd;
+  --ink-3: #7b8595;            /* 4.39:1 on --surface */
+  --ink-on-accent: #0d1520;
+
+  --accent: #7fa9f2;           /* 6.90:1 on --surface */
+  --accent-strong: #a8c6f8;    /* 9.42:1 */
+  --accent-subtle: #22304a;
+  --accent-ring: rgba(127,169,242,.45);
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  --s1: #2d83d5; --s2: #2c8424; --s3: #d53494; --s4: #d27649;
+  --s5: #906cee; --s6: #fd0047; --s7: #00ab89; --s8: #9d7b2a;
+
+  --meter-ok: #0ca30c;        --meter-ok-track: #17331a;
+  --meter-warn: #fab219;      --meter-warn-track: #3a2f11;
+  --meter-danger: #d03b3b;    --meter-danger-track: #3a1c1c;
+  --meter-accent: #7fa9f2;    --meter-accent-track: #233450;
+
+  --chart-surface: #1b2028;
+  --grid: #2a313d;
+  --axis: #3c4553;
+
+  --shadow-1: 0 1px 2px rgba(0,0,0,.30), 0 1px 1px rgba(0,0,0,.20);
+  --shadow-2: 0 2px 6px rgba(0,0,0,.34), 0 10px 24px rgba(0,0,0,.36);
+  --shadow-3: 0 6px 12px rgba(0,0,0,.36), 0 24px 56px rgba(0,0,0,.48);
+
+  --scrim: rgba(8,11,16,.62);
+}
+
+/* ─── type / space / radius / motion ─────────────────────────────────────
+   A wider scale (12/13/15/18/22/28/36/48 — ratio ≈1.22, the classic document
+   ratio) on an 8px-rooted spacing scale. --fs-base is still 15px (design.md §3
+   accessibility floor); everything above it steps further apart because a
+   document separates its headings from its body. */
+
+:root, [data-theme] {
+  --fs-xs: 12px; --fs-sm: 13px; --fs-base: 15px; --fs-md: 18px;
+  --fs-lg: 22px; --fs-xl: 28px; --fs-2xl: 36px; --fs-3xl: 48px;
+
+  --s-1: 6px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px;
+  --s-6: 32px; --s-8: 48px; --s-10: 64px; --s-12: 80px; --s-16: 96px;
+
+  --r-xs: 3px; --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-full: 999px;
+
+  --dur-1: 140ms; --dur-2: 240ms; --dur-3: 400ms;
+
+  /* the one new token kind: a display face for numerals and page titles only */
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+}
+
+h1, h2, .m-title, .page-head h1 { font-family: var(--font-display); font-weight: 500; }
+.stat .value {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;   /* §3 allows tabular anywhere; Ledger uses it everywhere */
+}
+
+/* ─── shell ─────────────────────────────────────────────────────────────── */
+
+.app { grid-template-columns: 260px 1fr; }
+.sidebar { padding: var(--s-5); gap: var(--s-6); }
+.mark { width: 30px; height: 30px; border-radius: var(--r-sm); }
+.nav { gap: var(--s-1); }
+.nav a { padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); }
+.nav a[aria-current="page"] {
+  /* tint + a 2px rule on the rail edge: the marker survives a collapse to icons */
+  background: var(--accent-subtle);
+  color: var(--accent);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.topbar { height: 60px; padding: 0 var(--s-8); }
+.search { height: 36px; max-width: 460px; }
+.content { padding: var(--s-8) var(--s-10) var(--s-16); max-width: 1360px; }
+.page-head { margin-bottom: var(--s-6); align-items: baseline; }
+.page-head h1 { font-size: var(--fs-xl); letter-spacing: -.01em; }
+
+/* ─── controls ──────────────────────────────────────────────────────────── */
+
+.btn { height: 36px; padding: 0 var(--s-4); border-radius: var(--r-sm); }
+.btn-sm { height: 30px; padding: 0 var(--s-3); }
+.seg { padding: 3px; gap: 3px; border-radius: var(--r-sm); }
+.seg button { padding: var(--s-1) var(--s-3); border-radius: var(--r-xs); }
+.chip { border-radius: var(--r-sm); padding: 2px var(--s-3); }
+.tabs { gap: var(--s-6); margin-bottom: var(--s-5); }
+.tabs a { min-height: 40px; padding: var(--s-2) 0; font-size: var(--fs-base); }
+
+/* ─── surfaces ──────────────────────────────────────────────────────────── */
+
+.card { padding: var(--s-5) var(--s-6); border-radius: var(--r-md); box-shadow: var(--shadow-1); }
+.statgrid { gap: var(--s-3); margin-bottom: var(--s-8); }
+.stat { padding: var(--s-4) var(--s-5); border-radius: var(--r-md); box-shadow: var(--shadow-1); }
+.stat .value { font-size: var(--fs-2xl); letter-spacing: -.01em; }   /* 36px */
+.spark { height: 32px; }
+
+.grid { gap: var(--s-3); grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); margin-bottom: var(--s-8); }
+.mcard { padding: var(--s-4) var(--s-5) var(--s-5); border-radius: var(--r-md); box-shadow: var(--shadow-1); }
+.mcard:hover { box-shadow: var(--shadow-2); }
+.mcard-top .name { font-size: var(--fs-base); }
+
+.table { border-radius: var(--r-md); box-shadow: var(--shadow-1); font-size: var(--fs-base); }
+.table th { padding: var(--s-3) var(--s-4); background: var(--surface-2); }
+.table td { padding: var(--s-3) var(--s-4); font-variant-numeric: tabular-nums; }
+.table tbody tr:nth-child(even) { background: color-mix(in srgb, var(--surface-2) 55%, var(--surface)); }
+.table tbody tr:hover { background: var(--surface-3); }
+
+.inbox { gap: var(--s-2); }
+.inbox-row { padding: var(--s-3) var(--s-4); border-radius: var(--r-sm); font-size: var(--fs-base); }
+
+.detail-grid { gap: var(--s-3); grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); margin-bottom: var(--s-8); }
+.diff { padding: var(--s-4) var(--s-5); border-radius: var(--r-sm); line-height: 1.8; }
+.term { border-radius: var(--r-md); padding: var(--s-5); font-size: 14px; min-height: 280px; }
+.term-bar { border-radius: var(--r-sm); }
+
+.drawer {
+  width: min(680px, 92vw);
+  border-radius: var(--r-lg) 0 0 var(--r-lg);
+  box-shadow: var(--shadow-3);
+  padding: var(--s-6) var(--s-8);
+}
+
+.mockup-note { border-radius: var(--r-full); box-shadow: var(--shadow-2); }

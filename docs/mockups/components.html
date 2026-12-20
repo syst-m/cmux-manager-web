@@ -1,0 +1,638 @@
+<!doctype html>
+<!-- Component variant sheet (WP24). Two variants minimum per component, and for
+     two components the variants exist because the wiring audit found a bug in
+     the shipped one — see the SegmentedBar and ErrorPanel sections. Variant-only
+     CSS lives in the <style> block below, not in mockups.css: a variant that
+     gets chosen moves into mockups.css in wave 10, and one that doesn't must not
+     leave residue in the product stylesheet. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Component variants</title>
+<link rel="stylesheet" href="mockups.css">
+<style>
+  /* ── sheet chrome (not product CSS) ───────────────────────────────────── */
+  .vgrid {
+    display: grid; gap: var(--s-4);
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    margin-bottom: var(--s-6);
+  }
+  .vgrid--wide { grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); }
+  .vgrid--one { grid-template-columns: 1fr; }
+  figure.variant {
+    margin: 0;
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--r-md);
+    background: var(--plane);
+    padding: var(--s-4);
+    display: flex; flex-direction: column; gap: var(--s-3);
+  }
+  figure.variant > figcaption {
+    display: flex; align-items: baseline; gap: var(--s-2); flex-wrap: wrap;
+    font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3);
+  }
+  figure.variant > figcaption b { color: var(--ink); font-size: var(--fs-sm); }
+  figure.variant > figcaption .tag {
+    margin-left: auto; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+    text-transform: uppercase; padding: 1px 6px; border-radius: var(--r-full);
+    background: var(--surface-3); color: var(--ink-2);
+  }
+  figure.variant > figcaption .tag.fix { background: var(--status-warning); color: #3a2c05; }
+  figure.variant > figcaption .tag.ship { background: var(--accent-subtle); color: var(--accent); }
+  .vnote { font-size: var(--fs-xs); color: var(--ink-3); }
+
+  /* ── SegmentedBar: the audit fix needs slots past the fourth ──────────── */
+  /* web/src/components/SegmentedBar.tsx computes `total` over every segment and
+     then renders segs.slice(0, 4), so a five-segment bar's visible flex shares
+     sum to less than the row. Variant B colours all eight slots; variant C folds
+     the remainder into a neutral "Other" so the sum and the render agree. */
+  .segbar--all > i:nth-child(5) { background: var(--s5); }
+  .segbar--all > i:nth-child(6) { background: var(--s6); }
+  .segbar--all > i:nth-child(7) { background: var(--s7); }
+  .segbar--all > i:nth-child(8) { background: var(--s8); }
+  .segbar--other > i:last-child { background: var(--ink-3); }
+  .segbar--thick { height: 14px; }
+  .segbar--labelled { height: auto; display: flex; flex-direction: column; gap: var(--s-1); }
+  .segbar--labelled .legend {
+    display: flex; flex-wrap: wrap; gap: var(--s-2) var(--s-3);
+    font-size: var(--fs-xs); color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .segbar--labelled .legend i {
+    display: inline-block; width: 8px; height: 8px; border-radius: 2px;
+    margin-right: 4px; vertical-align: 1px;
+  }
+
+  /* ── ErrorPanel: the audit fix splits name from message ───────────────── */
+  /* web/src/components/ErrorBoundary.tsx renders the heading and the .code span
+     from the same value for a plain Error, so the message prints twice. Variant B
+     (the fix) puts the *component name* in the heading and the *message* in the
+     body, and drops the body when there is no message. */
+  .errpanel {
+    border: 1px solid color-mix(in srgb, var(--status-critical) 45%, var(--border));
+    border-radius: var(--r-md);
+    background: color-mix(in srgb, var(--status-critical) 6%, var(--surface));
+    padding: var(--s-4);
+    display: flex; flex-direction: column; gap: var(--s-2);
+  }
+  .errpanel .title {
+    display: flex; align-items: center; gap: var(--s-2);
+    font-size: var(--fs-sm); font-weight: 600;
+    color: color-mix(in srgb, var(--status-critical) 85%, var(--ink));
+  }
+  .errpanel .title::before {
+    content: '✕'; font-size: 11px;
+    display: grid; place-items: center;
+    width: 16px; height: 16px; border-radius: var(--r-full);
+    background: var(--status-critical); color: #fff; flex: none;
+  }
+  .errpanel .msg {
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: var(--fs-sm); color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .errpanel .where { font-size: var(--fs-xs); color: var(--ink-3); }
+  .errpanel .actions { display: flex; gap: var(--s-2); margin-top: var(--s-1); }
+  .errpanel--inline {
+    flex-direction: row; align-items: center; gap: var(--s-3);
+    padding: var(--s-2) var(--s-3); border-radius: var(--r-sm);
+  }
+  .errpanel--inline .actions { margin-top: 0; margin-left: auto; }
+  .errpanel--inline .msg { flex: 1; }
+  .errpanel--bare {
+    border: 0; background: transparent; padding: var(--s-2) 0;
+    border-top: 1px solid color-mix(in srgb, var(--status-critical) 35%, var(--border));
+    border-bottom: 1px solid color-mix(in srgb, var(--status-critical) 35%, var(--border));
+    border-radius: 0;
+  }
+
+  /* ── Table variants ───────────────────────────────────────────────────── */
+  .table--dense { font-size: var(--fs-xs); }
+  .table--dense th, .table--dense td { padding: var(--s-1) var(--s-3); }
+  .table--zebra tbody tr:nth-child(even) { background: var(--surface-2); }
+  .table--ruled td:first-child { border-left: 2px solid var(--border); }
+  .table--ruled tbody tr:hover td:first-child { border-left-color: var(--accent); }
+  .table-empty {
+    padding: var(--s-8) var(--s-4);
+    text-align: center; color: var(--ink-3); font-size: var(--fs-sm);
+    background: var(--surface);
+    border: 1px dashed var(--border-strong); border-radius: var(--r-md);
+  }
+
+  /* ── StatTile variants ────────────────────────────────────────────────── */
+  .stat--row { flex-direction: row; align-items: baseline; gap: var(--s-3); }
+  .stat--row .value { font-size: var(--fs-lg); }
+  .stat--row .delta { margin-left: auto; }
+  .stat--flat { box-shadow: none; background: var(--plane); }
+  .stat--metric .meter { margin-top: var(--s-2); }
+  .stat--hero .value { font-size: var(--fs-3xl); }
+
+  /* ── Drawer variants (in flow, so the sheet can show three at once) ───── */
+  .drawerbox {
+    position: relative; inset: auto;
+    width: 100%; max-width: 640px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    box-shadow: var(--shadow-3);
+    padding: var(--s-5);
+    display: flex; flex-direction: column; gap: var(--s-3);
+  }
+  .drawerbox--narrow { max-width: 420px; border-radius: var(--r-lg); }
+  .drawerbox--sheet { max-width: none; border-radius: var(--r-md); box-shadow: var(--shadow-1); }
+  .drawerbox .dhead { display: flex; align-items: center; gap: var(--s-2); }
+  .drawerbox .dhead h3 { color: var(--ink); }
+  .drawerbox .dhead .close {
+    margin-left: auto; width: 24px; height: 24px; display: grid; place-items: center;
+    border-radius: var(--r-sm); color: var(--ink-3); font-size: var(--fs-sm);
+    border: 1px solid var(--border); background: var(--surface-2);
+  }
+
+  /* ── Nav variants ─────────────────────────────────────────────────────── */
+  .navrail {
+    width: 72px; padding: var(--s-3) var(--s-2);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .navrail a {
+    position: relative;
+    display: flex; align-items: center; justify-content: center;
+    padding: var(--s-2) 0; border-radius: var(--r-sm);
+    color: var(--ink-2); text-decoration: none; font-size: var(--fs-sm);
+  }
+  .navrail a[aria-current="page"] {
+    background: var(--accent-subtle); color: var(--accent);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .navrail .count {
+    position: absolute; top: 1px; right: 3px;
+    font-size: 9px; font-weight: 700; padding: 0 4px;
+    background: var(--status-warning); color: #3a2c05;
+    border-radius: var(--r-full); font-variant-numeric: tabular-nums;
+  }
+  .navtop {
+    display: flex; align-items: center; gap: var(--s-1);
+    padding: var(--s-2) var(--s-3);
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--r-md);
+  }
+  .navtop a {
+    padding: var(--s-2) var(--s-3); border-radius: var(--r-sm);
+    font-size: var(--fs-sm); font-weight: 500; color: var(--ink-2);
+    text-decoration: none; white-space: nowrap;
+  }
+  .navtop a[aria-current="page"] { background: var(--accent-subtle); color: var(--accent); font-weight: 600; }
+  .navtop .sp { flex: 1; }
+  .phonebox {
+    width: 100%; max-width: 390px;
+    background: var(--plane); border: 1px solid var(--border-strong);
+    border-radius: var(--r-lg); padding: var(--s-3);
+    display: flex; flex-direction: column; gap: var(--s-3); min-height: 160px;
+  }
+  .phonebox .tabbar { border-radius: var(--r-sm); border: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">cm</div>
+      <div>
+        <div class="brand-name">cmux</div>
+        <div class="brand-sub">ade-sandbox</div>
+      </div>
+    </div>
+    <nav class="nav">
+      <a href="index.html"><span class="ico">◧</span><span>Review index</span></a>
+      <a href="overview-desktop.html"><span class="ico">▤</span><span>Machines</span></a>
+      <div class="nav-group-label">Fleet</div>
+      <a href="attention-desktop.html"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+      <a href="config-desktop.html"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+      <div class="nav-group-label">Design</div>
+      <a href="components.html" aria-current="page"><span class="ico">⚙</span><span>Components</span></a>
+    </nav>
+    <div class="sidebar-foot">
+      <a class="btn btn-ghost btn-sm" href="#">WP24 · options</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>cmux</b><span class="sep">/</span><a href="index.html">Mockups</a><span class="sep">/</span>Components</div>
+      <div class="search">Search components…<kbd>⌘K</kbd></div>
+      <div class="topbar-right"><span class="live">live</span><div class="avatar">SA</div></div>
+    </header>
+
+    <main class="content">
+      <div class="page-head">
+        <h1>Component variants</h1>
+        <div class="actions"><a class="btn btn-sm" href="index.html">All options</a></div>
+      </div>
+
+      <p class="vnote" style="max-width:70ch;margin-bottom:var(--s-6)">
+        Two variants per component, three where the shipped component is the one the
+        <a href="../wiring-audit.md" style="color:var(--accent)">wiring audit</a>
+        flagged. The two flagged components are marked <b>fix</b>: their variants are
+        not taste, they are the candidate repairs — pick one and the bug closes.
+        Nothing here is implemented in <span class="mono">web/src/**</span> yet; that is
+        wave 10's job, once a direction is chosen.
+      </p>
+
+      <!-- ── SegmentedBar ────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">SegmentedBar</h1></div>
+      <div class="vgrid vgrid--wide">
+
+        <figure class="variant">
+          <figcaption><b>A · first four, as shipped</b><span class="tag fix">bug</span></figcaption>
+          <div class="segbar" role="img" aria-label="four segments">
+            <i style="flex:34 0 0"></i><i style="flex:22 0 0"></i><i style="flex:26 0 0"></i><i style="flex:18 0 0"></i>
+          </div>
+          <div class="vnote">Correct for ≤ 4 segments — the flex shares sum to 100 and every
+            segment is coloured from the ramp. This is the shipped rendering.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>A′ · six segments, first four rendered</b><span class="tag fix">bug</span></figcaption>
+          <div class="segbar" role="img" aria-label="four of six segments rendered">
+            <i style="flex:20 0 0"></i><i style="flex:18 0 0"></i><i style="flex:16 0 0"></i><i style="flex:14 0 0"></i>
+          </div>
+          <div class="vnote">The audit finding, rendered: <span class="mono">total</span> sums all six
+            (100) but only four render (68), so the bar stops short of the row. The bar below it is the
+            same data, fixed.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · render every segment, ramp cycles</b><span class="tag fix">fix</span></figcaption>
+          <div class="segbar segbar--all" role="img" aria-label="six segments, all rendered">
+            <i style="flex:20 0 0"></i><i style="flex:18 0 0"></i><i style="flex:16 0 0"></i><i style="flex:14 0 0"></i><i style="flex:17 0 0"></i><i style="flex:15 0 0"></i>
+          </div>
+          <div class="vnote">Colours all eight ramp slots (design.md §6 caps the component at eight
+            categories anyway). One-line change: drop the <span class="mono">slice(0, 4)</span> and add
+            <span class="mono">:nth-child(5…8)</span>. Keeps every category visible; costs nothing.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · top four + a neutral Other</b><span class="tag fix">fix</span></figcaption>
+          <div class="segbar segbar--other" role="img" aria-label="four segments plus other">
+            <i style="flex:20 0 0"></i><i style="flex:18 0 0"></i><i style="flex:16 0 0"></i><i style="flex:14 0 0"></i><i style="flex:32 0 0"></i>
+          </div>
+          <div class="vnote">Keeps the four-slot rule honest by folding the remainder into one grey
+            segment, so the sum and the render agree. Costs the last two categories their identity —
+            right for a long tail, wrong when the tail is the thing you are looking at.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>D · thick, with a legend</b></figcaption>
+          <div class="segbar--labelled">
+            <div class="segbar segbar--all segbar--thick" role="img" aria-label="four segments, thick">
+              <i style="flex:34 0 0"></i><i style="flex:22 0 0"></i><i style="flex:26 0 0"></i><i style="flex:18 0 0"></i>
+            </div>
+            <div class="legend">
+              <span><i style="background:var(--s1)"></i>running 34</span>
+              <span><i style="background:var(--s2)"></i>failed 22</span>
+              <span><i style="background:var(--s3)"></i>idle 26</span>
+              <span><i style="background:var(--s4)"></i>paused 18</span>
+            </div>
+          </div>
+          <div class="vnote">The contrast-relief rule (design.md §2.4) obligates a visible label when a
+            slot sits under 3:1 — a legend is how a segmented bar satisfies that without a table.</div>
+        </figure>
+
+      </div>
+
+      <!-- ── ErrorPanel ──────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">ErrorPanel</h1></div>
+      <div class="vgrid vgrid--wide">
+
+        <figure class="variant">
+          <figcaption><b>A · as shipped</b><span class="tag fix">bug</span></figcaption>
+          <div class="errpanel">
+            <div class="title">This panel failed to render.</div>
+            <div class="msg">This panel failed to render.</div>
+            <div class="actions"><button class="btn btn-sm">Try again</button></div>
+          </div>
+          <div class="vnote">The audit finding: the heading and the <span class="mono">.code</span> span
+            both fall back to the same rendering for a plain <span class="mono">Error</span>, so the
+            sentence prints twice. Reproduced here as it renders today.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · name in the heading, message in the body</b><span class="tag fix">fix</span></figcaption>
+          <div class="errpanel">
+            <div class="title">MetricsPanel failed to render.</div>
+            <div class="msg">TypeError: Cannot read properties of undefined (reading 'series')</div>
+            <div class="where">in MachineDetail · 3 occurrences · last 14:02</div>
+            <div class="actions"><button class="btn btn-sm">Try again</button><button class="btn btn-sm btn-ghost">Copy details</button></div>
+          </div>
+          <div class="vnote">The fix: the heading names the <em>component</em>, the body carries the
+            <em>message</em>, and the body is omitted when the message is empty. Nothing prints twice in
+            any case, including a bare <span class="mono">new Error()</span>.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · inline, inside a card</b></figcaption>
+          <div class="card">
+            <div class="card-head"><h3>Workspaces</h3></div>
+            <div class="errpanel errpanel--inline">
+              <div class="title">Workspaces</div>
+              <div class="msg">Query failed: 504 from /api/machines/x/workspaces</div>
+              <div class="actions"><button class="btn btn-sm">Retry</button></div>
+            </div>
+          </div>
+          <div class="vnote">For a section that can fail while the page survives: one line, no panel
+            chrome, keeps the card's own heading as the subject. Cheaper to scan than a full card-height
+            error.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>D · bare rule</b></figcaption>
+          <div class="errpanel errpanel--bare">
+            <div class="title">FingerprintPanel failed to render.</div>
+            <div class="msg">RangeError: Invalid time value</div>
+            <div class="actions"><button class="btn btn-sm">Try again</button></div>
+          </div>
+          <div class="vnote">No fill, two hairlines. Reads as an annotation on the section rather than a
+            box, which is the right weight for a panel that is not the page's subject.</div>
+        </figure>
+
+      </div>
+
+      <!-- ── StatTile ────────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">StatTile</h1></div>
+      <div class="vgrid">
+
+        <figure class="variant">
+          <figcaption><b>A · label · value · delta · sparkline</b><span class="tag ship">shipped</span></figcaption>
+          <div class="stat">
+            <div class="label">Machines</div>
+            <div class="value">4</div>
+            <div class="delta delta-up-good">+1 this week</div>
+            <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+              <path class="hist" d="M0 21 L11 20 L22 20 L33 19 L44 19 L55 18 L66 17 L77 15 L88 14"/>
+              <path class="cur" d="M88 14 L99 12 L110 11 L120 9"/>
+              <circle cx="120" cy="9" r="3"/>
+            </svg>
+          </div>
+          <div class="vnote">The shipped tile. Proportional figures, per design.md §3.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · no sparkline</b></figcaption>
+          <div class="stat stat--flat">
+            <div class="label">Needs input</div>
+            <div class="value">2</div>
+            <div class="delta delta-warn">oldest waiting 2h 14m</div>
+          </div>
+          <div class="vnote">For a number with no history to plot. A flat sparkline is a lie about data —
+            this is what attention-desktop.html uses.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · meter instead of sparkline</b></figcaption>
+          <div class="stat stat--metric">
+            <div class="label">Memory · cmux-dev-0</div>
+            <div class="value">31%</div>
+            <div class="delta delta-flat">4.9 / 16 Gi</div>
+            <div class="meter ok"><i style="width:31%"></i></div>
+          </div>
+          <div class="vnote">A gauge reads as capacity where a sparkline reads as trend. Use when the
+            number is a fraction of a limit, not a count.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>D · row (dense)</b></figcaption>
+          <div class="stat stat--row">
+            <div class="label">Drifts</div>
+            <div class="value">2</div>
+            <div class="delta delta-crit">1 image · 1 config</div>
+          </div>
+          <div class="vnote">Label, value and delta on one line — fits six across a 1440 page. Foundry's
+            default; the cost is that the value stops being the thing you read first.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>E · hero</b></figcaption>
+          <div class="stat stat--hero">
+            <div class="label">Machines</div>
+            <div class="value">4</div>
+            <div class="delta delta-up-good">+1 this week</div>
+          </div>
+          <div class="vnote">Ledger's scale (48px figure). Reads as a headline; only survives one or two
+            per page.</div>
+        </figure>
+
+      </div>
+
+      <!-- ── Chip ────────────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">Chip</h1></div>
+      <div class="vgrid">
+
+        <figure class="variant">
+          <figcaption><b>A · set (shipped)</b><span class="tag ship">shipped</span></figcaption>
+          <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+            <span class="chip">v0.65.2.2</span>
+            <span class="chip chip-drift">⚠ 1 drift</span>
+            <span class="chip chip-ok">✓ in sync</span>
+          </div>
+          <div class="vnote">Surface, drift and ok. Colour + glyph + text, never colour alone.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · outline + count</b></figcaption>
+          <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+            <span class="chip" style="background:transparent;border:1px solid var(--border-strong)">cmux</span>
+            <span class="chip" style="background:transparent;border:1px solid var(--border-strong)">orca ×3</span>
+            <span class="chip" style="background:var(--status-warning);color:#3a2c05">2</span>
+          </div>
+          <div class="vnote">Outline chips for metadata that is not a status (runtime, labels); the filled
+            count chip for a number attached to a nav item.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · dismissible</b></figcaption>
+          <div style="display:flex;gap:var(--s-2);flex-wrap:wrap">
+            <span class="chip">env: prod <b style="opacity:.6">×</b></span>
+            <span class="chip">owner: frank <b style="opacity:.6">×</b></span>
+            <button class="btn btn-sm btn-ghost">+ Add filter</button>
+          </div>
+          <div class="vnote">For a filter bar. The × needs a real button in the implementation — in the
+            mockup it is a <span class="mono">&lt;b&gt;</span>, and that difference is worth a line in the
+            component spec.</div>
+        </figure>
+
+      </div>
+
+      <!-- ── Table ───────────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">Table</h1></div>
+      <div class="vgrid vgrid--wide">
+
+        <figure class="variant">
+          <figcaption><b>A · default</b><span class="tag ship">shipped</span></figcaption>
+          <table class="table">
+            <thead><tr><th>Workspace</th><th>Runtime</th><th class="num">Machines</th><th class="num">Drifts</th></tr></thead>
+            <tbody>
+              <tr><td class="name">cmux</td><td>cmux</td><td class="num">2</td><td class="num">1</td></tr>
+              <tr><td class="name">orca</td><td>orca</td><td class="num">1</td><td class="num">1</td></tr>
+              <tr><td class="name">brave-otter</td><td>cmux</td><td class="num">2</td><td class="num">1</td></tr>
+            </tbody>
+          </table>
+          <div class="vnote">Header on surface-2, hover on surface-3, tabular numerals in the numeric
+            columns only.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · dense + zebra</b></figcaption>
+          <table class="table table--dense table--zebra">
+            <thead><tr><th>Workspace</th><th>Runtime</th><th class="num">Machines</th><th class="num">Drifts</th></tr></thead>
+            <tbody>
+              <tr><td class="name">cmux</td><td>cmux</td><td class="num">2</td><td class="num">1</td></tr>
+              <tr><td class="name">orca</td><td>orca</td><td class="num">1</td><td class="num">1</td></tr>
+              <tr><td class="name">brave-otter</td><td>cmux</td><td class="num">2</td><td class="num">1</td></tr>
+              <tr><td class="name">k8s-lab</td><td>cmux</td><td class="num">3</td><td class="num">0</td></tr>
+            </tbody>
+          </table>
+          <div class="vnote">Row height 22px, zebra instead of hover-only. Fits twice the rows per screen;
+            zebra costs a token pair and buys scanning across a wide row.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · ruled rows</b></figcaption>
+          <table class="table table--ruled">
+            <thead><tr><th>Workspace</th><th class="num">Machines</th></tr></thead>
+            <tbody>
+              <tr><td class="name">cmux</td><td class="num">2</td></tr>
+              <tr><td class="name">orca</td><td class="num">1</td></tr>
+            </tbody>
+          </table>
+          <div class="vnote">A 2px rule on the first cell that lights up on hover — makes the row's subject
+            unambiguous in a five-column table without a full-cell background.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>D · empty state</b></figcaption>
+          <div class="table-empty">No workspaces in this machine.<br><span class="mono">cmux-dev-0 · 0 rows</span></div>
+          <div class="vnote">The shipped table renders an empty <span class="mono">&lt;tbody&gt;</span>; a
+            stated empty state is the difference between "nothing yet" and "the query broke".</div>
+        </figure>
+
+      </div>
+
+      <!-- ── Drawer ──────────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">Drawer</h1></div>
+      <div class="vgrid vgrid--one">
+
+        <figure class="variant">
+          <figcaption><b>A · 640px, as shipped</b><span class="tag ship">shipped</span></figcaption>
+          <div class="drawerbox">
+            <div class="dhead"><h3>orca-dev-0 · image drift</h3><span class="close">×</span></div>
+            <div class="kv"><div class="k">Running</div><div class="v">v1.4.1</div></div>
+            <div class="kv"><div class="k">Desired</div><div class="v new">v1.4.3</div></div>
+            <div class="actions" style="display:flex;gap:var(--s-2)"><button class="btn btn-sm btn-primary">Apply</button><button class="btn btn-sm">Later</button></div>
+          </div>
+          <div class="vnote">Right-side, 640px, radius on the left edge only. The shipped geometry.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · 420px detail</b></figcaption>
+          <div class="drawerbox drawerbox--narrow">
+            <div class="dhead"><h3>orca-dev-0</h3><span class="close">×</span></div>
+            <div class="kv"><div class="k">State</div><div class="v">needs-input · 2h 14m</div></div>
+            <div class="kv"><div class="k">Runtime</div><div class="v">orca v1.4.1</div></div>
+            <div class="kv"><div class="k">Volume</div><div class="v">60Gi iscsi-ext4</div></div>
+          </div>
+          <div class="vnote">Narrow, for a row preview that doesn't need the full detail page. Stops a
+            hover opening a 640px panel over a table.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · inline sheet</b></figcaption>
+          <div class="drawerbox drawerbox--sheet">
+            <div class="dhead"><h3>Apply config to 3 machines</h3><span class="close">×</span></div>
+            <div class="diff">
+              <div class="del">- BUN_VERSION=1.4.1</div>
+              <div class="add">+ BUN_VERSION=1.4.2</div>
+            </div>
+            <div class="actions" style="display:flex;gap:var(--s-2)"><button class="btn btn-sm btn-primary">Apply</button><button class="btn btn-sm">Cancel</button></div>
+          </div>
+          <div class="vnote">A sheet that sits in the page instead of over it — for a confirmation whose
+            diff you must read in context of the page you came from.</div>
+        </figure>
+
+      </div>
+
+      <!-- ── Nav ─────────────────────────────────────────────────────────── -->
+      <div class="page-head"><h1 style="font-size:var(--fs-md)">Navigation</h1></div>
+      <div class="vgrid vgrid--one">
+
+        <figure class="variant">
+          <figcaption><b>A · 240px grouped sidebar</b><span class="tag ship">shipped</span></figcaption>
+          <div style="max-width:240px"><div class="nav">
+            <a href="overview-desktop.html"><span class="ico">◧</span><span>Overview</span></a>
+            <a href="machine-desktop.html"><span class="ico">▤</span><span>Machines</span></a>
+            <div class="nav-group-label">Fleet</div>
+            <a href="attention-desktop.html"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+            <a href="config-desktop.html"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+          </div></div>
+          <div class="vnote">Grouped, labelled, 240px. The shipped nav; the group labels are what make it
+            scannable and what a rail gives up.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>B · 72px icon rail</b><span class="tag">Foundry</span></figcaption>
+          <div class="navrail">
+            <a href="overview-desktop--foundry.html" aria-current="page"><span class="ico">◧</span></a>
+            <a href="machine-desktop--foundry.html"><span class="ico">▤</span></a>
+            <div style="height:1px;background:var(--border);margin:var(--s-2) 0"></div>
+            <a href="attention-desktop.html"><span class="ico">⚠</span><span class="count">2</span></a>
+            <a href="config-desktop--foundry.html"><span class="ico">⌗</span></a>
+          </div>
+          <div class="vnote">Icons only, groups become rules. Gives back 168px to the content and gives up
+            every label — an icon set becomes the whole interface, so it has to be right.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>C · top bar</b></figcaption>
+          <div class="navtop">
+            <b style="font-size:var(--fs-sm);padding:0 var(--s-3)">cmux</b>
+            <a href="overview-desktop.html">Overview</a>
+            <a href="machine-desktop.html">Machines</a>
+            <a href="attention-desktop.html">Attention · 2</a>
+            <a href="config-desktop.html">Config</a>
+            <span class="sp"></span>
+            <div class="avatar">SA</div>
+          </div>
+          <div class="vnote">Frees the whole viewport width; caps at ~6 items and loses the workspace/fleet
+            grouping. Right for a single-workspace tool, wrong once workspaces multiply.</div>
+        </figure>
+
+        <figure class="variant">
+          <figcaption><b>D · mobile tab bar</b><span class="tag ship">shipped</span></figcaption>
+          <div class="phonebox">
+            <div class="m-topbar" style="border-radius:var(--r-sm)">
+              <div class="brand"><div class="mark">cm</div><div class="brand-name">cmux</div></div>
+              <a class="icon-btn" href="#">⋯</a>
+            </div>
+            <nav class="tabbar">
+              <a href="overview-mobile.html" aria-current="page"><span class="ico">◧</span>Overview</a>
+              <a href="overview-mobile.html"><span class="ico">▤</span>Machines</a>
+              <a href="attention-mobile.html"><span class="ico">⚠<span class="badge">2</span></span>Attention</a>
+              <a href="overview-mobile.html"><span class="ico">◐</span>You</a>
+            </nav>
+          </div>
+          <div class="vnote">Four destinations, 44px targets. The mobile counterpart, unchanged by any
+            direction — the desktop nav question and the mobile one are separate decisions.</div>
+        </figure>
+
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">WP24 · component variants<a href="index.html">All options</a><button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>

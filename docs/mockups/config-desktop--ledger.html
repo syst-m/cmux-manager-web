@@ -1,0 +1,156 @@
+<!-- Direction C — Ledger. Markup copied from config-desktop.html; styling from mockups-ledger.css. Review surface: index.html. Do not edit in isolation — the pair must stay comparable. -->
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Config &amp; keys (desktop, light) · Ledger</title>
+<link rel="stylesheet" href="mockups-ledger.css">
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">cm</div>
+      <div>
+        <div class="brand-name">cmux</div>
+        <div class="brand-sub">ade-sandbox</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <a href="overview-desktop--ledger.html"><span class="ico">◧</span><span>Overview</span></a>
+      <a href="machine-desktop--ledger.html"><span class="ico">▤</span><span>Machines</span></a>
+      <div class="nav-group-label">Fleet</div>
+      <a href="attention-mobile.html"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+      <a href="config-desktop.html" aria-current="page"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+      <a href="overview-desktop--ledger.html"><span class="ico">≣</span><span>Audit</span></a>
+      <div class="nav-group-label">Workspace</div>
+      <a href="overview-desktop--ledger.html"><span class="ico">⚙</span><span>Settings</span></a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <a class="btn btn-ghost btn-sm" href="#">v1.0.0 · 4f2a91c</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>cmux</b><span class="sep">/</span>Config &amp; keys</div>
+      <div class="search">Search machines, workspaces, actions…<kbd>⌘K</kbd></div>
+      <div class="topbar-right">
+        <span class="live">live</span>
+        <div class="avatar">SA</div>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <div class="page-head">
+        <h1>Config &amp; keys</h1>
+        <div class="actions">
+          <button class="btn btn-sm">Export</button>
+          <button class="btn btn-sm">New change</button>
+          <button class="btn btn-sm btn-primary">Save all</button>
+        </div>
+      </div>
+
+      <nav class="tabs">
+        <a href="config-desktop.html#environment" aria-current="page">Environment</a>
+        <a href="config-desktop.html#agent-files">Agent files</a>
+        <a href="config-desktop.html#secrets">Secrets</a>
+      </nav>
+
+      <p class="mcard-meta" style="margin:-8px 0 var(--s-3)">
+        <span class="mono">ade-agent-env</span><span>·</span><span>ConfigMap</span><span>·</span>
+        <span>18 keys</span><span>·</span><span>updated 3d ago</span>
+      </p>
+      <p class="mcard-meta" style="margin:0 0 var(--s-4)">
+        <span>Applying to:</span>
+        <span class="chip chip-drift">⚠ cmux-dev-0 · BUN_VERSION 1.4.1</span>
+        <span class="chip chip-ok">✓ orca-dev-0</span>
+        <span class="chip chip-ok">✓ brave-otter-0</span>
+      </p>
+
+      <!-- key table. Values masked per rule 6 — only names, never raw values. -->
+      <table class="table" style="margin-bottom:var(--s-8)" id="environment">
+        <thead>
+          <tr><th>Key</th><th>Value</th><th>Source</th><th>Drift</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="name mono">ANTHROPIC_API_KEY</td>
+            <td>
+              <span class="mono">••••••••••••</span>
+              <button class="btn btn-sm btn-ghost" title="Reveal (audited)">👁</button>
+              <button class="btn btn-sm btn-ghost" title="Copy name">⧉</button>
+            </td>
+            <td class="num">Secret</td>
+            <td><span class="chip chip-ok">✓ in sync</span></td>
+          </tr>
+          <tr>
+            <td class="name mono">OPENAI_API_KEY</td>
+            <td>
+              <span class="mono">••••••••••••</span>
+              <button class="btn btn-sm btn-ghost" title="Reveal (audited)">👁</button>
+              <button class="btn btn-sm btn-ghost" title="Copy name">⧉</button>
+            </td>
+            <td class="num">Secret</td>
+            <td><span class="chip chip-drift">⚠ on 1 pod</span></td>
+          </tr>
+          <tr>
+            <td class="name mono">GH_TOKEN</td>
+            <td>
+              <span class="mono">••••••••••••</span>
+              <button class="btn btn-sm btn-ghost" title="Reveal (audited)">👁</button>
+              <button class="btn btn-sm btn-ghost" title="Copy name">⧉</button>
+            </td>
+            <td class="num">Secret</td>
+            <td><span class="chip chip-ok">✓</span></td>
+          </tr>
+          <tr>
+            <td class="name mono">CMUX_SSH_PORT</td>
+            <td><span class="mono">2222</span></td>
+            <td class="num">Config</td>
+            <td><span class="chip chip-ok">✓</span></td>
+          </tr>
+          <tr>
+            <td class="name mono">BUN_VERSION</td>
+            <td><span class="mono">1.4.2</span></td>
+            <td class="num">Config</td>
+            <td><span class="chip chip-drift">⚠ new</span></td>
+          </tr>
+          <tr>
+            <td colspan="4" style="color:var(--ink-3)" class="mono">… 13 more keys</td>
+          </tr>
+          <tr>
+            <td colspan="4"><button class="btn btn-sm btn-ghost">+ Add key</button></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- diff of the pending change against the last applied one -->
+      <div class="card">
+        <div class="card-head">
+          <h3>Diff against last change (v3 → current)</h3>
+          <span style="margin-left:auto;display:flex;gap:var(--s-2)">
+            <button class="btn btn-sm">Revert</button>
+            <button class="btn btn-sm btn-ghost">Close</button>
+          </span>
+        </div>
+        <div class="diff">
+          <div class="ctx">ade-agent-env</div>
+          <div class="del">- BUN_VERSION=1.4.1</div>
+          <div class="add">+ BUN_VERSION=1.4.2</div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">mockup · Config &amp; keys · 1440px · light · Ledger <a href="index.html">All options</a><button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>

@@ -1,0 +1,246 @@
+<!-- Direction B — Foundry. Markup copied from overview-desktop.html; styling from mockups-foundry.css. Review surface: index.html. Do not edit in isolation — the pair must stay comparable. -->
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Overview (desktop, dark) · Foundry</title>
+<link rel="stylesheet" href="mockups-foundry.css">
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">cm</div>
+      <div>
+        <div class="brand-name">cmux</div>
+        <div class="brand-sub">ade-sandbox</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <a href="overview-desktop.html" aria-current="page"><span class="ico">◧</span><span>Overview</span></a>
+      <a href="machine-desktop--foundry.html"><span class="ico">▤</span><span>Machines</span></a>
+      <div class="nav-group-label">Fleet</div>
+      <a href="attention-mobile.html"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+      <a href="config-desktop--foundry.html"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+      <a href="overview-desktop.html"><span class="ico">≣</span><span>Audit</span></a>
+      <div class="nav-group-label">Workspace</div>
+      <a href="overview-desktop.html"><span class="ico">⚙</span><span>Settings</span></a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <a class="btn btn-ghost btn-sm" href="#">v1.0.0 · 4f2a91c</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>cmux</b><span class="sep">/</span>Overview</div>
+      <div class="search">Search machines, workspaces, actions…<kbd>⌘K</kbd></div>
+      <div class="topbar-right">
+        <span class="live">live</span>
+        <div class="avatar">SA</div>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="page-head">
+        <h1>Overview</h1>
+        <div class="actions">
+          <button class="btn btn-sm">Helm</button>
+          <button class="btn btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <!-- Stat tiles: label · value · delta · sparkline. Proportional figures. -->
+      <section class="statgrid">
+        <div class="stat">
+          <div class="label">Machines</div>
+          <div class="value">4</div>
+          <div class="delta delta-up-good">+1 this week</div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 21 L11 20 L22 20 L33 19 L44 19 L55 18 L66 17 L77 15 L88 14"/>
+            <path class="cur"  d="M88 14 L99 12 L110 11 L120 9"/>
+            <circle cx="120" cy="9" r="3"/>
+          </svg>
+        </div>
+
+        <div class="stat">
+          <div class="label">Running</div>
+          <div class="value">3</div>
+          <div class="delta delta-flat">1 paused</div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 18 L11 18 L22 17 L33 17 L44 16 L55 16 L66 15 L77 15 L88 14"/>
+            <path class="cur"  d="M88 14 L99 14 L110 13 L120 13"/>
+            <circle cx="120" cy="13" r="3"/>
+          </svg>
+        </div>
+
+        <div class="stat tone-warning">
+          <div class="label">Needs input</div>
+          <div class="value">1</div>
+          <div class="delta delta-warn">waiting 2h 14m</div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 24 L11 23 L22 24 L33 22 L44 23 L55 21 L66 22 L77 20 L88 19"/>
+            <path class="cur"  d="M88 19 L99 16 L110 12 L120 7"/>
+            <circle cx="120" cy="7" r="3"/>
+          </svg>
+        </div>
+
+        <div class="stat tone-drift">
+          <div class="label">Drifts</div>
+          <div class="value">2</div>
+          <div class="delta delta-crit">1 image · 1 config</div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 26 L11 26 L22 25 L33 25 L44 24 L55 24 L66 23 L77 22 L88 21"/>
+            <path class="cur"  d="M88 21 L99 18 L110 15 L120 11"/>
+            <circle cx="120" cy="11" r="3"/>
+          </svg>
+        </div>
+      </section>
+
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Machines</h1>
+        <div class="actions">
+          <div class="seg">
+            <button aria-pressed="true">▦ Grid</button>
+            <button aria-pressed="false">☰ List</button>
+          </div>
+        </div>
+      </div>
+
+      <section class="grid">
+
+        <article class="mcard">
+          <div class="mcard-top">
+            <span class="dot dot-running"><span class="glyph"></span></span>
+            <span class="name">cmux-dev-0</span>
+            <span class="more">⋯</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">cmux</span><span class="ver">v0.65.2.2</span>
+            <span>·</span><span>120Gi iscsi-ext4</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter ok"><i style="width:31%"></i></span><span class="v">12m / 4</span></div>
+            <div class="row"><span>Memory</span><span class="meter ok"><i style="width:31%"></i></span><span class="v">4.9 / 16Gi</span></div>
+          </div>
+          <div class="mcard-foot">
+            <span class="dot dot-running"><span class="glyph"></span><span class="txt">Running · 12d</span></span>
+            <span class="spacer"></span>
+            <a class="btn btn-sm" href="terminal.html">Terminal</a>
+          </div>
+        </article>
+
+        <article class="mcard">
+          <div class="mcard-top">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <span class="name">orca-dev-0</span>
+            <span class="more">⋯</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">orca</span><span class="ver">v1.4.1</span>
+            <span>·</span><span>60Gi iscsi-ext4</span>
+            <span class="chip chip-drift">⚠ 1 drift</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter warn"><i style="width:62%"></i></span><span class="v">2.5 / 4</span></div>
+            <div class="row"><span>Memory</span><span class="meter warn"><i style="width:71%"></i></span><span class="v">5.7 / 8Gi</span></div>
+          </div>
+          <div class="mcard-foot">
+            <span class="dot dot-needs"><span class="glyph"></span><span class="txt">Needs input · 2h</span></span>
+            <span class="spacer"></span>
+            <a class="btn btn-sm" href="terminal.html">Terminal</a>
+          </div>
+        </article>
+
+        <article class="mcard">
+          <div class="mcard-top">
+            <span class="dot dot-idle"><span class="glyph"></span></span>
+            <span class="name">brave-otter-0</span>
+            <span class="more">⋯</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">cmux</span><span class="ver">v0.65.2.2</span>
+            <span>·</span><span>40Gi iscsi-ext4</span>
+            <span class="chip chip-drift">⚠ 1 drift</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter ok"><i style="width:14%"></i></span><span class="v">340m / 2</span></div>
+            <div class="row"><span>Memory</span><span class="meter ok"><i style="width:24%"></i></span><span class="v">1.9 / 8Gi</span></div>
+          </div>
+          <div class="mcard-foot">
+            <span class="dot dot-idle"><span class="glyph"></span><span class="txt">Idle · 1d</span></span>
+            <span class="spacer"></span>
+            <a class="btn btn-sm" href="terminal.html">Terminal</a>
+          </div>
+        </article>
+
+        <article class="mcard is-paused">
+          <div class="mcard-top">
+            <span class="dot dot-paused"><span class="glyph"></span></span>
+            <span class="name">brave-otter-1</span>
+            <span class="more">⋯</span>
+          </div>
+          <div class="mcard-meta">
+            <span class="rt">cmux</span><span class="ver">v0.65.2.2</span>
+            <span>·</span><span>40Gi retained</span>
+          </div>
+          <div class="mcard-res">
+            <div class="row"><span>CPU</span><span class="meter"><i style="width:0%"></i></span><span class="v">—</span></div>
+            <div class="row"><span>Memory</span><span class="meter"><i style="width:0%"></i></span><span class="v">—</span></div>
+          </div>
+          <div class="mcard-foot">
+            <span class="dot dot-paused"><span class="glyph"></span><span class="txt">Paused · 0 replicas</span></span>
+            <span class="spacer"></span>
+            <button class="btn btn-sm btn-primary">Resume</button>
+          </div>
+        </article>
+
+      </section>
+
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Needs attention</h1>
+        <div class="actions">
+          <button class="btn btn-sm">Mark all read</button>
+          <a class="btn btn-sm" href="attention-mobile.html">Open inbox →</a>
+        </div>
+      </div>
+
+      <section class="inbox">
+        <div class="inbox-row">
+          <span class="dot dot-needs"><span class="glyph"></span></span>
+          <span class="who">orca-dev-0</span>
+          <span class="what">agent idle 2h — waiting on a tool approval</span>
+          <span class="when">2h 14m</span>
+        </div>
+        <div class="inbox-row">
+          <span class="dot dot-needs"><span class="glyph"></span></span>
+          <span class="who">brave-otter-0</span>
+          <span class="what">claude — needs input since 14:02</span>
+          <span class="when">1d 3h</span>
+        </div>
+        <div class="inbox-row">
+          <span class="dot dot-failed"><span class="glyph"></span></span>
+          <span class="who">orca-dev-0</span>
+          <span class="what">image drift — running v1.4.1, desired v1.4.3</span>
+          <span class="when">3d</span>
+        </div>
+        <div class="inbox-row">
+          <span class="dot dot-failed"><span class="glyph"></span></span>
+          <span class="who">cmux-dev-0</span>
+          <span class="what">config drift — BUN_VERSION 1.4.1 on pod, 1.4.2 in ConfigMap</span>
+          <span class="when">3d</span>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">mockup · Overview · 1440px · dark · Foundry <a href="index.html">All options</a><button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>
