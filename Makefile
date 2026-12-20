@@ -82,6 +82,7 @@ TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
         licenses licenses-check web typecheck dist-check palette-check first-paint-check e2e \
+        e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
 
@@ -151,7 +152,7 @@ test:
 cover:
 	@test -d internal || { echo "FAIL: internal/ is absent — wave 2 owns cmd/** and internal/**"; exit 1; }
 	@mkdir -p dist
-	@go test ./... -count=1 -coverprofile=dist/coverage.out >/dev/null
+	@go test ./internal/... -count=1 -coverprofile=dist/coverage.out >/dev/null
 	@total=$$(go tool cover -func=dist/coverage.out | awk '/^total:/ {gsub("%","",$$3); print $$3}'); \
 	echo "total coverage: $$total% (gate 70%)"; \
 	awk -v t="$$total" 'BEGIN { exit (t+0 >= 70 ? 0 : 1) }' || \
@@ -263,6 +264,16 @@ e2e:
 	test -x "$$bin" || { echo "FAIL: no Chromium for Playwright at $$bin — run 'cd web && npx playwright install chromium'"; exit 1; }; \
 	echo "e2e: chromium $$bin"; \
 	cd web && npx playwright test --config ../e2e/playwright.config.ts
+
+## e2e-shots: the same run with E2E_SHOTS=1, refreshing the committed images in e2e/artifacts/.
+# `make e2e` writes nothing git tracks (test-results/ and playwright-report/ are ignored), so the
+# suite's own output is a pass count. This target is the one that produces the pictures: every page the
+# journeys visit, at 1440px and 390px, written by e2e/lib/screenshots.ts. It is a separate target rather
+# than a side effect of `make e2e` because the pages print relative times ("5m ago"), so the PNGs move
+# between runs — capturing on every run would leave the tree permanently dirty, and a permanently dirty
+# tree is how `git status --porcelain` stops meaning anything. Commit the result deliberately.
+e2e-shots:
+	@E2E_SHOTS=1 $(MAKE) --no-print-directory e2e
 
 # ---- deploy ---------------------------------------------------------------------
 

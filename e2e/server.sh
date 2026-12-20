@@ -14,14 +14,36 @@
 #   - exits non-zero, with the captured logs, if the build fails, the fake API fails to start, or
 #     /readyz never answers. It never exits 0 while not serving, and never serves while not ready —
 #     a framework that reports green when nothing ran is worse than no framework.
-#   - kills every child it started on exit, including on failure (see cleanup).
+#   - kills every process it started on every exit path, and kills it *completely* (see cleanup).
 #
 # Env:
 #   E2E_PORT        the HTTP port cmxweb listens on (default 8090; must be free)
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
 #   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way)
+#   E2E_CHECK_ONLY=1 run the leaked-process check (§0) and exit — start nothing, build nothing
+#   E2E_KILL_LEAKED=1 kill leaked processes the check finds, instead of only reporting them
 
 set -euo pipefail
+# Monitor mode, and it is the leak fix, not a cosmetic flag.
+#
+# `set -m` puts every background job this script starts in its **own process group**, whose PGID is
+# the job's PID — so `kill -- -"$pid"` reaches the whole tree under that job, not just the job.
+# Without it, `kill "$pid"` signals one process and leaves its children behind: `node
+# fake-kube-api.mjs` has none to speak of, but `bin/cmxweb serve` forks, and a `make build` that was
+# interrupted mid-compile leaves its compiler. WP12's deleted worktree proved the cost of the old
+# version: four processes (the `bash -c` wrapper, server.sh, node, cmxweb) were still running a day
+# after the merge, because killing a parent shell never signals what it spawned.
+#
+# Why `trap … EXIT` alone could never be the answer, even with INT and TERM already trapped (WP12 had
+# all three): a trap is a signal handler, and **SIGKILL is not deliverable to a handler** — the
+# process is gone before it runs. So a harness that SIGKILLs the command it started (which is what
+# killing a background task or removing a worktree does) executes no cleanup no matter how well the
+# trap is written. The only fix that survives that is one the *caller* can perform: signal the group.
+# `set -m` makes every child's group addressable by the PID the script already records, so
+# `kill -- -<pid>` from the trap — or from anything that knows the recorded PID — takes the whole
+# tree with it. The side effect is two job-control lines per run on stderr (`[1] 12345`, `[1]+
+# Terminated`); the script's own log is on stderr too, and they read as part of it.
+set -m
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${E2E_PORT:-8090}"
@@ -41,6 +63,42 @@ fail() {
   done
   exit 1
 }
+
+# ——— 0. the leak check ————————————————————————————————————————————————————————————————
+# Every process this script starts is recorded in PIDS_TO_KILL and killed by its trap — for the run
+# that is running now. It says nothing about a server left behind by a run that *died*, and WP12
+# produced exactly that: four processes from a deleted worktree, still listening, found in `ps` a day
+# later because nothing in the suite ever looked.
+#
+# So the suite now looks, on every start. `pgrep -a` prints pid + full command line, which is what
+# makes a leak diagnosable from the log alone: the command line carries the checkout path the server
+# was started from, so a server from a worktree that no longer exists names itself.
+#
+# Report-only by default. A server on the port is not always a leak — Playwright's
+# `reuseExistingServer: !CI` makes a warm local server the *intended* state, and killing it here would
+# break the fast path the config documents. `E2E_KILL_LEAKED=1` opts in to killing what it finds, and
+# `E2E_CHECK_ONLY=1` runs this and nothing else, which is the one command an agent asks when it wants
+# the answer without starting anything.
+leaked_pids() {
+  pgrep -a -f '[b]in/cmxweb serve|[f]ake-kube-api\.mjs' 2>/dev/null || true
+}
+LEAKED="$(leaked_pids)"
+if [ -n "$LEAKED" ]; then
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    printf 'e2e/server: LEAKED from an earlier run: %s\n' "$line" >&2
+  done <<<"$LEAKED"
+  if [ "${E2E_KILL_LEAKED:-0}" = "1" ]; then
+    while read -r pid _rest; do
+      [ -n "$pid" ] && { kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; }
+    done <<<"$LEAKED"
+    printf 'e2e/server: killed the leaked processes above (E2E_KILL_LEAKED=1)\n' >&2
+  fi
+fi
+if [ "${E2E_CHECK_ONLY:-0}" = "1" ]; then
+  [ -n "$LEAKED" ] || printf 'e2e/server: no leaked cmxweb/fake-kube-api processes\n' >&2
+  exit 0
+fi
 
 # ——— 1. the binary ————————————————————————————————————————————————————————————————
 # The embed is compiled in, so a stale bin/cmxweb tests a stale app. Build unless told to reuse.
@@ -69,12 +127,22 @@ fi
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/cmxweb-e2e.XXXXXX")" || { echo "e2e/server: mktemp failed" >&2; exit 1; }
 [ "${E2E_KEEP_LOGS:-0}" = "1" ] && log "scratch dir: $SCRATCH"
 
+kill_job() {
+  # Kill one recorded job *and everything under it*. `set -m` gave it a process group whose PGID is
+  # its PID, so `kill -- -PID` signals the group; the plain `kill PID` is the fallback for a shell
+  # where job control is unavailable (and for a job that already died, which is why both are `|| true`
+  # — a dead child must not turn a clean shutdown into a non-zero exit).
+  local pid="$1"
+  kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+}
+
 cleanup() {
-  # Runs on every exit path, including the failure paths below and Ctrl-C. `|| true` on each kill so a
-  # child that already died cannot turn a clean shutdown into a non-zero exit.
+  # Runs on every exit path the shell can be told about: normal exit, `exit 1` from fail(), Ctrl-C
+  # (INT) and SIGTERM. SIGKILL is the one signal that reaches no handler — see the header's §0.
   local code=$?
+  trap '' EXIT INT TERM            # one-shot: the kills below must not re-enter this function
   for pid in "${PIDS_TO_KILL[@]-}"; do
-    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+    [ -n "$pid" ] && kill_job "$pid"
   done
   wait 2>/dev/null || true
   if [ "${E2E_KEEP_LOGS:-0}" != "1" ]; then
@@ -197,5 +265,6 @@ log "ready — /healthz 200, /readyz 200, serving the embedded web/dist"
 # ——— 4. block —————————————————————————————————————————————————————————————————————————
 # `wait` keeps the script alive exactly as long as the server is, so a caller that backgrounds this
 # script can kill it and take the server with it. Playwright's webServer relies on exactly this: it
-# kills the command it started, the trap runs, and nothing is orphaned.
+# sends SIGTERM to the command it started, the INT/TERM trap runs cleanup, and cleanup kills each
+# recorded job's whole process group — which is the part that used to leak.
 wait "$CMXWEB_PID" || true

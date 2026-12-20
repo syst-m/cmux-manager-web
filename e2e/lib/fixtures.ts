@@ -492,12 +492,19 @@ export const machines: MachineExpectation[] = pods.map(expectMachine).sort((a, b
 export const machineIds: string[] = machines.map((m) => m.id).sort();
 
 /**
- * The list's restarts cell as the app renders it. `dto.SessionSummary.Restarts` is `omitempty`
- * (api/dto/dto.go:65), so a pod with zero restarts carries no `restarts` key at all and
- * Machines.tsx:138 (`{m.restarts}`) prints an empty cell — the fixture's `0` renders as "", not "0".
+ * The list's restarts cell as the app renders it: `dto.SessionSummary.Restarts` is now a plain
+ * `json:"restarts"` (api/dto/dto.go:65), so a pod with zero restarts serves `"restarts":0` and
+ * Machines.tsx:138 (`{m.restarts}`) prints `"0"`.
+ *
+ * The function survives as the single place the spec reads, because it used to be a lie worth
+ * encoding: through `5e4d086` the field was `json:"restarts,omitempty"` and the cell for a
+ * zero-restarts pod was the empty string, not `"0"` — the helper existed so 03 could assert the
+ * omitempty shape instead of typing `''` by hand. `77cd99d` (WP15's dto suite) dropped the
+ * `omitempty`, the cell became `"0"`, and the spec that read this helper was the only test in the
+ * repo that noticed. Keeping the indirection means the next time the DTO moves, one line moves here.
  */
 export function restartsCell(m: MachineExpectation): string {
-  return m.restarts === 0 ? '' : String(m.restarts);
+  return String(m.restarts);
 }
 
 export function machine(id: string): MachineExpectation {

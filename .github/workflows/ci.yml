@@ -1,4 +1,4 @@
-# CI — the six jobs of deployment.md §5.1, each one mirroring a Makefile target
+# CI — the jobs of deployment.md §5.1, each one mirroring a Makefile target
 # (§4): CI never runs a command the Makefile lacks, and a red run here reproduces on a
 # laptop with the same make invocation.
 #
@@ -6,11 +6,18 @@
 #   lint       gofmt -s · go vet · openapi-check · sha-check · licenses-check · golangci-lint
 #   test       go test ./... -count=1 · cover
 #   web        npm ci · typecheck · dist-check · palette-check · Vitest · dist commit-back
+#   e2e        npm ci · pinned playwright install · make e2e (WP23 — closes the gap §4 documented)
 #   manifests  render-check · rules-check · kustomize
 #   image      buildx multi-arch: OCI tarball on PRs, push to the local registry on main
 #
-# The five upstream jobs are independent; `image` needs all five, because the image it
-# builds must be the one whose bundle, lint, and manifests this commit produced.
+# The six upstream jobs are independent; `image` needs all six, because the image it
+# builds must be the one whose bundle, lint, tests, e2e journeys, and manifests this commit
+# produced.
+#
+# The e2e job is the one WP23 added, and it is the answer to the sentence in §4 that said the
+# `e2e` target "exists and passes locally, but ci.yml has no Playwright job yet … that install is
+# not yet pinned". It is pinned now, by `npx --no-install` resolving the `playwright` bin that
+# web/package.json pins at exactly 1.66.1 — see the step's own comment for why that is the pin.
 #
 # The golangci-lint pin is a contract, not a version number: v1.64.8 is a v1 binary and
 # .golangci.yml is written in the v1 schema (a `version: "2"` key makes v1 reject the
@@ -173,6 +180,61 @@ jobs:
           git diff --cached --quiet || git commit -m "chore(web): rebuild dist for ${GITHUB_SHA}"
           git push
 
+  # WP23: the Playwright job. The steps are `make e2e`'s own preflight list, in order, because that
+  # target is the contract (its header names the three things that can make the suite pass without
+  # testing anything, and each one is a step here):
+  #
+  #   1. e2e/ and e2e/playwright.config.ts  → actions/checkout
+  #   2. @playwright/test resolves from web/ → npm ci from the committed lockfile
+  #   3. the Chromium binary the config launches → the playwright install step below
+  #   4. the run itself → `make e2e`, which starts e2e/server.sh (so it needs Go: server.sh runs
+  #      `make build` and serves the embedded web/dist — never `vite preview`)
+  #
+  # CI=true is what makes the config's `forbidOnly` and `reuseExistingServer: false` take effect, so
+  # this job can never run a `.only` spec or talk to a server an earlier job left on the port.
+  e2e:
+    name: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # The install `make e2e`'s second preflight check depends on: the target resolves @playwright/test
+      # with `cd web && node -e "require.resolve('@playwright/test/package.json')"`, so the packages
+      # must come from web/package-lock.json — the same file the local run resolves through.
+      - name: install
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      # The pinned install. `npx --no-install` is the pin: it resolves `playwright` from
+      # web/node_modules/.bin/playwright — a symlink into @playwright/test@1.66.1, which
+      # web/package.json pins without a caret — and refuses to fetch anything from the registry if the
+      # local package is missing. Without `--no-install`, npx downloads the *latest* playwright and CI
+      # would test a browser build the repo never declared, which is the gap §4 called out.
+      # `--with-deps` installs the browser's system libraries via apt; that works here because GitHub's
+      # runner is sudo-capable. (It is not on this repo's dev host — uid 1000, no sudo — which is why
+      # e2e/playwright.config.ts carries the LD_LIBRARY_PATH/FONTCONFIG_FILE fallback instead.)
+      - name: install Chromium (pinned to web/package.json's @playwright/test 1.66.1)
+        working-directory: web
+        run: npx --no-install playwright install --with-deps chromium
+
+      # server.sh builds the binary it serves (web/dist is go:embed'd, so the artifact under test is a
+      # Go binary, not a Node server) — so this job needs the Go toolchain even though it runs no Go
+      # tests. Same GO_VERSION as the build job, from the workflow-level env block.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      # The same invocation the Makefile documents and a laptop runs: no duplicated playwright args, so a
+      # red run here reproduces with `make e2e` and nothing else.
+      - name: Playwright journeys
+        run: make e2e
+
   manifests:
     name: manifests
     runs-on: ubuntu-latest
@@ -194,7 +256,7 @@ jobs:
 
   image:
     name: image
-    needs: [build, lint, test, web, manifests]
+    needs: [build, lint, test, web, e2e, manifests]
     runs-on: ubuntu-latest
     env:
       # the human-facing version is the 7-char SHA (the *stamp* the binary carries is
