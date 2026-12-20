@@ -28,9 +28,9 @@ import (
 )
 
 // buildTestDeps runs the real buildDeps over a fake clientset holding one auth Secret, with the modes
-// the Deployment ships. The client is started because GetSecret reads the informer cache: an unstarted
-// client errors on every read and buildDeps would fall through to its not-found branch, which is the
-// path the test is not testing.
+// the Deployment ships. No Start is needed: buildDeps' only kube read is GetSecret, and since WP32
+// that is a by-name GET straight to the API — it answers on a client whose informers never ran, so
+// the token store gets seeded without a started cache behind it.
 func buildTestDeps(t *testing.T, mode string, secretData map[string][]byte) api.Deps {
 	t.Helper()
 
@@ -49,11 +49,6 @@ func buildTestDeps(t *testing.T, mode string, secretData map[string][]byte) api.
 		fake.NewSimpleClientset(objs...))
 	if err != nil {
 		t.Fatalf("kube.NewWithClientset: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := client.Start(ctx); err != nil {
-		t.Fatalf("kube.Client.Start: %v", err)
 	}
 
 	deps, err := buildDeps(cfg, serveFlags{}, client, slog.New(slog.NewTextHandler(io.Discard, nil)))

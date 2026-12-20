@@ -1,9 +1,9 @@
 package kube
 
-// cache_test.go — the read surface: the seven list/get pairs, the ordering that makes their JSON
-// byte-stable, the namespace the whole set is scoped to, the label set that says which of the
-// namespace's objects are cmux/orca machines, the pod-event field filter, and the two sentinel errors
-// the handlers map to 404.
+// cache_test.go — the read surface: the six list/get pairs (Secrets has no list and no lister any
+// more — GetSecret reads the API), the ordering that makes their JSON byte-stable, the namespace the
+// whole set is scoped to, the label set that says which of the namespace's objects are cmux/orca
+// machines, the pod-event field filter, and the two sentinel errors the handlers map to 404.
 //
 // The ordering and the scoping are not cosmetics. sortList is the precondition for the stable ETag in
 // api.md §1.5 — a list whose order came back off the watch would change the hash on every read and
@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,10 +26,11 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // objects widens a typed list into the interface sortList sorts, so one table can assert the ordering
-// of all seven list methods.
+// of all six list methods.
 func objects[T metav1.Object](items []T) []metav1.Object {
 	out := make([]metav1.Object, 0, len(items))
 	for _, item := range items {
@@ -74,16 +76,6 @@ func TestListIsSortedByNameAndStaysThatWay(t *testing.T) {
 			},
 			list: func(c *Client) ([]metav1.Object, error) {
 				objs, err := c.ListConfigMaps()
-				return objects(objs), err
-			},
-		},
-		{
-			resource: "secrets",
-			seed: []runtime.Object{
-				secretWith(ns, "zeta"), secretWith(ns, "alpha"), secretWith(ns, "mid"),
-			},
-			list: func(c *Client) ([]metav1.Object, error) {
-				objs, err := c.ListSecrets()
 				return objects(objs), err
 			},
 		},
@@ -266,6 +258,11 @@ func TestHouseLabelsSayWhichObjectsAreMachines(t *testing.T) {
 
 // TestGetAccessorsFindAndMiss is the other half of the read surface: each Get finds its object and
 // answers a miss with the sentinel IsNotFound recognises.
+//
+// The secrets row reaches the API rather than an Indexer — GetSecret is a by-name clientset GET
+// (WP32) — and the fake answers it the same way, which is why this table still covers it and why this
+// table alone would not have caught a GetSecret that silently read a cache. TestGetSecretReadsTheAPI
+// below is the test that can.
 func TestGetAccessorsFindAndMiss(t *testing.T) {
 	ns := DefaultNamespace
 	client, _ := startedTestClient(t, Config{},
@@ -336,6 +333,91 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 			t.Errorf("%s get of an absent object: err = %v, want one IsNotFound recognises",
 				tc.resource, err)
 		}
+	}
+}
+
+// TestGetSecretReadsTheAPIRatherThanTheCache pins the one read in this package that is not an Indexer
+// read.
+//
+// GetSecret has been both things at different times: a lister read until WP32, a by-name clientset
+// GET since. A fake clientset answers Get the same way whether or not an informer backs the client, so
+// the obvious test — seed a Secret, assert GetSecret returns it — passes under either implementation
+// and proves nothing. The two sub-tests below instead observe the two things the implementations
+// disagree about:
+//
+//   - on an unstarted client, where no informer has ever LISTed and every Indexer is empty, a
+//     GetSecret that reads the cache misses and one that reads the API finds the object;
+//   - on a started one, the fake records what the client actually sent — a live read leaves a `get`
+//     on secrets behind it, a cache read leaves no action at all, even though both return the value.
+//
+// The second is the load-bearing one: the first would also be satisfied by a read that happened to
+// consult a cache still holding the object.
+func TestGetSecretReadsTheAPIRatherThanTheCache(t *testing.T) {
+	const (
+		ns    = DefaultNamespace
+		name  = "cmux-manager-web-auth"
+		value = "s3cr3t\n"
+	)
+
+	t.Run("before the informer ever ran", func(t *testing.T) {
+		// newTestClient does not Start: every informer is wired and none has LISTed, so the caches are
+		// empty and only a call that goes to the API can find this Secret.
+		client := newTestClient(t, Config{}, secretWithData(ns, name, value))
+
+		secret, err := client.GetSecret(name)
+		if err != nil {
+			t.Fatalf("GetSecret on an unstarted client: %v — a GetSecret that reads the cache misses "+
+				"here, because the informer has never run", err)
+		}
+		assertSecretValue(t, secret, name, value)
+	})
+
+	t.Run("the fake records the GET the read sent", func(t *testing.T) {
+		client, cs := startedTestClient(t, Config{}, secretWithData(ns, name, value))
+
+		// Drop the informers' LIST/WATCH noise first: from here on the only actions the fake records
+		// are the ones GetSecret itself put on the wire.
+		cs.ClearActions()
+
+		secret, err := client.GetSecret(name)
+		if err != nil {
+			t.Fatalf("GetSecret on a started client: %v", err)
+		}
+		assertSecretValue(t, secret, name, value)
+
+		gets := []string{}
+		for _, action := range cs.Actions() {
+			get, ok := action.(k8stesting.GetAction)
+			if !ok || action.GetVerb() != "get" {
+				continue
+			}
+			if action.GetResource().Resource != "secrets" {
+				continue
+			}
+			gets = append(gets, get.GetName())
+		}
+		if got := strings.Join(gets, ","); got != name {
+			t.Errorf("GetSecret left %v of `get` actions on secrets, want exactly one named %q — "+
+				"a GetSecret that reads the Indexer sends nothing at all and records no action, "+
+				"which is the stale read WP32 removed", gets, name)
+		}
+	})
+}
+
+// assertSecretValue checks the object GetSecret returned is the named Secret in the managed namespace
+// carrying the one value it was seeded with — the assertion that makes "it came back" mean something.
+func assertSecretValue(t *testing.T, secret *corev1.Secret, name, value string) {
+	t.Helper()
+
+	if secret == nil {
+		t.Fatal("GetSecret returned a nil Secret and a nil error")
+	}
+	if secret.Name != name || secret.Namespace != DefaultNamespace {
+		t.Errorf("GetSecret returned %s/%s, want %s/%s",
+			secret.Namespace, secret.Name, DefaultNamespace, name)
+	}
+	if got := string(secret.Data["token"]); got != value {
+		t.Errorf("the returned Secret carries %q under token, want %q", got, value)
 	}
 }
 
@@ -416,6 +498,15 @@ func cmWith(namespace, name string) *corev1.ConfigMap {
 
 func secretWith(namespace, name string) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+}
+
+// secretWithData is secretWith with a value under the `token` key — the shape cmd/cmxweb/main.go's
+// local-auth Secret and the :reveal handler both read.
+func secretWithData(namespace, name, value string) *corev1.Secret {
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Data:       map[string][]byte{"token": []byte(value)},
+	}
 }
 
 func pvcWith(namespace, name string) *corev1.PersistentVolumeClaim {

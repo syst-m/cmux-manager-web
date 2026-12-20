@@ -1,11 +1,13 @@
 package kube
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"sort"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +31,14 @@ func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound) || apierrors.IsNotFound(err)
 }
 
+// secretReadTimeout bounds one GetSecret round trip. The kube package has no deadline of its own —
+// write.go's reads inherit the HTTP handler's context — and GetSecret keeps the name-only signature
+// internal/api's :reveal handler calls it with, so the context is built here rather than taken. Ten
+// seconds is the repo's other guard constant of the same shape (cmd/cmxweb's readHeaderTimeout and
+// internal/api's wsWriteTimeout); the one upstream request with a documented timeout is the
+// Prometheus collector's 5s.
+const secretReadTimeout = 10 * time.Second
+
 // sortList is the shared tail of every list method: propagate the lister error, then sort by name so
 // two identical reads return byte-identical JSON — the precondition for a stable ETag (api.md §1.5).
 func sortList[T metav1.Object](items []T, err error) ([]T, error) {
@@ -39,8 +49,8 @@ func sortList[T metav1.Object](items []T, err error) ([]T, error) {
 	return items, nil
 }
 
-// ListPods returns every pod in the namespace from the informer's Indexer — no API call
-// (data-flow.md §2: "No per-request GET anywhere in the read path").
+// ListPods returns every pod in the namespace from the informer's Indexer — no API call (data-flow.md
+// §2: "No per-request GET in the read path"; GetSecret is the one read that makes one, and by name).
 func (c *Client) ListPods() ([]*corev1.Pod, error) {
 	return sortList(c.pods().List(labels.Everything()))
 }
@@ -74,19 +84,47 @@ func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
 	return c.configMaps().Get(name)
 }
 
-// ListSecrets lists the namespace's secrets.
+// GetSecret reads one secret by name straight from the API. It is the one read in this file that is
+// not a cache read, and the only Secret accessor there is: ListSecrets went with it when Secrets left
+// the informer set (WP32).
 //
-// data-flow.md §2: "Secrets are read but never served raw. The informer watches Secrets so the UI can
-// show which keys exist and when they changed… the raw bytes never enter the response struct." This
-// returns the objects; internal/api reduces them to the dto projection. A handler that serialises a
-// corev1.Secret has leaked every value in it.
-func (c *Client) ListSecrets() ([]*corev1.Secret, error) {
-	return sortList(c.secrets().List(labels.Everything()))
-}
-
-// GetSecret fetches one secret by name.
+// It was a lister read until then, and that informer was the one the Role denies. The two
+// resourceNames rules in deploy/templates/00-rbac.yaml.tmpl authorise a GET of one of the three named
+// Secrets; a LIST of the collection carries an empty resource name, which a rule that names
+// resourceNames never matches. So the Secrets informer LISTed Forbidden on every start, Start() never
+// returned, and the pod sat at /readyz 503 with the probe failing — while the old v0.1.0 pod stayed
+// Ready on its already-established watch, which is never re-authorised.
+//
+// Both real consumers are by name anyway: cmd/cmxweb/main.go reads the local-auth Secret at startup,
+// and internal/api's audited :reveal handler reads one session's key. The collection LIST existed to
+// populate a cache no reader ever queried.
+//
+// data-flow.md §2: "Secrets are read but never served raw… the raw bytes never enter the response
+// struct." The caller reduces the object to a fingerprint and a byte length; a handler that
+// serialises a corev1.Secret has leaked every value in it.
+//
+// The context is built here rather than inherited. write.go's convention is a ctx parameter from
+// the HTTP handler, and GetSecret would follow it — except the signature is a package contract:
+// cmd/cmxweb's startup read and internal/api's :reveal handler both call it by name alone, and
+// internal/api is not this package's to change. A body that creates its own context makes
+// contextcheck mark GetSecret ctx-consuming and demand the same of its whole call chain (it
+// reports sessionDetail→secretRef→GetSecret at the handler in internal/api). The linter's
+// documented escape is a nolint directive on the declaration, which is why the fix lives here
+// and not in the file it gets flagged from.
+//
+// nolint:contextcheck
 func (c *Client) GetSecret(name string) (*corev1.Secret, error) {
-	return c.secrets().Get(name)
+	ctx, cancel := context.WithTimeout(context.Background(), secretReadTimeout)
+	defer cancel()
+
+	secret, err := c.clientset.CoreV1().Secrets(c.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("kube: get secret %s: %w", name, ErrNotFound)
+		}
+		return nil, fmt.Errorf("kube: get secret %s: %w", name, err)
+	}
+	return secret, nil
 }
 
 // ListPersistentVolumeClaims lists the namespace's PVCs (data-flow.md §3: "PVC name / size / storage
@@ -154,10 +192,6 @@ func (c *Client) services() corev1listers.ServiceNamespaceLister {
 
 func (c *Client) configMaps() corev1listers.ConfigMapNamespaceLister {
 	return c.informers.ConfigMaps.Lister().ConfigMaps(c.cfg.Namespace)
-}
-
-func (c *Client) secrets() corev1listers.SecretNamespaceLister {
-	return c.informers.Secrets.Lister().Secrets(c.cfg.Namespace)
 }
 
 func (c *Client) events() corev1listers.EventNamespaceLister {

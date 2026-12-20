@@ -32,11 +32,14 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/metrics"
 )
 
-// metricResourceNames is the seven-key vocabulary /readyz's body and cmxweb_cache_objects share
+// metricResourceNames is the six-key vocabulary /readyz's body and cmxweb_cache_objects share
 // (observability.md §1.2). Spelled out here on purpose: it is the set the doc's metric names imply,
 // and a rename of any key would change the readyz body and the gauge at once.
+//
+// Secrets is absent because it left the informer set in WP32 — the gauge has no resource="secrets"
+// series any more, and /readyz's body must not demand a key the Synced() map never sets.
 var metricResourceNames = []string{
-	"pods", "services", "configmaps", "secrets", "events", "persistentvolumeclaims", "statefulsets",
+	"pods", "services", "configmaps", "events", "persistentvolumeclaims", "statefulsets",
 }
 
 func TestConfigNormalizeFillsTheDefaults(t *testing.T) {
@@ -293,7 +296,7 @@ func TestReadsBeforeStartSeeAnEmptyCacheIsTheReadyZCase(t *testing.T) {
 		t.Errorf("GetPod before Start: err = %v, want a not-found cache miss", err)
 	}
 
-	// The per-type breakdown must be false for all seven, not just the one a caller happened to poll.
+	// The per-type breakdown must be false for all six, not just the one a caller happened to poll.
 	for _, name := range metricResourceNames {
 		if ok, present := client.Synced()[name]; !present || ok {
 			t.Errorf("Synced()[%q] = (%t, present=%t) before Start, want (false, true)", name, ok, present)
@@ -326,7 +329,7 @@ func TestReadsBeforeStartSeeAnEmptyCacheIsTheReadyZCase(t *testing.T) {
 }
 
 // TestSyncedIsKeyedByTheMetricResourceNames pins the vocabulary /readyz's body and
-// cmxweb_cache_objects share: exactly the seven names, no eighth, nothing missing.
+// cmxweb_cache_objects share: exactly the six names, no seventh, nothing missing.
 func TestSyncedIsKeyedByTheMetricResourceNames(t *testing.T) {
 	client := newTestClient(t, Config{})
 

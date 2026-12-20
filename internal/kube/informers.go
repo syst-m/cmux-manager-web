@@ -29,11 +29,19 @@ func newFactory(cs kubernetes.Interface, cfg Config) informers.SharedInformerFac
 // wireInformers takes exactly one informer per resource type off the factory and returns the
 // type→name map the client needs to report sync state in the app's own vocabulary.
 //
-// The set is closed: pods, services, configmaps, secrets, events, PVCs and statefulsets, because
-// those seven are what the UI's screens are built from (data-flow.md §3 sources every visible field
-// from one of them). Adding an eighth informer is a real cost — one more LIST, one more WATCH, one
-// more copy of every object in memory — so it happens by changing this function, not by a handler
-// asking for its own informer.
+// The set is closed: pods, services, configmaps, events, PVCs and statefulsets, because those six
+// are what the UI's screens are built from (data-flow.md §3 sources every visible field from one of
+// them). Adding a seventh informer is a real cost — one more LIST, one more WATCH, one more copy of
+// every object in memory — so it happens by changing this function, not by a handler asking for its
+// own informer.
+//
+// Secrets are not in it, and the absence is the load-bearing part. They were, until WP32 found the
+// informer could never have synced: the Role grants Secrets only through resourceNames rules, a
+// collection LIST carries an empty resource name, and a rule that names resourceNames never matches
+// one — so the Secrets LIST was Forbidden and Start() never returned (v0.1.1's pod never became
+// Ready). Removing it rather than widening the Role back to an unscoped secrets list is what F-11
+// was about: a namespace-wide LIST hands the pod's token every Secret in ade-sandbox raw. Secrets
+// are read by name instead — GetSecret (cache.go) is a clientset GET the Role does grant.
 func wireInformers(f informers.SharedInformerFactory) (Informers, map[reflect.Type]string, error) {
 	core := f.Core().V1()
 	apps := f.Apps().V1()
@@ -42,7 +50,6 @@ func wireInformers(f informers.SharedInformerFactory) (Informers, map[reflect.Ty
 		Pods:                   core.Pods(),
 		Services:               core.Services(),
 		ConfigMaps:             core.ConfigMaps(),
-		Secrets:                core.Secrets(),
 		Events:                 core.Events(),
 		PersistentVolumeClaims: core.PersistentVolumeClaims(),
 		StatefulSets:           apps.StatefulSets(),
@@ -58,7 +65,6 @@ func wireInformers(f informers.SharedInformerFactory) (Informers, map[reflect.Ty
 		reflect.TypeOf(&corev1.Pod{}):                   "pods",
 		reflect.TypeOf(&corev1.Service{}):               "services",
 		reflect.TypeOf(&corev1.ConfigMap{}):             "configmaps",
-		reflect.TypeOf(&corev1.Secret{}):                "secrets",
 		reflect.TypeOf(&corev1.Event{}):                 "events",
 		reflect.TypeOf(&corev1.PersistentVolumeClaim{}): "persistentvolumeclaims",
 		reflect.TypeOf(&appsv1.StatefulSet{}):           "statefulsets",
@@ -73,7 +79,6 @@ func validateInformers(inf Informers) error {
 		"pods":                   inf.Pods,
 		"services":               inf.Services,
 		"configmaps":             inf.ConfigMaps,
-		"secrets":                inf.Secrets,
 		"events":                 inf.Events,
 		"persistentvolumeclaims": inf.PersistentVolumeClaims,
 		"statefulsets":           inf.StatefulSets,
@@ -87,13 +92,12 @@ func validateInformers(inf Informers) error {
 }
 
 // informerSet pairs each resource name with its informer so the handlers and the metrics can iterate
-// the set instead of repeating seven blocks.
+// the set instead of repeating six blocks.
 func (c *Client) informerSet() map[string]cache.SharedIndexInformer {
 	return map[string]cache.SharedIndexInformer{
 		"pods":                   c.informers.Pods.Informer(),
 		"services":               c.informers.Services.Informer(),
 		"configmaps":             c.informers.ConfigMaps.Informer(),
-		"secrets":                c.informers.Secrets.Informer(),
 		"events":                 c.informers.Events.Informer(),
 		"persistentvolumeclaims": c.informers.PersistentVolumeClaims.Informer(),
 		"statefulsets":           c.informers.StatefulSets.Informer(),
@@ -136,7 +140,6 @@ var (
 	_ corev1informers.PodInformer                   = (corev1informers.PodInformer)(nil)
 	_ corev1informers.ServiceInformer               = (corev1informers.ServiceInformer)(nil)
 	_ corev1informers.ConfigMapInformer             = (corev1informers.ConfigMapInformer)(nil)
-	_ corev1informers.SecretInformer                = (corev1informers.SecretInformer)(nil)
 	_ corev1informers.EventInformer                 = (corev1informers.EventInformer)(nil)
 	_ corev1informers.PersistentVolumeClaimInformer = (corev1informers.PersistentVolumeClaimInformer)(nil)
 	_ appsv1informers.StatefulSetInformer           = (appsv1informers.StatefulSetInformer)(nil)
