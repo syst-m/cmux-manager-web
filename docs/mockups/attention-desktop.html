@@ -1,0 +1,186 @@
+<!doctype html>
+<!-- Needs attention, desktop. Closes the gap recorded in the wave-9 brief:
+     docs/ux.md:42 makes the inbox first-class, but the only rendering was
+     attention-mobile.html — overview-desktop.html:207's "Open inbox →" linked at
+     the *mobile* mockup, so a desktop user had no page to land on. The decision
+     (WP24): render it as a master-detail page, not a longer list — the actions
+     an inbox exists to prompt (approve, open, snooze) need a place to be taken,
+     and a list alone makes the desktop nav item a read-only duplicate of the
+     overview card it comes from. -->
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Needs attention (desktop, dark)</title>
+<link rel="stylesheet" href="mockups.css">
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">cm</div>
+      <div>
+        <div class="brand-name">cmux</div>
+        <div class="brand-sub">ade-sandbox</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <a href="overview-desktop.html"><span class="ico">◧</span><span>Overview</span></a>
+      <a href="machine-desktop.html"><span class="ico">▤</span><span>Machines</span></a>
+      <div class="nav-group-label">Fleet</div>
+      <a href="attention-desktop.html" aria-current="page"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+      <a href="config-desktop.html"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+      <a href="overview-desktop.html"><span class="ico">≣</span><span>Audit</span></a>
+      <div class="nav-group-label">Workspace</div>
+      <a href="overview-desktop.html"><span class="ico">⚙</span><span>Settings</span></a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <a class="btn btn-ghost btn-sm" href="#">v1.0.0 · 4f2a91c</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>cmux</b><span class="sep">/</span>Attention</div>
+      <div class="search">Search machines, workspaces, actions…<kbd>⌘K</kbd></div>
+      <div class="topbar-right">
+        <span class="live">live</span>
+        <div class="avatar">SA</div>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="page-head">
+        <h1>Needs attention</h1>
+        <div class="actions">
+          <button class="btn btn-sm">Mark all read</button>
+          <button class="btn btn-sm">Refresh</button>
+        </div>
+      </div>
+
+      <!-- Three counts, then the work. The tiles are the same component as the
+           overview's, without sparklines: an inbox number has no history to plot
+           until it is acknowledged, and a flat sparkline is a lie about data. -->
+      <section class="statgrid">
+        <div class="stat tone-warning">
+          <div class="label">Needs input</div>
+          <div class="value">2</div>
+          <div class="delta delta-warn">oldest waiting 2h 14m</div>
+        </div>
+        <div class="stat tone-drift">
+          <div class="label">Drifts</div>
+          <div class="value">2</div>
+          <div class="delta delta-crit">1 image · 1 config</div>
+        </div>
+        <div class="stat">
+          <div class="label">Acknowledged today</div>
+          <div class="value">3</div>
+          <div class="delta delta-flat">2 approved · 1 snoozed</div>
+        </div>
+      </section>
+
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Inbox</h1>
+        <div class="actions">
+          <div class="seg">
+            <button aria-pressed="true">All 4</button>
+            <button aria-pressed="false">Needs input 2</button>
+            <button aria-pressed="false">Drifts 2</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- master · detail. The list is the same four rows the overview shows; the
+           detail pane is what the desktop page adds over the mobile one. -->
+      <div style="display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:var(--s-5);align-items:start">
+
+        <div>
+          <div class="card" style="margin-bottom:var(--s-4)">
+            <div class="card-head"><h3>Needs input · 2</h3></div>
+            <div class="inbox">
+              <div class="inbox-row" style="border-color:var(--accent);background:var(--accent-subtle)">
+                <span class="dot dot-needs"><span class="glyph"></span></span>
+                <span class="who">orca-dev-0</span>
+                <span class="what">agent idle 2h — waiting on a tool approval</span>
+                <span class="when">2h 14m</span>
+              </div>
+              <div class="inbox-row">
+                <span class="dot dot-needs"><span class="glyph"></span></span>
+                <span class="who">brave-otter-0</span>
+                <span class="what">claude — needs input since 14:02</span>
+                <span class="when">1d 3h</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Drifts · 2</h3></div>
+            <div class="inbox">
+              <div class="inbox-row">
+                <span class="dot dot-failed"><span class="glyph"></span></span>
+                <span class="who">orca-dev-0</span>
+                <span class="what">image drift — running v1.4.1, desired v1.4.3</span>
+                <span class="when">3d</span>
+              </div>
+              <div class="inbox-row">
+                <span class="dot dot-failed"><span class="glyph"></span></span>
+                <span class="who">cmux-dev-0</span>
+                <span class="what">config drift — BUN_VERSION 1.4.1 on pod, 1.4.2 in ConfigMap</span>
+                <span class="when">3d</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- detail pane: the selected row, and the actions that close it -->
+        <div class="card">
+          <div class="card-head">
+            <span class="dot dot-needs"><span class="glyph"></span></span>
+            <h3>orca-dev-0</h3>
+            <a class="link" href="machine-desktop.html">Machine →</a>
+          </div>
+
+          <div class="kv" style="margin-bottom:var(--s-4)">
+            <div class="k">Raised</div>
+            <div class="v">today 11:48 · 2h 14m ago</div>
+          </div>
+          <div class="kv" style="margin-bottom:var(--s-4)">
+            <div class="k">Waiting on</div>
+            <div class="v">tool approval · Bash(npm test)</div>
+          </div>
+          <div class="kv" style="margin-bottom:var(--s-4)">
+            <div class="k">Asked by</div>
+            <div class="v">claude · workspace cmux/main</div>
+          </div>
+          <div class="kv" style="margin-bottom:var(--s-4)">
+            <div class="k">Snoozed until</div>
+            <div class="v">not snoozed</div>
+          </div>
+
+          <div class="diff" style="margin-bottom:var(--s-4)">
+            <div class="ctx">$ npm test</div>
+            <div class="ctx">› vitest run 12 files, 218 tests</div>
+          </div>
+
+          <div class="page-head" style="margin-bottom:0">
+            <div class="actions" style="margin-left:0">
+              <button class="btn btn-sm btn-primary">Approve</button>
+              <a class="btn btn-sm" href="terminal.html">Open terminal</a>
+              <button class="btn btn-sm">Snooze 1h</button>
+              <button class="btn btn-sm btn-danger">Dismiss</button>
+            </div>
+          </div>
+        </div>
+
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">mockup · Needs attention · 1440px · dark<a href="index.html">All options</a><button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>

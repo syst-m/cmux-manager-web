@@ -1,0 +1,249 @@
+<!-- Direction C — Ledger. Markup copied from machine-desktop.html; styling from mockups-ledger.css. Review surface: index.html. Do not edit in isolation — the pair must stay comparable. -->
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cmux-manager-web — Machine detail (desktop, dark) · Ledger</title>
+<link rel="stylesheet" href="mockups-ledger.css">
+</head>
+<body>
+<div class="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="mark">cm</div>
+      <div>
+        <div class="brand-name">cmux</div>
+        <div class="brand-sub">ade-sandbox</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <a href="overview-desktop--ledger.html"><span class="ico">◧</span><span>Overview</span></a>
+      <a href="machine-desktop.html" aria-current="page"><span class="ico">▤</span><span>Machines</span></a>
+      <div class="nav-group-label">Fleet</div>
+      <a href="attention-mobile.html"><span class="ico">⚠</span><span>Attention</span><span class="count">2</span></a>
+      <a href="config-desktop--ledger.html"><span class="ico">⌗</span><span>Config &amp; keys</span></a>
+      <a href="overview-desktop--ledger.html"><span class="ico">≣</span><span>Audit</span></a>
+      <div class="nav-group-label">Workspace</div>
+      <a href="overview-desktop--ledger.html"><span class="ico">⚙</span><span>Settings</span></a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <a class="btn btn-ghost btn-sm" href="#">v1.0.0 · 4f2a91c</a>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="crumbs"><b>Machines</b><span class="sep">/</span>cmux-dev-0</div>
+      <div class="search">Search machines, workspaces, actions…<kbd>⌘K</kbd></div>
+      <div class="topbar-right">
+        <span class="live">live</span>
+        <div class="avatar">SA</div>
+      </div>
+    </header>
+
+    <main class="content">
+
+      <!-- machine header -->
+      <div class="page-head">
+        <h1 style="display:flex;align-items:center;gap:var(--s-3)">
+          <span class="dot dot-running"><span class="glyph"></span></span>
+          <span class="mono">cmux-dev-0</span>
+        </h1>
+        <div class="actions">
+          <a class="btn btn-sm" href="terminal.html">Terminal</a>
+          <button class="btn btn-sm btn-primary">Actions ⌄</button>
+        </div>
+      </div>
+      <p class="mcard-meta" style="margin:-12px 0 var(--s-6)">
+        <span class="rt">cmux runtime</span><span>·</span>
+        <span>StatefulSet cmux-dev, ordinal 0</span><span>·</span>
+        <span>120Gi iscsi-ext4</span><span>·</span>
+        <span class="ver">10.10.111.139</span>
+      </p>
+
+      <nav class="tabs">
+        <a href="machine-desktop.html" aria-current="page">Overview</a>
+        <a href="terminal.html">Logs</a>
+        <a href="terminal.html">Terminal</a>
+        <a href="config-desktop--ledger.html">Config</a>
+        <a href="config-desktop--ledger.html">Secrets</a>
+        <a href="machine-desktop.html">Metrics</a>
+      </nav>
+
+      <!-- 2×2 metric grid -->
+      <section class="detail-grid">
+
+        <div class="card">
+          <div class="card-head">
+            <h3>CPU</h3>
+            <a class="link" href="#">open in Grafana ↗</a>
+          </div>
+          <div class="value" style="font-size:var(--fs-2xl);font-weight:600;letter-spacing:-.02em">31%</div>
+          <div class="meter ok" style="margin-top:var(--s-3)"><i style="width:31%"></i></div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 22 L11 21 L22 22 L33 20 L44 21 L55 19 L66 20 L77 18 L88 17"/>
+            <path class="cur"  d="M88 17 L99 16 L110 15 L120 14"/>
+            <circle cx="120" cy="14" r="3"/>
+          </svg>
+          <p style="font-size:var(--fs-xs);margin-top:var(--s-2)">4 cores · 12m avg over 1h</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>Memory</h3>
+            <a class="link" href="#">open in Grafana ↗</a>
+          </div>
+          <div class="value" style="font-size:var(--fs-2xl);font-weight:600;letter-spacing:-.02em">4.9<span style="font-size:var(--fs-md);color:var(--ink-3)"> / 16 Gi</span></div>
+          <div class="meter ok" style="margin-top:var(--s-3)"><i style="width:31%"></i></div>
+          <svg class="spark" viewBox="0 0 120 28" preserveAspectRatio="none" aria-hidden="true">
+            <path class="hist" d="M0 19 L11 19 L22 18 L33 18 L44 18 L55 17 L66 17 L77 17 L88 16"/>
+            <path class="cur"  d="M88 16 L99 16 L110 15 L120 15"/>
+            <circle cx="120" cy="15" r="3"/>
+          </svg>
+          <p style="font-size:var(--fs-xs);margin-top:var(--s-2)">working set 4.9 Gi · limit 16 Gi</p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Uptime</h3></div>
+          <div class="kv">
+            <span class="k">Uptime</span>
+            <span class="v">12d 4h</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Restarts</span>
+            <span class="v">3 · last 11d 2h ago</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Pod IP</span>
+            <span class="v">10.42.3.17</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Node</span>
+            <span class="v">k3s-server-1</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>Image</h3></div>
+          <div class="kv">
+            <span class="k">Running</span>
+            <span class="v">v0.65.2.2</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Desired</span>
+            <span class="v ok">v0.65.2.2 ✓ in sync</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Latest upstream</span>
+            <span class="v new">v0.65.2.4 ↑</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Registry</span>
+            <span class="v">10.10.111.134:5000/ade-sandbox/cmux</span>
+          </div>
+          <div class="kv" style="margin-top:var(--s-3)">
+            <span class="k">Checked</span>
+            <span class="v">4h ago</span>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- workspaces -->
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Workspaces</h1>
+        <div class="actions"><button class="btn btn-sm">Open in cmux</button></div>
+      </div>
+
+      <table class="table" style="margin-bottom:var(--s-8)">
+        <thead>
+          <tr><th>Workspace</th><th>Agents</th><th>Agent status</th><th>Last activity</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="name mono">~/workspace/ade-sandbox-containers</td>
+            <td class="num">2</td>
+            <td><span class="dot dot-running"><span class="glyph"></span><span class="txt">Running</span></span></td>
+            <td class="num">4m ago</td>
+          </tr>
+          <tr>
+            <td class="name mono">~/workspace/cmux-manager-web</td>
+            <td class="num">1</td>
+            <td><span class="dot dot-idle"><span class="glyph"></span><span class="txt">Idle</span></span></td>
+            <td class="num">1h ago</td>
+          </tr>
+          <tr>
+            <td class="name mono">~/workspace/notes</td>
+            <td class="num">0</td>
+            <td><span class="dot dot-paused"><span class="glyph"></span><span class="txt">No agents</span></span></td>
+            <td class="num">3d ago</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- events -->
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Events</h1>
+        <div class="actions"><span class="chip">last 24h</span></div>
+      </div>
+
+      <table class="table" style="margin-bottom:var(--s-8)">
+        <thead>
+          <tr><th>Time</th><th>Reason</th><th>Message</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">14:02:11</td>
+            <td><span class="dot dot-failed"><span class="glyph"></span><span class="txt">BackOff</span></span></td>
+            <td class="mono" style="font-size:var(--fs-sm)">Container started, exit code 137</td>
+            <td><a class="btn btn-sm btn-ghost" href="terminal.html">Logs →</a></td>
+          </tr>
+          <tr>
+            <td class="num">09:41:03</td>
+            <td><span class="dot dot-starting"><span class="glyph"></span><span class="txt">Killing</span></span></td>
+            <td class="mono" style="font-size:var(--fs-sm)">Stopping container cmuxd-remote</td>
+            <td><a class="btn btn-sm btn-ghost" href="terminal.html">Logs →</a></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <!-- access -->
+      <div class="page-head">
+        <h1 style="font-size:var(--fs-md)">Access</h1>
+      </div>
+
+      <div class="card">
+        <div class="access-row">
+          <span class="k">SSH</span>
+          <span class="v">cmux@10.10.111.139:2222</span>
+          <button class="btn btn-sm btn-ghost copy">⧉</button>
+        </div>
+        <div class="access-row">
+          <span class="k">WS-PTY</span>
+          <span class="v">10.10.111.139:7777</span>
+          <button class="btn btn-sm btn-ghost copy">⧉</button>
+        </div>
+        <div class="access-row">
+          <span class="k">Lease</span>
+          <span class="v" style="color:var(--ink-3)">not enabled</span>
+          <button class="btn btn-sm copy">Issue <span class="chip">v1.1</span></button>
+        </div>
+        <div class="access-row">
+          <span class="k">Host key</span>
+          <span class="v">ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…</span>
+          <button class="btn btn-sm btn-ghost copy">⧉</button>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+
+<div class="mockup-note">mockup · Machine detail · 1440px · dark · Ledger <a href="index.html">All options</a><button class="theme-toggle">Light</button></div>
+<script src="mockups.js"></script>
+</body>
+</html>

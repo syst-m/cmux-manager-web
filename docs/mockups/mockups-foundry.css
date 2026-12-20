@@ -1,0 +1,255 @@
+/* ─── Foundry — style direction B (docs/mockups/index.html, WP24) ─────────
+   Optimises for: density and scanning speed. A 72px icon rail, a 2px spacing
+   root, 30px controls, and a machine-detail screen that fits a laptop without
+   scrolling. Hierarchy comes from borders and type weight, not from whitespace
+   or shadow — so a card at 6px radius with a 1px border reads as a cell in a
+   grid, and the grid is the page.
+   Gives up: the 40px hero figure (the largest number on the page drops from
+   30px to 24px), the whitespace-led hierarchy that makes the current Vellum
+   layout legible at a glance, and the two webfonts — Foundry ships on
+   system-ui + the system mono, which is a departure from design.md §3 and is
+   flagged as one, not smuggled in.
+   Colour: inherits Vellum's validated ramp and both documented surfaces
+   unchanged (docs/mockups/palettes.json → `foundry`). The point of inheriting
+   is that it proves a direction can rebuild the whole layout system without
+   touching a single gate-validated hex, so scripts/palette-check.sh stays
+   green for free. Everything below that is shell, type, space, radius, elevation.
+   ------------------------------------------------------------------------ */
+
+@import url("mockups.css");
+
+/* ─── tokens: light ─────────────────────────────────────────────────────── */
+
+:root, [data-theme="light"] {
+  color-scheme: light;
+
+  --plane: #eeeeec;
+  --surface: #fbfbf9;          /* gate-checked: palettes.json → current.light.surface */
+  --surface-2: #f1f1ef;
+  --surface-3: #e6e6e3;
+
+  --border: rgba(15,17,21,.14);
+  --border-strong: rgba(15,17,21,.24);
+
+  --ink: #14161a;
+  --ink-2: #565d66;            /* 6.43:1 on --surface */
+  --ink-3: #767d86;            /* 4.02:1 on --surface */
+  --ink-on-accent: #ffffff;
+
+  --accent: #6250d6;
+  --accent-strong: #4f3dbd;
+  --accent-subtle: #ece9fb;
+  --accent-ring: rgba(98,80,214,.45);
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  /* categorical ramp — inherited verbatim from the documented set */
+  --s1: #6250d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100;
+  --s5: #e87ba4; --s6: #008300; --s7: #2a78d6; --s8: #e34948;
+
+  --meter-ok: #0ca30c;        --meter-ok-track: #cfeacb;
+  --meter-warn: #fab219;      --meter-warn-track: #fbe8bd;
+  --meter-danger: #d03b3b;    --meter-danger-track: #f4d2d2;
+  --meter-accent: #6250d6;    --meter-accent-track: #ddd7f6;
+
+  --chart-surface: #fbfbf9;
+  --grid: #e6e7e3;
+  --axis: #c9cbc5;
+
+  /* elevation is a border, not a shadow */
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: none;
+
+  --scrim: rgba(15,17,21,.42);
+}
+
+/* ─── tokens: dark (Foundry's primary mode) ─────────────────────────────── */
+
+[data-theme="dark"] {
+  color-scheme: dark;
+
+  --plane: #0c0d0f;
+  --surface: #16181a;          /* gate-checked: palettes.json → current.dark.surface */
+  --surface-2: #1d2024;
+  --surface-3: #262a2f;
+
+  --border: rgba(255,255,255,.12);
+  --border-strong: rgba(255,255,255,.20);
+
+  --ink: #e2e6ea;              /* 14.19:1 on --surface */
+  --ink-2: #9aa1ab;            /* 6.83:1 */
+  --ink-3: #6b727c;            /* 3.66:1 */
+  --ink-on-accent: #12111f;
+
+  --accent: #9085e9;
+  --accent-strong: #a89ef0;
+  --accent-subtle: #241f45;
+  --accent-ring: rgba(144,133,233,.45);
+
+  --status-good: #0ca30c;
+  --status-warning: #fab219;
+  --status-serious: #ec835a;
+  --status-critical: #d03b3b;
+
+  --s1: #9085e9; --s2: #d95926; --s3: #199e70; --s4: #c98500;
+  --s5: #d55181; --s6: #0ca30c; --s7: #3987e5; --s8: #e66767;
+
+  --meter-ok: #0ca30c;        --meter-ok-track: #17331a;
+  --meter-warn: #fab219;      --meter-warn-track: #3a2f11;
+  --meter-danger: #d03b3b;    --meter-danger-track: #3a1c1c;
+  --meter-accent: #9085e9;    --meter-accent-track: #26234a;
+
+  --chart-surface: #16181a;
+  --grid: #26292e;
+  --axis: #383c41;
+
+  --shadow-1: none;
+  --shadow-2: none;
+  --shadow-3: none;
+
+  --scrim: rgba(0,0,0,.60);
+}
+
+/* ─── type / space / radius / motion ─────────────────────────────────────
+   A tighter scale (12/13/15/16/18/20/24/28 — ratio ≈1.11) and a 2px spacing
+   root. --fs-base stays 15px: design.md §3 calls it the accessibility floor,
+   and a denser direction is allowed to shrink everything except the body text
+   that rule protects. */
+
+:root, [data-theme] {
+  --fs-xs: 12px; --fs-sm: 13px; --fs-base: 15px; --fs-md: 16px;
+  --fs-lg: 18px; --fs-xl: 20px; --fs-2xl: 24px; --fs-3xl: 28px;
+
+  --s-1: 2px; --s-2: 4px; --s-3: 6px; --s-4: 8px; --s-5: 10px;
+  --s-6: 12px; --s-8: 16px; --s-10: 20px; --s-12: 24px; --s-16: 32px;
+
+  --r-xs: 2px; --r-sm: 4px; --r-md: 6px; --r-lg: 8px; --r-full: 999px;
+
+  --dur-1: 100ms; --dur-2: 160ms; --dur-3: 240ms;
+}
+
+/* system-ui instead of Inter, system mono instead of JetBrains Mono — the
+ * webfont pair is the thing Foundry gives up to ship zero font assets. */
+body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+code, .mono, .term, .fp, .logline, .diff,
+.brand-sub, .search kbd, .mcard-top .name, .mcard-meta .ver, .mcard-res .row .v,
+.table .num, .kv .v, .access-row .v, .inbox-row .who {
+  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* ─── shell: the rail ────────────────────────────────────────────────────── */
+
+.app { grid-template-columns: 72px 1fr; }
+
+.sidebar {
+  padding: var(--s-3) var(--s-2);
+  align-items: center;
+  gap: var(--s-4);
+  border-right: 1px solid var(--border-strong);
+}
+.brand { justify-content: center; }
+.brand-name, .brand-sub { display: none; }
+.mark { width: 32px; height: 32px; border-radius: var(--r-md); font-size: 12px; }
+
+.nav { width: 100%; gap: 2px; }
+.nav a {
+  position: relative;
+  justify-content: center;
+  padding: var(--s-2) 0;
+  border-radius: var(--r-sm);
+}
+.nav a span:not(.ico):not(.glyph) { display: none; }
+.nav a[aria-current="page"] {
+  /* a 2px inset marker instead of Vellum's filled pill */
+  background: var(--surface-2);
+  color: var(--ink);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* group labels become rules: a rail has no room for the words Fleet/Workspace */
+.nav-group-label {
+  font-size: 0;
+  height: 1px;
+  margin: var(--s-3) var(--s-2) var(--s-2);
+  padding: 0;
+  background: var(--border);
+}
+.nav .count {
+  position: absolute; top: 0; right: 2px;
+  margin: 0; padding: 0 4px;
+  font-size: 9px; line-height: 1.3;
+}
+.sidebar-foot { align-items: center; }
+.sidebar-foot .btn { padding: 0; border: 0; background: transparent; font-size: 9px; }
+
+.topbar {
+  height: 48px;
+  padding: 0 var(--s-6);
+  background: var(--plane);
+  backdrop-filter: none;
+  border-bottom: 1px solid var(--border-strong);
+}
+.search { height: 30px; max-width: 360px; background: var(--surface-2); }
+.avatar { width: 26px; height: 26px; }
+.content { padding: var(--s-6) var(--s-8) var(--s-12); max-width: 1600px; }
+.page-head { margin-bottom: var(--s-4); }
+.page-head h1 { font-size: var(--fs-xl); letter-spacing: -.01em; }
+
+/* ─── controls ──────────────────────────────────────────────────────────── */
+
+.btn { height: 30px; padding: 0 var(--s-3); border-radius: var(--r-sm); font-size: var(--fs-xs); }
+.btn-sm { height: 24px; padding: 0 var(--s-2); font-size: var(--fs-xs); }
+.btn-primary { box-shadow: none; }
+.seg { padding: 1px; gap: 1px; background: var(--plane); }
+.seg button { padding: 3px var(--s-2); font-size: var(--fs-xs); }
+.seg button[aria-pressed="true"] { background: var(--surface); box-shadow: none; border-radius: var(--r-xs); }
+.chip { border-radius: var(--r-xs); padding: 1px var(--s-2); }
+.tabs { gap: var(--s-4); margin-bottom: var(--s-4); }
+.tabs a { min-height: 32px; padding: var(--s-1) 0; }
+
+/* ─── surfaces: every card is a cell, so every card is flat ─────────────── */
+
+.card { padding: var(--s-4); border-radius: var(--r-md); box-shadow: none; }
+.statgrid { gap: var(--s-2); margin-bottom: var(--s-6); }
+.stat {
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md);
+  box-shadow: none;
+}
+.stat .value { font-size: var(--fs-xl); letter-spacing: -.01em; }  /* 24px, not 30px */
+.spark { height: 20px; }
+
+.grid { gap: var(--s-2); grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); margin-bottom: var(--s-6); }
+.mcard {
+  padding: var(--s-3) var(--s-4) var(--s-4);
+  border-radius: var(--r-md);
+  box-shadow: none;
+}
+.mcard:hover { box-shadow: none; border-color: var(--border-strong); }
+.mcard-top .name { font-size: var(--fs-sm); }
+.mcard-res .row { grid-template-columns: 40px 1fr auto; }
+
+.table { border-radius: var(--r-sm); font-size: var(--fs-xs); }
+.table th { padding: var(--s-2) var(--s-3); background: var(--plane); }
+.table td { padding: var(--s-2) var(--s-3); }
+
+.inbox { gap: var(--s-1); }
+.inbox-row { padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); font-size: var(--fs-xs); }
+
+.detail-grid { gap: var(--s-2); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); margin-bottom: var(--s-6); }
+.diff { padding: var(--s-2) var(--s-3); border-radius: var(--r-sm); line-height: 1.6; }
+.term { border-radius: var(--r-sm); padding: var(--s-3) var(--s-4); font-size: 13px; min-height: 220px; }
+.term-bar { border-radius: var(--r-sm); padding: var(--s-1) var(--s-2); }
+
+.drawer {
+  width: min(560px, 92vw);
+  border-radius: 0;
+  border-left: 1px solid var(--border-strong);
+  box-shadow: none;
+  padding: var(--s-5);
+}
+
+.mockup-note { border-radius: var(--r-sm); box-shadow: none; }

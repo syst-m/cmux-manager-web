@@ -822,6 +822,12 @@ code, .mono, .term, .fp, .logline, .diff {
   cursor: pointer;
 }
 .theme-toggle:hover { background: var(--surface-3); color: var(--ink); }
+/* every mockup links back to the review index from inside the pill (WP24) */
+.mockup-note a {
+  color: var(--accent); text-decoration: none; font-weight: 600;
+  padding: 2px var(--s-2); border-radius: var(--r-sm);
+}
+.mockup-note a:hover { background: var(--accent-subtle); }
 /* in the phone mockups the pill sits in flow under the device, not fixed */
 .mockup-note.inline { position: static; box-shadow: none; margin: var(--s-4) auto 0; }
 .phone-stage { display: flex; flex-direction: column; align-items: center; }

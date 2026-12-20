@@ -1,14 +1,27 @@
 # Design system
 
-Status: **draft for review** · Last updated: 2026-12-17 · Related: [ux](ux.md) · [architecture](architecture.md) · [plan](plan.md)
+Status: **in review — one direction implemented, two proposed** · Last updated: 2026-12-20 · Related: [mockups](mockups/) · [ux](ux.md) · [architecture](architecture.md) · [plan](plan.md)
 
 The look-and-feel layer: colour, type, spacing, components, and the rules the mockups in
 [mockups/](mockups/) are built from. Hand-written CSS with tokens — no Tailwind, matching both
-sibling repos.
+sibling repos. [mockups/](mockups/) is the review surface: the implemented direction and both
+proposed alternatives, rendered per screen, with a place to record the answer.
 
 ---
 
-## 1. Direction, in one paragraph
+## 1. Direction
+
+**Implemented: Vellum.** Everything in §2–§6 documents one direction — the warm neutral surfaces
+and violet accent that `web/src/styles/tokens.css` ships today, and the eight original mockups.
+**Proposed, unranked: Foundry and Ledger** (§1.2), added in WP24 and rendered on the three
+highest-traffic screens in [mockups/](mockups/).
+
+This section exists because the M1 gate — `plan.md:289`, *"mockups complete 8/8. `Awaiting your
+approval`"* — has been open since before M2 started. It could not close while there was exactly one
+design to approve: approving it meant approving the only option on the table. A review needs a
+comparison to be a review, so §1.2 puts two more there and §1.3 says what picking one costs.
+
+### 1.1 Vellum — implemented
 
 An operations console that should feel **quiet, dense and confident** — closer to a well-set
 instrument panel than to a marketing dashboard. Warm-to-cool neutral surfaces, one violet accent
@@ -25,6 +38,43 @@ Three principles that decide most arguments:
    drift badge and the delta figures.
 3. **Density is a feature.** Body text at 15px, tables at 13–14px, terminal at 14px minimum.
    A console you have to scroll to see the fleet isn't a console.
+
+### 1.2 Foundry and Ledger — proposed
+
+Neither is a reskin of Vellum: each changes the *layout system* (shell width, control sizes,
+radius, elevation model) as well as the tokens, and each states in its own header what it
+optimises for and what it gives up. Both are expressed the way rule 3 requires — hand-written
+custom properties, no Tailwind, no CSS-in-JS, no UI kit — and both pass the §7 gate in both modes.
+
+| | **Foundry** ([css](mockups/mockups-foundry.css)) | **Ledger** ([css](mockups/mockups-ledger.css)) |
+|---|---|---|
+| Optimises | Density and scanning: 72px icon rail, 2px spacing root, 30px controls, flat bordered cells instead of shadows | Reading: white sheet on a cool grey desk, 1360px measure, 8px spacing root, serif figures, tabular numerals in every column |
+| Gives up | The 40px hero figure (largest number 30px → 24px), whitespace-led hierarchy, and both webfonts — ships on system-ui + system mono, a flagged departure from §3 | The violet accent (Ledger's is blue), the compact rhythm that packs four tiles per row, and §3's "no display or serif face anywhere" |
+| Palette | Inherits Vellum's validated hexes verbatim — the proof a direction can rebuild the layout without touching a gate-validated colour | The only re-stepped ramp: all eight light slots clear 3:1, so light mode needs no contrast relief (§2.4); costs the pastel end of Vellum's set |
+| Tokens | 31 of 67 shared tokens differ from Vellum's | 49 of 67 differ, plus one new token kind (`--font-display`) |
+
+### 1.3 What changing direction costs
+
+Rule 3 bans Tailwind, CSS-in-JS and a UI kit, so every value in §2–§5 exists as a hand-written
+custom property in **one file**: `web/src/styles/tokens.css` (183 lines, 72 tokens), consumed by
+the component rules in `web/src/styles/`. That makes a direction change cheaper to *evaluate* than
+in any stack where styling is spread across components — and more expensive to *adopt* than a
+theme switch, which is what this document has to say out loud:
+
+- **It is a rewrite of that file, not a switch.** Vellum and Foundry share 67 token names and
+  differ on 31 of them; Vellum and Ledger share 67 and differ on 49, and Ledger adds a token kind
+  Vellum has no slot for. There is no subset small enough to change "just the accent".
+- **No component is theme-independent.** Every component rule reads these tokens, so a direction
+  change restyles the whole app at once — including the screens nobody argued about. That is the
+  mechanism, not a risk to mitigate: it is why the alternatives are rendered on three screens and
+  the other five ship as drawn.
+- **The gate moves with it.** §7 checks `--surface` against §2.1; a new direction changes §2.1, so
+  the palette manifest (§7) is where the new values get recorded, and `make palette-check` grades
+  them before the tokens do.
+- **The mockups and the token file must stay in step.** Today they do: all 69 token names shared by
+  `mockups.css` and `tokens.css` have identical values. Wave 10's job is to keep that true after the
+  rewrite — a direction approved in the mockups and not carried into `tokens.css` is the failure
+  mode this package exists to prevent.
 
 ## 2. Colour
 
@@ -158,7 +208,8 @@ the generic rule reads differently in the two modes.
 
 One UI sans, one mono. **No display or serif face anywhere** — including the hero figure, which
 stays in the same sans as everything else (a display face on a hero number reads as off-brand
-decoration).
+decoration). This is Vellum's rule and the one §1.2's alternatives break on purpose: Ledger adds
+`--font-display` for numerals and titles only, and Foundry drops both webfonts for system stacks.
 
 | Role | Stack |
 |---|---|
@@ -251,13 +302,35 @@ Small set, each defined once:
 ## 7. The `palette-check` gate
 
 Both siblings validate their tokens in CI; `pgsql-insights` has a `palette-check` Makefile
-target, and this project gets the same. `scripts/palette-check.sh` extracts every hex from
-`web/src/styles/tokens.css` and runs `scripts/validate_palette.js` against this document's two
-surfaces, in both modes:
+target, and this project gets the same. `scripts/palette-check.sh` extracts every hex from a
+stylesheet and runs `scripts/validate_palette.js` against the surfaces that palette documents, in
+both modes:
 
 ```sh
 make palette-check   # → six checks, both modes, exit non-zero on FAIL
 ```
+
+The expected values come from [`mockups/palettes.json`](mockups/palettes.json) — the palette
+manifest, one entry per direction, each declaring its hue order, both ramps, both surfaces, its
+accent, and the stylesheet that carries them:
+
+| Invocation | Grades |
+|---|---|
+| `palette-check.sh` | `web/src/styles/tokens.css` against `current` — what `make palette-check` and CI run |
+| `palette-check.sh <file.css>` | any stylesheet against `current` |
+| `palette-check.sh --palette foundry` | a manifest entry on its own (checks 1/6 then read the declaration, and the output line says so rather than implying a file was read) |
+| `palette-check.sh docs/mockups/mockups-ledger.css --palette ledger` | that direction's own CSS against its own entry |
+| `palette-check.sh --palette all` | every entry, in one report |
+
+Before WP24 the script carried one palette in three shell variables, so it could answer exactly one
+question — *does `tokens.css` still match §2.4?* — and any alternative direction failed check 6 by
+definition: the gate could reject a proposal it had no way to grade. A direction is now graded by
+pointing the script at its own entry, which is how Foundry and Ledger were shown to pass (§1.2).
+`current` keeps an inline fallback so a missing manifest cannot take the CI gate down, and its
+output lines are byte-identical to the pre-manifest script's, so an old CI log still diffs cleanly.
+
+`scripts/palette-search.mjs` reads the same manifest (`--palette ledger --limit 5`), so a proposed
+ordering can be checked against the search that produced it instead of taken on faith.
 
 The gate is what keeps the numbers in §2 honest: change a token and the CVD ordering has to be
 re-verified, not eyeballed. Same for the first-paint and dist checks inherited from the
@@ -270,21 +343,40 @@ step, open in a browser. Chosen over generated images deliberately: a 4B image m
 type badly, and the point of a mockup here is to be *readable and diffable* so the look-and-feel
 can be argued about in review.
 
-| File | Shows |
-|---|---|
-| `overview-desktop.html` | Overview at 1440px, dark |
-| `overview-mobile.html` | Overview at 390px, dark |
-| `machine-desktop.html` | Machine detail at 1440px, dark |
-| `terminal.html` | Machine detail — terminal + logs, dark |
-| `config-desktop.html` | Config & keys at 1440px, light |
-| `attention-mobile.html` | Needs-attention inbox at 390px, light |
-| `light.html` | Overview at 1440px, light — the light-mode proof |
-| `index.html` | Index linking all of the above |
+| File | Direction | Shows |
+|---|---|---|
+| `index.html` | — | **the review surface** — every direction per screen, the component sheet, the pending as-built tiles, and the radios that record the answer |
+| `overview-desktop.html` | Vellum | Overview at 1440px, dark |
+| `overview-desktop--foundry.html` | Foundry | the same markup, Foundry's stylesheet |
+| `overview-desktop--ledger.html` | Ledger | the same markup, Ledger's stylesheet |
+| `machine-desktop.html` | Vellum | Machine detail at 1440px, dark |
+| `machine-desktop--foundry.html` | Foundry | the same markup, Foundry's stylesheet |
+| `machine-desktop--ledger.html` | Ledger | the same markup, Ledger's stylesheet |
+| `config-desktop.html` | Vellum | Config & keys at 1440px, light |
+| `config-desktop--foundry.html` | Foundry | the same markup, Foundry's stylesheet |
+| `config-desktop--ledger.html` | Ledger | the same markup, Ledger's stylesheet |
+| `overview-mobile.html` | Vellum | Overview at 390px, dark |
+| `attention-desktop.html` | Vellum | Needs attention at 1440px, dark — new in WP24; ux.md:42 makes the inbox first-class but only a mobile rendering existed, so the desktop nav item had no page to land on |
+| `attention-mobile.html` | Vellum | Needs-attention inbox at 390px, light |
+| `terminal.html` | Vellum | Machine detail — terminal + logs, dark |
+| `light.html` | Vellum | Overview at 1440px, light — the light-mode proof |
+| `components.html` | — | the variant sheet: Table, StatTile, Drawer, Chip, SegmentedBar, ErrorPanel and the nav, 2+ variants each, including the two audit fixes |
 
-Each mockup links one shared `mockups.css` built from the tokens above, with the theme applied
-per-page via `data-theme`, so the light and dark versions are the same markup with different
-values — which is the point.
+Supporting files: `mockups.css` (Vellum's stylesheet — all 69 token names it shares with
+`web/src/styles/tokens.css` carry identical values), `mockups-foundry.css` and
+`mockups-ledger.css` (each `@import`s the shared sheet, then re-declares the token block and the
+component rules its direction changes), `palettes.json` (the manifest §7 reads), and `mockups.js`
+(the corner theme toggle).
+
+Each mockup links one shared stylesheet per direction, with the theme applied per-page via
+`data-theme`, so the light and dark versions are the same markup with different values — which is
+the point. The `--foundry` / `--ledger` pages are markup copies of their Vellum counterpart with
+the `<link>` swapped and the title and pill relabelled, generated from the originals by script so a
+pair cannot drift while the review is open; editing one in isolation is the one way this set goes
+stale.
 
 ---
 
-**Next:** the mockups themselves, then the commit and the M0/M1 review gate.
+**Next:** the review itself — record a direction per screen in
+[mockups/index.html](mockups/index.html), which closes the `plan.md:289` gate; wave 10 then
+rewrites `web/src/styles/tokens.css` from the answer (§1.3) and lands the component fixes with it.

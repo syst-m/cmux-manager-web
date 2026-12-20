@@ -1,0 +1,129 @@
+{
+  "_comment": [
+    "Palette manifest — the named palettes docs/mockups/ is built from.",
+    "",
+    "Before this file, scripts/palette-check.sh hardcoded one palette in three shell",
+    "variables (EXPECTED_LIGHT, EXPECTED_DARK, EXPECTED_SURFACE_*), so it could only",
+    "answer 'does tokens.css still match design.md §2.4'. A proposed palette that was",
+    "not yet in design.md failed check 6 no matter how good it was, which made the",
+    "gate unable to judge an alternative — the exact thing WP24 asks it to do. The",
+    "manifest is now the single source of those expected values: the script reads the",
+    "entry named by --palette (default: current) instead of carrying its own table.",
+    "",
+    "Fields per palette:",
+    "  order    the slot order, which IS the CVD-safety mechanism (design.md §2.4)",
+    "  light/dark  the two independently selected steps per hue + the surface they were",
+    "              validated against — not an inversion of one another",
+    "  accent   §2.3 — brand + focus only, never a series colour, so not gate-checked",
+    "  status   §2.5 — fixed, one pair of values for both modes, never themed",
+    "  review   what this palette is, for the M1 gate: in-production | proposed | rejected",
+    "",
+    "Adding a direction here without adding its CSS + mockups is fine: the script",
+    "validates a manifest entry on its own (checks 2-5 need only the hexes)."
+  ],
+
+  "version": 1,
+  "doc": "docs/design.md §2.3–§2.5",
+  "validator": "scripts/validate_palette.js",
+
+  "palettes": {
+    "current": {
+      "label": "Vellum",
+      "status": "in-production",
+      "mockups": [
+        "overview-desktop.html", "overview-mobile.html", "machine-desktop.html",
+        "terminal.html", "config-desktop.html", "attention-mobile.html",
+        "attention-desktop.html", "light.html"
+      ],
+      "css": "mockups.css",
+      "order": ["violet", "orange", "aqua", "yellow", "magenta", "green", "blue", "red"],
+      "light": {
+        "surface": "#fbfbf9",
+        "ramp": ["#6250d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#2a78d6", "#e34948"]
+      },
+      "dark": {
+        "surface": "#16181a",
+        "ramp": ["#9085e9", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#3987e5", "#e66767"]
+      },
+      "accent": { "light": "#6250d6", "dark": "#9085e9" },
+      "status_colors": {
+        "good": "#0ca30c", "warning": "#fab219", "serious": "#ec835a", "critical": "#d03b3b"
+      },
+      "notes": [
+        "The shipped set. Order chosen by scripts/palette-search.mjs over all 5,040",
+        "orderings of these eight hues with violet pinned to slot 1: four pass both",
+        "modes, all at identical margins (worst adjacent CVD ΔE 9.1 light / 8.4 dark,",
+        "normal-vision 19.6 / 19.3). The first of the four is adopted.",
+        "Three light slots sit below 3:1 on #fbfbf9 — aqua 2.72, yellow 2.09, magenta",
+        "2.60 — a documented conditional relax that obligates visible direct labels or",
+        "a table view (design.md §2.4 'The contrast relief rule')."
+      ]
+    },
+
+    "foundry": {
+      "label": "Foundry",
+      "status": "proposed",
+      "mockups": [
+        "overview-desktop--foundry.html", "machine-desktop--foundry.html",
+        "config-desktop--foundry.html"
+      ],
+      "css": "mockups-foundry.css",
+      "order": ["violet", "orange", "aqua", "yellow", "magenta", "green", "blue", "red"],
+      "light": {
+        "surface": "#fbfbf9",
+        "ramp": ["#6250d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#2a78d6", "#e34948"]
+      },
+      "dark": {
+        "surface": "#16181a",
+        "ramp": ["#9085e9", "#d95926", "#199e70", "#c98500", "#d55181", "#0ca30c", "#3987e5", "#e66767"]
+      },
+      "accent": { "light": "#6250d6", "dark": "#9085e9" },
+      "status_colors": {
+        "good": "#0ca30c", "warning": "#fab219", "serious": "#ec835a", "critical": "#d03b3b"
+      },
+      "notes": [
+        "Deliberately inherits Vellum's validated ramp and both documented surfaces:",
+        "Foundry is a direction about shell, type, spacing, radius and elevation, not",
+        "about colour. Inheriting is the point — it proves a direction can change the",
+        "whole layout system without touching a single gate-validated hex, so the gate",
+        "stays green for free. Its own values (plane, surface-2/3, ink, meters) are in",
+        "mockups-foundry.css; the gate checks only the ramp and the surface."
+      ]
+    },
+
+    "ledger": {
+      "label": "Ledger",
+      "status": "proposed",
+      "mockups": [
+        "overview-desktop--ledger.html", "machine-desktop--ledger.html",
+        "config-desktop--ledger.html"
+      ],
+      "css": "mockups-ledger.css",
+      "order": ["blue", "green", "magenta", "orange", "violet", "red", "aqua", "yellow"],
+      "light": {
+        "surface": "#ffffff",
+        "ramp": ["#2877c2", "#0d8e00", "#f250ad", "#b9673f", "#9178dd", "#ee0042", "#01a483", "#a27900"]
+      },
+      "dark": {
+        "surface": "#1b2028",
+        "ramp": ["#2d83d5", "#2c8424", "#d53494", "#d27649", "#906cee", "#fd0047", "#00ab89", "#9d7b2a"]
+      },
+      "accent": { "light": "#2877c2", "dark": "#7fa9f2" },
+      "status_colors": {
+        "good": "#0ca30c", "warning": "#fab219", "serious": "#ec835a", "critical": "#d03b3b"
+      },
+      "notes": [
+        "The one direction that re-steps the ramp, so the one direction the old gate",
+        "could not validate at all (check 6 compared against Vellum's hexes and failed",
+        "any other set). Found by re-stepping the same eight hue ANGLES with the brand",
+        "accent moved violet -> blue, then searching orderings: 40 of the 5,040 pass",
+        "both modes with every slot at >= 3:1 on its own surface; this is the best.",
+        "Worst adjacent CVD ΔE 9.1 light / 9.4 dark, normal-vision 17.5 / 17.2.",
+        "The claim: all eight light slots clear 3:1, so the light mode needs no contrast",
+        "relief — the cost is that the light ramp loses its pastel end (a muted 8-slot",
+        "categorical set cannot clear the chroma floor and CVD separation at once; the",
+        "search over chroma 0.72x and 0.8x max in-gamut yields zero passing orderings)."
+      ]
+    }
+  }
+}
