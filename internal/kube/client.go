@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"reflect"
 	"sync"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
@@ -182,6 +184,10 @@ type Client struct {
 	cfg     Config
 	restCfg *rest.Config
 
+	// newExecutor dials the pods/exec subresource; defaultExecutorFactory is the real SPDY dialer
+	// and the field exists so a test can hand in a fake executor (write.go:executorFactory).
+	newExecutor executorFactory
+
 	clientset kubernetes.Interface
 	factory   informers.SharedInformerFactory
 	informers Informers
@@ -230,21 +236,47 @@ func NewWithClientset(cfg Config, cs kubernetes.Interface) (*Client, error) {
 	return newClient(cfg, restCfg, cs)
 }
 
+// NewWithExecutor is NewWithClientset with the pods/exec dialer named: the seam internal/api uses to
+// build a Router whose exec sessions are served by a fake executor, because a fake clientset has no
+// SPDY server for NewSPDYExecutor to talk to. Without it the exec half of /ws/exec is only testable
+// inside this package, and the endpoint that exists to serve it is not testable at all.
+func NewWithExecutor(
+	cfg Config,
+	cs kubernetes.Interface,
+	exec func(*rest.Config, string, *url.URL) (remotecommand.Executor, error),
+) (*Client, error) {
+	if cs == nil {
+		return nil, fmt.Errorf("kube: NewWithExecutor called with a nil clientset")
+	}
+	if exec == nil {
+		return nil, fmt.Errorf("kube: NewWithExecutor called with a nil executor")
+	}
+	cfg = cfg.Normalize()
+	restCfg, _ := cfg.RESTConfig()
+	return newClientWithExecutor(cfg, restCfg, cs, exec)
+}
+
 // newClient is the shared body of both constructors: one factory, one informer set, one attach.
 func newClient(cfg Config, restCfg *rest.Config, cs kubernetes.Interface) (*Client, error) {
+	return newClientWithExecutor(cfg, restCfg, cs, defaultExecutorFactory)
+}
+
+// newClientWithExecutor is newClient with the exec dialer supplied rather than defaulted.
+func newClientWithExecutor(cfg Config, restCfg *rest.Config, cs kubernetes.Interface, exec executorFactory) (*Client, error) {
 	factory := newFactory(cs, cfg)
 	inf, names, err := wireInformers(factory)
 	if err != nil {
 		return nil, err
 	}
 	c := &Client{
-		cfg:       cfg,
-		restCfg:   restCfg,
-		clientset: cs,
-		factory:   factory,
-		informers: inf,
-		names:     names,
-		log:       logx.Named(nil, logx.LoggerKube),
+		cfg:         cfg,
+		restCfg:     restCfg,
+		newExecutor: exec,
+		clientset:   cs,
+		factory:     factory,
+		informers:   inf,
+		names:       names,
+		log:         logx.Named(nil, logx.LoggerKube),
 	}
 	// Handlers attach before Start so the very first LIST's deltas are counted; attaching after the
 	// factory runs would miss the initial batch and leave the ETag counter at zero.

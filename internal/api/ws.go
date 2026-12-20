@@ -1,51 +1,1444 @@
 package api
 
-import "net/http"
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
-// ws.go — api.md §13 (v1): the three WebSocket routes, declared here so the route table is complete
-// and the upgrade path has one home.
+	"github.com/gorilla/websocket"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// ws.go — api.md §13 (v1): the three WebSocket routes.
 //
 // They are the only routes in the table that are not request/response, which is why they are a file of
 // their own rather than folded into sessions.go or config.go: each one answers 101 and then owns a
 // bidirectional protocol with frame schemas the spec defines in x-asyncapi blocks, and none of that
 // protocol is expressible through response.go's writeBody.
 //
-// All three answer 501 in M2. The upgrade itself is one call — gorilla/websocket is already in the
-// module graph, currently as an indirect dependency via client-go, and promoting it to a direct
-// require is the kind of go.mod change the contract asks me to declare rather than slip in. Behind the
-// upgrade sits work that does not exist yet: a per-resource snapshot/delta encoder and the resume ring
-// buffer for /ws/live, the 200-line/250 ms batching and the mid-stream container switch for /ws/logs,
-// and the tty=true merged-stream pump plus the read-only stdin drop for /ws/exec. Each handler names
-// the dependency it is waiting on so M3 fills a body instead of redesigning a route.
-
-// handleWSLive is GET /api/v1/ws/live (api.md §13.1, read-only): the multiplexed live-state stream the
-// SPA reads instead of polling the session list (OQ-5: one connection, all subscribed resources,
-// debounced at 2 s, hello → snapshot → deltas, protocol ping every 30 s, resume via resumeToken +
-// since over a ring buffer of the last 500 frames or 5 minutes, stale buffer → snapshots flagged
-// resynced: true, malformed token → close 4402).
+// M2 shipped these as three notImplemented bodies whose comments named what each was waiting on. WP29
+// supplies all three at once, because the three dependencies were one design: the upgrade itself (one
+// gorilla/websocket call, promoted from an indirect require in the same commit), the frame types —
+// which are dto's, so a handler marshals a declared shape instead of inventing a wire format the spec
+// already fixes — and the kube-side streaming API behind two of them.
 //
-// Awaits: the frame encoders for WsHelloFrame / WsSnapshotFrame / WsDeltaFrame / WsErrorFrame and the
-// ring buffer the resume token indexes into. The snapshot source itself exists (kube's indexers are
-// the read path); what is missing is the debounce-and-diff layer between them and a socket.
-func (r *Router) handleWSLive(w http.ResponseWriter, req *http.Request) { notImplemented(w, req) }
-
-// handleWSLogs is GET /api/v1/ws/logs (api.md §13.2, read-only): the pods/log follow=true bridge,
-// batched at max 200 lines or 250 ms, with the container switchable mid-stream through a WsSwitchFrame
-// so the client never re-dials, and a stream-end frame carrying the reason (on pod_replaced the SPA
-// reconnects with since=<last ts>).
+// Three pieces of plumbing are shared and therefore live here exactly once:
 //
-// Awaits: the batching pump. kube.Client.PodLogs already returns a streaming io.ReadCloser for a
-// container, so the read side is built; what is missing is the read → batch → frame loop and the
-// container-switch control frame that swaps the upstream reader without dropping the socket.
-func (r *Router) handleWSLogs(w http.ResponseWriter, req *http.Request) { notImplemented(w, req) }
+//	wsUpgrader  one upgrade policy (same-origin) and §13's custom close codes
+//	wsConn      one socket with one writer — gorilla allows one concurrent write, every channel has two
+//	wsStreams   §14's per-subject concurrent-stream budget (2 exec, 4 logs)
+//
+// The three protocols themselves stay separate: §13.1 is a pub/sub with a resume buffer, §13.2 is a
+// batched relay of one upstream reader, §13.3 is a byte bridge. What they share is the socket, not the
+// protocol.
+
+// wsProtocolVersion is the "v" every §13 frame carries. It is a constant rather than a per-frame
+// literal because a client that receives anything else (live.ts checks `frame.v !== 1`) drops the
+// frame, so the value is part of the wire contract.
+const wsProtocolVersion = 1
+
+// §13's custom close codes. The set is closed: a close reason the spec does not name is a reason the
+// SPA has no branch for, and live.ts switches on exactly these.
+const (
+	wsCloseAuthFailed     = 4401 // auth failed
+	wsCloseResumeRejected = 4402 // resume token rejected
+	wsCloseRoleDenied     = 4403 // role denied
+	wsCloseStreamLimit    = 4409 // per-user stream limit hit (§14)
+	// wsCloseNormal is the standard 1000, used for the two ends §13 gives no custom code for: a
+	// live client silent past §13.1's 90 s, and an exec whose shell exited.
+	wsCloseNormal = websocket.CloseNormalClosure
+)
+
+// §13.2's batching and §13.1's timing, as the spec states them.
+const (
+	// wsLogBatchMaxLines and wsLogBatchWindow are §13.2's "max 200 lines or 250ms, whichever first":
+	// one frame per line is 4,000 frames a minute for a chatty agent and a JSON-parse death spiral in
+	// the browser.
+	wsLogBatchMaxLines = 200
+	wsLogBatchWindow   = 250 * time.Millisecond
+
+	// wsLogDefaultTail is the tailLines a /ws/logs connect uses when the client names none — the
+	// openapi LogTail default, and the value the SPA's Logs page asks for explicitly.
+	wsLogDefaultTail = 200
+
+	// wsLogMaxLineBytes bounds one log line. A container that prints 1 MB of nothing is a real
+	// workload, and bufio.Scanner's 64 KB default would end the stream over it.
+	wsLogMaxLineBytes = 1 << 20
+
+	// §13.1's heartbeat and debounce: a protocol ping every 30 s, a client silent for 90 s is dropped,
+	// and the informer state is debounced at 2 s.
+	wsLivePingInterval = 30 * time.Second
+	wsLiveSilence      = 90 * time.Second
+	wsLivePollInterval = 2 * time.Second
+
+	// wsLiveRingMax is §13.1's resume buffer size per resource ("the last 500 frames or 5 minutes,
+	// whichever fills first").
+	wsLiveRingMax    = 500
+	wsLiveRingWindow = 5 * time.Minute
+
+	// wsLiveAuditLimit is how many audit records a live `audit` snapshot carries — §1.4's list default.
+	wsLiveAuditLimit = 50
+
+	// wsWriteTimeout bounds one socket write, so a client that stops reading cannot pin a handler
+	// goroutine forever with an unwritable socket.
+	wsWriteTimeout = 10 * time.Second
+)
+
+// The two §14 per-subject WebSocket budgets. §14 lists no cap for /ws/live, so live is the unlimited
+// branch of wsAcquireStream rather than an invented number.
+const (
+	wsExecLimit = 2
+	wsLogsLimit = 4
+)
+
+// The §13.2 end reasons, named once so a handler cannot typo one and the SPA's switch cannot miss one.
+const (
+	wsEndPodReplaced  = "pod_replaced"
+	wsEndLogTruncated = "log_truncated"
+	wsEndIdle         = "idle"
+)
+
+// wsLogsIdleAfter is how long a log stream may produce nothing before the server ends it with
+// reason "idle". §13.2 names the reason but not the window; five minutes matches the live stream's
+// own patience and is a var so a test can shrink it instead of waiting.
+var wsLogsIdleAfter = 5 * time.Minute
+
+// wsExecCommand is the argv /ws/exec attaches. §13.3 is a terminal, not a command runner, and neither
+// the query string nor the SPA carries a command, so the shell is fixed here: /bin/sh, which every
+// normal image has. ExecRequest's docstring attributes the choice to api.md §4.12, a section the
+// current api.md no longer has — the terminal contract moved to §13.3, which names no argv — so the
+// value lives in code and is a var so a deployment can point it at another shell.
+var wsExecCommand = []string{"/bin/sh"}
+
+// ——— the socket ———
+
+// wsUpgrader is the one upgrade policy every §13 route shares.
+var wsUpgrader = websocket.Upgrader{
+	ReadBufferSize:  4096,
+	WriteBufferSize: 32 * 1024,
+	// CheckOrigin: same-origin only. §13 says nothing about origins, and both of gorilla's defaults
+	// are wrong here: the permissive one lets any page open a terminal into the cluster using the
+	// visitor's cookie, and the strict one (reject every cross-origin) breaks a deployment whose SPA
+	// is served from a host that differs from the API's by a prefix.
+	CheckOrigin: wsSameOrigin,
+}
+
+// wsSameOrigin accepts a request whose Origin host is the request's own host, and accepts a missing
+// Origin at all: curl, a Go dialer in a test, and a native client send none, and §13 authenticates
+// them through the same cookie/Bearer path as REST (§2).
+func wsSameOrigin(req *http.Request) bool {
+	origin := req.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, req.Host)
+}
+
+// wsConn serialises writes to one socket. gorilla allows a single concurrent writer, and every §13
+// channel has at least two — the pump that produces frames and the heartbeat that pings — so the mutex
+// is not defensive, it is the requirement.
+type wsConn struct {
+	mu     sync.Mutex
+	conn   *websocket.Conn
+	closed bool
+}
+
+// write sends one frame, setting a write deadline so an unread socket surfaces as an error rather than
+// a goroutine parked forever inside WriteMessage.
+func (c *wsConn) write(messageType int, body []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return websocket.ErrCloseSent
+	}
+	if err := c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout)); err != nil {
+		return fmt.Errorf("api: ws write deadline: %w", err)
+	}
+	if err := c.conn.WriteMessage(messageType, body); err != nil {
+		return fmt.Errorf("api: ws write: %w", err)
+	}
+	return nil
+}
+
+// writeJSON sends one §13 control frame: the dto value marshalled to the {"v":1,"type":…} shape.
+func (c *wsConn) writeJSON(frame any) error {
+	body, err := json.Marshal(frame)
+	if err != nil {
+		return fmt.Errorf("api: encode ws frame %T: %w", frame, err)
+	}
+	return c.write(websocket.TextMessage, body)
+}
+
+// ping is §13.1's protocol heartbeat. A failed ping means the client is gone, which is how the live
+// loop learns it before its own 90 s silence window closes.
+func (c *wsConn) ping() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return websocket.ErrCloseSent
+	}
+	return c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(wsWriteTimeout))
+}
+
+// closeCode ends the session with one of §13's close codes and the reason the client logs. Writing the
+// close control message is what lets the browser's onclose see the code — live.ts branches on 4402 and
+// 4403, and a bare conn.Close() would report 1005 and lose the reason.
+func (c *wsConn) closeCode(code int, reason string) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	_ = c.conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(code, reason), time.Now().Add(wsWriteTimeout))
+	c.mu.Unlock()
+	_ = c.conn.Close()
+}
+
+// wsControl is one frame off a socket's read side: its type plus the raw payload. The reader decodes
+// only the envelope, so each handler unmarshals the typed frame it cares about instead of guessing
+// which of dto's ten arrived.
+type wsControl struct {
+	messageType int    // websocket.TextMessage or websocket.BinaryMessage
+	body        []byte // the frame payload
+	kind        string // for a parseable text frame, its "type"; "" for binary or non-JSON text
+}
+
+// wsReadFrames drains one socket's read side into out, and closes out when the socket dies. It is the
+// single reader every handler needs; gorilla permits exactly one concurrent reader, so the handler
+// that calls it must not also read.
+func wsReadFrames(c *wsConn, out chan<- wsControl) {
+	defer close(out)
+	for {
+		messageType, body, err := c.conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		control := wsControl{messageType: messageType, body: body}
+		if messageType == websocket.TextMessage {
+			var envelope dto.WsFrame
+			if json.Unmarshal(body, &envelope) == nil && envelope.V == wsProtocolVersion {
+				control.kind = envelope.Type
+			}
+		}
+		out <- control
+	}
+}
+
+// wsEnvelope builds the {"v":1,"type":…} half of a frame. Every dto frame embeds WsFrame *and*
+// re-declares Type; the outer field is the one encoding wins on, so a handler sets both — the embedded
+// one carries `v`, and leaving its Type empty would be a field the spec declares and the encoder omits.
+func wsEnvelope(frameType string) dto.WsFrame {
+	return dto.WsFrame{V: wsProtocolVersion, Type: frameType}
+}
+
+// wsErrorFrame is §13's error frame, the one shape all three channels share.
+func wsErrorFrame(code, message string) dto.WsErrorFrame {
+	return dto.WsErrorFrame{
+		WsFrame: wsEnvelope("error"), Type: "error", Code: code, Message: message,
+	}
+}
+
+// ——— §14's per-subject stream budget ———
+
+// wsStreamChannels name the three §13 streams for the budget's bookkeeping.
+const (
+	wsChannelLive = "live"
+	wsChannelLogs = "logs"
+	wsChannelExec = "exec"
+)
+
+// wsStreams counts live sockets per subject and channel. It is package-level because Router's struct
+// belongs to router.go, which this wave does not own; a package var is the same counter with a
+// narrower declaration site, and §14's budgets are per subject rather than per router.
+var wsStreams = struct {
+	mu     sync.Mutex
+	counts map[string]map[string]int
+}{counts: make(map[string]map[string]int)}
+
+// wsAcquireStream takes one slot of subject's budget for channel, or returns nil when the limit is
+// reached. A limit <= 0 means unlimited and still returns a release, so every caller has one shape.
+func wsAcquireStream(subject, channel string, limit int) func() {
+	if subject == "" || limit <= 0 {
+		return func() {}
+	}
+	wsStreams.mu.Lock()
+	if wsStreams.counts[subject][channel] >= limit {
+		wsStreams.mu.Unlock()
+		return nil
+	}
+	if wsStreams.counts[subject] == nil {
+		wsStreams.counts[subject] = make(map[string]int)
+	}
+	wsStreams.counts[subject][channel]++
+	wsStreams.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			wsStreams.mu.Lock()
+			defer wsStreams.mu.Unlock()
+			if wsStreams.counts[subject] == nil {
+				return
+			}
+			if wsStreams.counts[subject][channel]--; wsStreams.counts[subject][channel] <= 0 {
+				delete(wsStreams.counts[subject], channel)
+			}
+			if len(wsStreams.counts[subject]) == 0 {
+				delete(wsStreams.counts, subject)
+			}
+		})
+	}
+}
+
+// ——— §13.3 /api/v1/ws/exec ———
 
 // handleWSExec is GET /api/v1/ws/exec (api.md §13.3, member): xterm.js over a socket bridged to the
 // Kubernetes pods/exec SPDY stream with tty=true — the load-bearing parameter, because without it
-// Kubernetes gives four multiplexed streams where xterm expects one merged byte stream. Binary frames
-// are raw terminal bytes both ways, resizes queue until attach, and inbound stdin is dropped
-// server-side for read-only subjects (OQ-1). Every attach/detach writes an audit row.
+// Kubernetes gives four multiplexed streams where xterm expects one merged byte stream.
 //
-// Awaits: the two-way pump and the audit write. kube.Client.Exec already dials the SPDY stream with
-// tty=true, so the upstream side is built; what is missing is the copy loop in both directions, the
-// resize queue, and the attach/detach audit rows §13.3 requires.
-func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) { notImplemented(w, req) }
+// Binary frames are raw terminal bytes both ways; the one structured client frame is `resize`, which
+// queues until the exec is attached (kube.ExecStream owns the queue, and building it before the stream
+// starts is what makes the queue hold the SPA's opening resize instead of losing it). Inbound stdin is
+// dropped server-side for a read-only subject (OQ-1) — with tty=true there is no read-only exec at the
+// Kubernetes level, so the app's gate is the only place the rule can live.
+//
+// The audit half (F-07): router.go's auditWrite wrapper covers write methods only and this route is a
+// GET, so the wrapper never sees it and the handler writes both rows itself through recordAction —
+// exec.attach at attach, exec.detach when the shell exits or the socket closes.
+func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
+	query := req.URL.Query()
+	session := query.Get("session")
+	if session == "" {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ws/exec requires a session query parameter")
+		return
+	}
+	// The session is resolved before the upgrade so an unknown one is a 404 the client can read, not a
+	// socket that dies after accepting it.
+	pod, err := r.deps.Kube.GetPod(session)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			notFound(w, req, "session", session)
+			return
+		}
+		WriteAuthError(w, req, err)
+		return
+	}
+	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	if err != nil {
+		r.wsLog().Warn("ws/exec upgrade failed", slog.String("error", err.Error()))
+		return
+	}
+	c := &wsConn{conn: conn}
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
+		return
+	}
+	// §14: two concurrent terminal sessions per subject — "more means a leaked terminal is a leaked
+	// fleet". The check runs after the upgrade because 4409 is a close code and needs a socket.
+	release := wsAcquireStream(sub.ID, wsChannelExec, wsExecLimit)
+	if release == nil {
+		c.closeCode(wsCloseStreamLimit,
+			fmt.Sprintf("the per-subject limit of %d concurrent exec sessions is reached", wsExecLimit))
+		return
+	}
+	defer release()
+
+	container := wsContainerName(pod, query.Get("container"))
+	stream, err := r.deps.Kube.ExecStream(req.Context(), kube.ExecRequest{
+		Pod:       session,
+		Container: container,
+		Command:   wsExecCommand,
+		Actor:     sub.ID,
+		TTY:       true, // §13.3: the merge that makes the bridge one byte stream.
+	})
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			// §13.3: "a denied pods/exec create closes 4403 before any SPDY call". The app's own role
+			// gate lives in routes.go (a member row), so the denial this handler can observe is the
+			// Kubernetes one, and it surfaces from the dial.
+			c.closeCode(wsCloseRoleDenied, "pods/exec is denied for this subject")
+			return
+		}
+		_ = c.writeJSON(wsErrorFrame("exec_failed", err.Error()))
+		c.closeCode(wsCloseNormal, err.Error())
+		return
+	}
+	defer func() { _ = stream.Close() }()
+
+	// The frame protocol's opening: one `exec` frame at attach. Kubernetes reports no process id over
+	// pods/exec, so the app mints the session's identifier — the spec declares the field and the SPA
+	// prints it ("attached · pid …").
+	pid := wsExecID()
+	started := now()
+	_ = c.writeJSON(dto.WsExecFrame{
+		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: pid, StartedAt: rfc3339(started),
+	})
+	r.recordAction(req, wsAuditEvent("exec.attach", sub, session, container, "ok",
+		map[string]any{"pid": pid, "command": strings.Join(wsExecCommand, " ")}))
+
+	// The socket's read side moves to a goroutine so this handler can pump the merged output below;
+	// gorilla permits one reader and one writer at a time, and this splits them.
+	controls := make(chan wsControl, 8)
+	go wsReadFrames(c, controls)
+
+	// OQ-1: a read-only subject gets a terminal it cannot type into. The frames are dropped here rather
+	// than hidden in the UI because "the mobile client doesn't type" is a convention any websocat
+	// bypasses.
+	readOnly := sub.Role == auth.RoleReadOnly
+
+	go func() {
+		for control := range controls {
+			resize, stdin := wsExecInbound(control, readOnly)
+			if resize != nil {
+				if err := stream.Resize(uint16(resize.Cols), uint16(resize.Rows)); err != nil {
+					return // the exec ended; the output pump reports it.
+				}
+				continue
+			}
+			if len(stdin) == 0 {
+				continue
+			}
+			if _, err := stream.Stdin.Write(stdin); err != nil {
+				return
+			}
+		}
+		// Detach: the client closed the socket, so the SPDY stream is torn down and the shell gets
+		// SIGHUP. The handler's read ends with it and reports the exit.
+		_ = stream.Close()
+	}()
+
+	// The output pump: merged terminal bytes out as binary frames until the stream ends.
+	buf := make([]byte, 32*1024)
+	for {
+		n, readErr := stream.Stdout.Read(buf)
+		if n > 0 {
+			if err := c.write(websocket.BinaryMessage, buf[:n]); err != nil {
+				break
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrClosedPipe) {
+				r.wsLog().Warn("ws/exec output pump ended", slog.String("error", readErr.Error()))
+			}
+			break
+		}
+	}
+	streamErr := stream.Wait()
+
+	// §13.3's closing frame: `exit` with the code the shell returned. The socket is usually already
+	// closed by now (a detach is what ends the stream), and a write to it fails — the row is still
+	// written, which is what F-07 asks for.
+	exitCode, codeKnown := kube.ExecExitCode(streamErr)
+	if codeKnown {
+		_ = c.writeJSON(dto.WsExitFrame{
+			WsFrame: wsEnvelope("exit"), Type: "exit", ExitCode: exitCode,
+		})
+	}
+	result := "ok"
+	if streamErr != nil {
+		result = "error"
+	}
+	extra := map[string]any{"pid": pid}
+	if codeKnown {
+		extra["exitCode"] = strconv.FormatInt(exitCode, 10)
+	}
+	if streamErr != nil {
+		extra["error"] = streamErr.Error()
+	}
+	r.recordAction(req, wsAuditEvent("exec.detach", sub, session, container, result, extra))
+	c.closeCode(wsCloseNormal, "exec session ended")
+}
+
+// wsAuditEvent builds the §10 row §13.3 requires for an exec. The action names are logx's `exec.*`
+// namespace (exec.attach, exec.detach) rather than the "ws.exec" auditActionForPath would derive from
+// the route: that derivation only runs inside router.go's auditWrite wrapper, which covers write
+// methods, and /ws/exec is a GET — so the handler names the action itself instead of inheriting a
+// string the spec's namespace does not use.
+func wsAuditEvent(action string, sub auth.Subject, session, container, result string, extra map[string]any) logx.AuditEvent {
+	return logx.AuditEvent{
+		Event:     action,
+		Action:    action,
+		Actor:     sub.ID,
+		ActorMode: string(sub.Credential),
+		Session:   session,
+		Target:    session + "/" + container,
+		Result:    result,
+		Extra:     extra,
+	}
+}
+
+// wsExecID mints the id the `exec` frame carries in `pid`. Kubernetes reports no process id over
+// pods/exec, so the app mints the session's own identifier — the spec declares the field and the SPA
+// renders it.
+func wsExecID() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "exec_" + strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return "exec_" + hex.EncodeToString(b[:])
+}
+
+// wsExecInbound classifies one frame off an exec socket's read side into the two things §13.3 defines
+// there: a `resize` to forward, or stdin bytes to write. It returns exactly one of the two.
+//
+// The third outcome is OQ-1's: a read-only subject's keystrokes are dropped server-side, because with
+// tty=true Kubernetes has no read-only exec and the app's gate is the only place the rule can live.
+//
+// Text that is not a v1 envelope counts as stdin. §13.3's table puts keystrokes on binary frames and
+// Terminal.tsx sends them as text (web/src/components/Terminal.tsx:107), and a server that answered
+// only the spec's half would have a terminal the SPA cannot type into — so the handler accepts both and
+// the FOLLOW-UPS records which side should change. Text that *is* a v1 envelope but not a resize (a
+// frame the client echoed back, say) is neither, and is dropped.
+func wsExecInbound(control wsControl, readOnly bool) (*dto.WsResizeFrame, []byte) {
+	if control.messageType == websocket.TextMessage {
+		switch control.kind {
+		case "resize":
+			var resize dto.WsResizeFrame
+			if json.Unmarshal(control.body, &resize) != nil || resize.Type != "resize" {
+				return nil, nil
+			}
+			return &resize, nil
+		case "":
+			if readOnly {
+				return nil, nil
+			}
+			return nil, control.body
+		default:
+			return nil, nil
+		}
+	}
+	if readOnly {
+		return nil, nil
+	}
+	return nil, control.body
+}
+
+// ——— §13.2 /api/v1/ws/logs ———
+
+// handleWSLogs is GET /api/v1/ws/logs (api.md §13.2, read-only): the pods/log follow=true bridge,
+// batched at max 200 lines or 250 ms, with the container switchable mid-stream through a
+// WsSwitchFrame so the client never re-dials, and a stream-end frame carrying the reason.
+func (r *Router) handleWSLogs(w http.ResponseWriter, req *http.Request) {
+	query := req.URL.Query()
+	session := query.Get("session")
+	if session == "" {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ws/logs requires a session query parameter")
+		return
+	}
+	pod, err := r.deps.Kube.GetPod(session)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			notFound(w, req, "session", session)
+			return
+		}
+		WriteAuthError(w, req, err)
+		return
+	}
+	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	if err != nil {
+		r.wsLog().Warn("ws/logs upgrade failed", slog.String("error", err.Error()))
+		return
+	}
+	c := &wsConn{conn: conn}
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
+		return
+	}
+	release := wsAcquireStream(sub.ID, wsChannelLogs, wsLogsLimit)
+	if release == nil {
+		c.closeCode(wsCloseStreamLimit,
+			fmt.Sprintf("the per-subject limit of %d concurrent log streams is reached", wsLogsLimit))
+		return
+	}
+	defer release()
+	r.serveWSLogs(c, req, pod, query)
+}
+
+// serveWSLogs owns one log socket: it opens a container's stream, hands it to the pump, and on a
+// container switch reopens the upstream read without touching the socket — §13.2's "the client
+// connection never re-dials, it is independent of the k8s read it bridges".
+func (r *Router) serveWSLogs(c *wsConn, req *http.Request, pod *corev1.Pod, query url.Values) {
+	session := query.Get("session")
+	container := wsContainerName(pod, query.Get("container"))
+
+	// §13.2's error path: previous=true with no previous instance is reported and then ignored — the
+	// SPA "falls back to current logs with a toast", so the stream continues.
+	if wsParamBool(query, "previous") && !wsHasPrevious(pod, container) {
+		_ = c.writeJSON(wsErrorFrame("previous_unavailable",
+			fmt.Sprintf("container %s in session %s has no previous instance", container, session)))
+	}
+
+	controls := make(chan wsControl, 8)
+	go wsReadFrames(c, controls)
+
+	for {
+		current, err := r.deps.Kube.GetPod(session)
+		if err != nil {
+			// The pod vanished between two reads: report the end the spec has for that and stop.
+			_ = c.writeJSON(dto.WsEndFrame{
+				WsFrame: wsEnvelope("end"), Type: "end", Reason: wsEndPodReplaced, Container: container,
+			})
+			c.closeCode(wsCloseNormal, "session "+session+" is gone")
+			return
+		}
+		lines, closer, err := r.openWSLogStream(req.Context(), wsLogQuery(query, session, container))
+		if err != nil {
+			_ = c.writeJSON(wsErrorFrame("log_unavailable", err.Error()))
+			c.closeCode(wsCloseNormal, err.Error())
+			return
+		}
+		endReason, switchedTo := r.pumpWSLogs(c, container, current.UID, lines, controls, query)
+		_ = closer.Close()
+		if switchedTo == "" {
+			if endReason != "" {
+				_ = c.writeJSON(dto.WsEndFrame{
+					WsFrame: wsEnvelope("end"), Type: "end", Reason: endReason, Container: container,
+				})
+			}
+			c.closeCode(wsCloseNormal, "log stream ended")
+			return
+		}
+		container = switchedTo
+	}
+}
+
+// pumpWSLogs runs one container's worth of §13.2: accumulate, flush at 200 lines or 250 ms, and stop
+// at either a stream end or a container switch. It returns the end reason (empty when the client
+// switched instead, or when the socket died mid-batch) and the container the client switched to (empty
+// otherwise). The `switched` frame is written here because this is where the last line's timestamp —
+// the frame's `since` — is known.
+func (r *Router) pumpWSLogs(c *wsConn, container string, podUID types.UID, lines <-chan dto.LogLine, controls <-chan wsControl, query url.Values) (string, string) {
+	batch := make([]dto.LogLine, 0, wsLogBatchMaxLines)
+	ticker := time.NewTicker(wsLogBatchWindow)
+	defer ticker.Stop()
+	idle := time.NewTimer(wsLogsIdleAfter)
+	defer idle.Stop()
+	resetIdle := func() {
+		if !idle.Stop() {
+			select {
+			case <-idle.C:
+			default:
+			}
+		}
+		idle.Reset(wsLogsIdleAfter)
+	}
+
+	flush := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		err := c.writeJSON(dto.WsLinesFrame{
+			WsFrame: wsEnvelope("lines"), Type: "lines", Container: container, Lines: batch,
+		})
+		batch = batch[:0]
+		return err
+	}
+
+	for {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				// The upstream read ended. Flush what is buffered first: a frame lost to a clean end is
+				// a line the user never sees, and §13.2's end frame promises the stream's content.
+				if err := flush(); err != nil {
+					return "", ""
+				}
+				return r.wsLogEndReason(query.Get("session"), podUID), ""
+			}
+			batch = append(batch, line)
+			resetIdle()
+			if len(batch) >= wsLogBatchMaxLines {
+				if err := flush(); err != nil {
+					return "", ""
+				}
+			}
+		case <-ticker.C:
+			if err := flush(); err != nil {
+				return "", ""
+			}
+		case <-idle.C:
+			if err := flush(); err != nil {
+				return "", ""
+			}
+			return wsEndIdle, ""
+		case control, ok := <-controls:
+			if !ok {
+				return "", "" // the socket closed; there is nobody left to send to.
+			}
+			if control.kind != "switch" {
+				continue
+			}
+			var sw dto.WsSwitchFrame
+			if err := json.Unmarshal(control.body, &sw); err != nil || sw.Container == "" {
+				continue
+			}
+			if err := flush(); err != nil {
+				return "", ""
+			}
+			// §13.2's switched frame: `position` says whether the new stream starts at live tail or at
+			// a since boundary — which is the caller's own `since` when it asked for one, and the
+			// reason the new read is opened with the same window.
+			switched := dto.WsSwitchedFrame{
+				WsFrame: wsEnvelope("switched"), Type: "switched", Container: sw.Container, Position: "tail",
+			}
+			if since := query.Get("since"); since != "" {
+				switched.Position = "since"
+				switched.Since = since
+			}
+			_ = c.writeJSON(switched)
+			return "", sw.Container
+		}
+	}
+}
+
+// wsLogEndReason names which §13.2 end reason a finished pods/log read reports.
+//
+// The spec offers pod_replaced, log_truncated and idle. idle is the timer's answer (the pump's own
+// silence window), so a read that ended with data on the table is one of the other two: the pod is
+// gone or its UID moved → pod_replaced, which is the signal the SPA auto-reconnects on. Anything else
+// — the API server closed a follow stream that had not gone idle — reports log_truncated, the only
+// remaining value that is not a lie. The spec's enum has no "the log simply ended" value.
+func (r *Router) wsLogEndReason(session string, startUID types.UID) string {
+	pod, err := r.deps.Kube.GetPod(session)
+	if err != nil || pod.UID != startUID {
+		return wsEndPodReplaced
+	}
+	return wsEndLogTruncated
+}
+
+// openWSLogStream opens one pods/log read and hands back the lines it produces, plus a closer that is
+// safe to call from two places.
+//
+// The goroutine exists because the pump has to select over three sources (upstream lines, control
+// frames, the batch timer) and a blocking Read cannot be selected over. Closing the returned closer is
+// what ends a read early — a container switch does exactly that — and the goroutine's own Close is the
+// same call, guarded so the underlying stream is closed once.
+func (r *Router) openWSLogStream(ctx context.Context, req kube.PodLogsRequest) (<-chan dto.LogLine, io.Closer, error) {
+	stream, err := r.deps.Kube.PodLogs(ctx, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	closer := &wsOnceCloser{closer: stream}
+	lines := make(chan dto.LogLine)
+	go func() {
+		defer close(lines)
+		defer func() { _ = closer.Close() }()
+		scanner := bufio.NewScanner(stream)
+		scanner.Buffer(nil, wsLogMaxLineBytes)
+		for scanner.Scan() {
+			line := wsParseLogLine(scanner.Text(), req.Timestamps)
+			select {
+			case lines <- line:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return lines, closer, nil
+}
+
+// wsOnceCloser makes a stream's Close safe from two callers: the pump that switches containers and the
+// reader goroutine that ends when the read fails. kube's logStream deletes a metrics series in Close,
+// and a double close of a real stream is an error worth not producing.
+type wsOnceCloser struct {
+	once   sync.Once
+	closer io.Closer
+}
+
+func (c *wsOnceCloser) Close() error {
+	var err error
+	c.once.Do(func() { err = c.closer.Close() })
+	return err
+}
+
+// wsParseLogLine turns one line of a pods/log stream into a dto.LogLine.
+//
+// With timestamps=true the API server prefixes each line with its RFC3339 instant and a space, which
+// is the only way the DTO's `ts` can be truthful; without it the line is stamped with the server's
+// clock. `stream` is always "stdout" for a pods/log read: the runtime merges a container's output
+// before the API serves it, so a log line carries no mark of which fd produced it — the field exists
+// because the REST projection declares it (see the FOLLOW-UPS note).
+func wsParseLogLine(text string, timestamps bool) dto.LogLine {
+	if timestamps {
+		if stamp, rest, ok := strings.Cut(text, " "); ok && wsIsTimestamp(stamp) {
+			return dto.LogLine{Ts: stamp, Stream: "stdout", Text: rest}
+		}
+	}
+	return dto.LogLine{Ts: nowString(), Stream: "stdout", Text: text}
+}
+
+// wsIsTimestamp reports whether s parses as the RFC3339 instant the log prefix carries.
+func wsIsTimestamp(s string) bool {
+	_, err := time.Parse(time.RFC3339, s)
+	return err == nil
+}
+
+// wsLogQuery builds the pods/log request for one container from the connect query string. The REST
+// endpoint's parameters and the WS ones are the same set (openapi's LogContainer/LogTail/LogSince/
+// LogPrevious), so one builder serves both shapes; Follow and Timestamps are what make the WS read a
+// stream rather than a tail.
+func wsLogQuery(query url.Values, session, container string) kube.PodLogsRequest {
+	req := kube.PodLogsRequest{
+		Pod:        session,
+		Container:  container,
+		Tail:       wsIntParam(query, "tail", wsLogDefaultTail),
+		Previous:   wsParamBool(query, "previous"),
+		Timestamps: true,
+		Follow:     true,
+	}
+	if since, err := parseTimestamp(query.Get("since")); err == nil && !since.IsZero() {
+		// kube derives sinceSeconds from a duration, so the window is "how far back", not the instant.
+		req.Since = time.Since(since)
+	}
+	return req
+}
+
+// wsContainerName resolves an empty container parameter to the pod's first container, which is the
+// same resolution kube.PodLogs performs — done here as well because the frames name the container and
+// the frame's value has to be the resolved one, not the empty string the client sent.
+func wsContainerName(pod *corev1.Pod, requested string) string {
+	if requested != "" {
+		return requested
+	}
+	if len(pod.Spec.Containers) == 0 {
+		return ""
+	}
+	return pod.Spec.Containers[0].Name
+}
+
+// wsHasPrevious reports whether a container has a previous instance to serve with previous=true —
+// which is what decides the spec's previous_unavailable error. pods/log answers previous=true from the
+// container's last state, so the honest check is the restart count or a populated lastState; a pod
+// that has never restarted has no previous instance and the API server would answer the same request
+// with "previous log not found".
+func wsHasPrevious(pod *corev1.Pod, container string) bool {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != container {
+			continue
+		}
+		last := status.LastTerminationState
+		return status.RestartCount > 0 || last.Terminated != nil || last.Running != nil || last.Waiting != nil
+	}
+	return false
+}
+
+// wsParamBool reads a boolean query parameter in the three shapes clients actually send.
+func wsParamBool(query url.Values, name string) bool {
+	switch strings.ToLower(strings.TrimSpace(query.Get(name))) {
+	case "true", "1", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// wsIntParam reads a non-negative integer query parameter, falling back to def.
+func wsIntParam(query url.Values, name string, def int64) int64 {
+	raw := strings.TrimSpace(query.Get(name))
+	if raw == "" {
+		return def
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value < 0 {
+		return def
+	}
+	return value
+}
+
+// ——— §13.1 /api/v1/ws/live ———
+
+// handleWSLive is GET /api/v1/ws/live (api.md §13.1, read-only): the multiplexed live-state stream the
+// SPA reads instead of polling the session list (OQ-5: one connection, all subscribed resources).
+//
+// The contract is hello → snapshot → deltas, debounced at 2 s, with a protocol ping every 30 s and a
+// silent client dropped after 90 s. Resume is the design-heavy half: the server issues a resumeToken,
+// keeps a ring buffer of the last 500 frames (or 5 minutes) per resource behind it, and on reconnect
+// replays from that buffer instead of re-snapshotting — falling back to snapshots flagged
+// resynced: true when the buffer no longer covers the client's position. A malformed token closes
+// 4402, which is the branch live.ts's onclose handles by clearing sessionStorage.
+func (r *Router) handleWSLive(w http.ResponseWriter, req *http.Request) {
+	query := req.URL.Query()
+	resume := query.Get("resume")
+	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	if err != nil {
+		r.wsLog().Warn("ws/live upgrade failed", slog.String("error", err.Error()))
+		return
+	}
+	c := &wsConn{conn: conn}
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
+		return
+	}
+	// The token is validated before anything is sent, because §13.1's answer to a malformed one is a
+	// close, not a frame: the SPA then reconnects without resume.
+	if resume != "" && !wsValidResumeToken(resume) {
+		c.closeCode(wsCloseResumeRejected, "resume token rejected")
+		return
+	}
+	// §14 sets no concurrent limit on /ws/live, so this is the unlimited branch — the shape is kept so
+	// adding a limit later is a constant, not a new code path.
+	release := wsAcquireStream(sub.ID, wsChannelLive, wsLiveLimit)
+	if release == nil {
+		c.closeCode(wsCloseStreamLimit, "the per-subject live stream limit is reached")
+		return
+	}
+	defer release()
+
+	state, resynced := wsLiveResume(sub, resume)
+	_ = c.writeJSON(dto.WsHelloFrame{
+		WsFrame:     wsEnvelope("hello"),
+		Type:        "hello",
+		ResumeToken: state.token,
+		ServerTime:  nowString(),
+		Resources:   state.subscribed,
+	})
+
+	// §13.1's step 2 is the client's `subscribe`, and "omitted = all". The SPA never sends one, so the
+	// server does not wait for it: it starts from the full set the subject may see and narrows if a
+	// subscribe arrives later (which re-snapshots whatever the client added).
+	for _, resource := range state.subscribed {
+		if resume != "" {
+			if frames, ok := state.rings[resource].replay(query.Get("since")); ok {
+				for _, frame := range frames {
+					_ = c.writeJSON(frame)
+				}
+				continue
+			}
+			resynced = true
+		}
+		snapshot, err := r.wsLiveSnapshot(req.Context(), state, resource, resynced)
+		if err != nil {
+			_ = c.writeJSON(wsErrorFrame("internal", err.Error()))
+			c.closeCode(wsCloseNormal, err.Error())
+			return
+		}
+		_ = c.writeJSON(snapshot)
+	}
+
+	controls := make(chan wsControl, 8)
+	go wsReadFrames(c, controls)
+	ping := time.NewTicker(wsLivePingInterval)
+	defer ping.Stop()
+	poll := time.NewTicker(wsLivePollInterval)
+	defer poll.Stop()
+
+	var lastPong atomic.Int64
+	lastPong.Store(time.Now().UnixNano())
+	c.conn.SetPongHandler(func(string) error {
+		lastPong.Store(time.Now().UnixNano())
+		return nil
+	})
+
+	for {
+		select {
+		case control, ok := <-controls:
+			if !ok {
+				return // the socket closed.
+			}
+			if control.kind != "subscribe" {
+				continue
+			}
+			var sub dto.WsSubscribeFrame
+			if err := json.Unmarshal(control.body, &sub); err != nil {
+				continue
+			}
+			added, refused := state.subscribe(sub.Resources)
+			for _, resource := range refused {
+				// §13.1's error example verbatim in shape: the subscription continues, the refused
+				// resource is answered with an error frame naming the role and the resource.
+				_ = c.writeJSON(wsErrorFrame("forbidden",
+					fmt.Sprintf("role %s cannot subscribe to resource %s", state.role, resource)))
+			}
+			for _, resource := range added {
+				snapshot, err := r.wsLiveSnapshot(req.Context(), state, resource, false)
+				if err != nil {
+					continue
+				}
+				_ = c.writeJSON(snapshot)
+			}
+		case <-poll.C:
+			deltas, err := r.wsLivePoll(req.Context(), state)
+			if err != nil {
+				_ = c.writeJSON(wsErrorFrame("internal", err.Error()))
+				c.closeCode(wsCloseNormal, err.Error())
+				return
+			}
+			for _, delta := range deltas {
+				if err := c.writeJSON(delta); err != nil {
+					return
+				}
+			}
+		case <-ping.C:
+			if err := c.ping(); err != nil {
+				return
+			}
+			// §13.1: "a client silent for 90s is dropped". The browser answers a protocol ping
+			// automatically, so the pong is the liveness signal; there is no custom close code for a
+			// timeout, so this is a normal 1000 with the reason in the payload.
+			if time.Since(time.Unix(0, lastPong.Load())) > wsLiveSilence {
+				c.closeCode(wsCloseNormal, "no response from the client for 90s")
+				return
+			}
+		}
+	}
+}
+
+// wsLiveLimit is §14's live-stream budget. The table names limits for exec and logs only, so this is
+// 0 — unlimited — and exists as a named constant so the day a number is chosen it is chosen here.
+const wsLiveLimit = 0
+
+// wsLiveResource is one resource the live stream can snapshot and diff, plus the role its subscription
+// needs. §13.1's error example is a read-only subject told it "cannot subscribe to resource audit",
+// which is the role table applied to a subscription rather than to a route.
+type wsLiveResource struct {
+	name string
+	min  auth.Role
+	// items projects the resource into the same shape as its REST projection, as a map so the frame's
+	// `items` field (declared []map[string]any) can carry it without a per-resource switch.
+	items func(*Router, context.Context) ([]map[string]any, error)
+}
+
+// wsLiveResources is what /ws/live serves today.
+//
+// `drift` is absent: its projection is config.go's per-session drift computation (api.md §4.5), which
+// this wave does not own, and a resource the server cannot project is better left out of `hello` than
+// advertised empty. The spec's own example lists it, so the gap is recorded in the FOLLOW-UPS.
+var wsLiveResources = []wsLiveResource{
+	{
+		name: "sessions",
+		min:  auth.RoleReadOnly,
+		items: func(r *Router, _ context.Context) ([]map[string]any, error) {
+			pods, err := r.deps.Kube.ListPods()
+			if err != nil {
+				return nil, err
+			}
+			items := make([]map[string]any, 0, len(pods))
+			for _, pod := range pods {
+				item, err := wsAsMap(r.sessionSummary(pod))
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, item)
+			}
+			return items, nil
+		},
+	},
+	{
+		name: "audit",
+		min:  auth.RoleAdmin,
+		items: func(r *Router, ctx context.Context) ([]map[string]any, error) {
+			if r.deps.Store == nil {
+				return nil, fmt.Errorf("api: the live audit resource needs a Store")
+			}
+			events, _, err := r.deps.Store.Audit().List(ctx, store.AuditQuery{Limit: wsLiveAuditLimit})
+			if err != nil {
+				return nil, err
+			}
+			items := make([]map[string]any, 0, len(events))
+			for _, event := range events {
+				item, err := wsAsMap(event)
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, item)
+			}
+			return items, nil
+		},
+	},
+}
+
+// wsLiveResourceByName resolves a resource name from the declared set.
+func wsLiveResourceByName(name string) (wsLiveResource, bool) {
+	for _, resource := range wsLiveResources {
+		if resource.name == name {
+			return resource, true
+		}
+	}
+	return wsLiveResource{}, false
+}
+
+// wsLiveState is one live stream's §13.1 state: what it subscribes to, the seq each resource's deltas
+// have reached, the resume rings behind the token, and the last projection the diff is computed
+// against. It outlives the socket it was created on when a client resumes into it, which is why it is
+// reachable through the registry rather than through the connection.
+type wsLiveState struct {
+	token string
+	// role is the subject's role, kept so a later subscribe frame can be checked against it. The role is
+	// resolved per request (api.md §2.3), so a resume can in principle arrive with a different one; the
+	// state keeps the role it was created with, which is the role its snapshots were built under.
+	role auth.Role
+
+	mu         sync.Mutex
+	subscribed []string
+	seq        map[string]int64
+	rings      map[string]*wsLiveRing
+	seen       map[string]map[string]map[string]any
+}
+
+// wsLiveNewState builds the state for a fresh connection: every resource the subject's role allows.
+func wsLiveNewState(sub auth.Subject) *wsLiveState {
+	state := &wsLiveState{
+		token:      wsNewResumeToken(),
+		role:       sub.Role,
+		seq:        make(map[string]int64),
+		rings:      make(map[string]*wsLiveRing),
+		seen:       make(map[string]map[string]map[string]any),
+		subscribed: wsLiveVisible(sub),
+	}
+	for _, resource := range state.subscribed {
+		state.rings[resource] = newWSLiveRing()
+	}
+	return state
+}
+
+// wsLiveVisible lists the resources a subject may subscribe to — the role check §13.1's error frame
+// expresses.
+func wsLiveVisible(sub auth.Subject) []string {
+	visible := make([]string, 0, len(wsLiveResources))
+	for _, resource := range wsLiveResources {
+		if sub.Role.AtLeast(resource.min) {
+			visible = append(visible, resource.name)
+		}
+	}
+	return visible
+}
+
+// subscribe narrows the subscription to resources, returning the ones newly subscribed so the caller can
+// snapshot them and the ones the subject's role refuses. §13.1 puts a refusal on the socket as an error
+// frame ("role read-only cannot subscribe to resource audit") and the subscription itself continues, so
+// the caller needs both lists rather than one.
+//
+// "Newly subscribed" is measured against the previous list, not against the rings: a fresh state already
+// rings every resource its role reaches, so a ring's existence says nothing about whether the client has
+// been following it. A resource the client stopped following and asks for again needs a snapshot even
+// though its ring never went away.
+func (s *wsLiveState) subscribe(resources []string) (added, refused []string) {
+	if len(resources) == 0 {
+		return nil, nil // "omitted = all": an empty subscribe changes nothing.
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	previous := slices.Clone(s.subscribed)
+	next := make([]string, 0, len(resources))
+	taken := make(map[string]bool, len(resources))
+	for _, name := range resources {
+		if taken[name] {
+			continue
+		}
+		src, ok := wsLiveResourceByName(name)
+		if !ok {
+			continue // no projection for it here: nothing to add, and not a role question either.
+		}
+		if !s.role.AtLeast(src.min) {
+			refused = append(refused, name)
+			continue
+		}
+		taken[name] = true
+		next = append(next, name)
+	}
+	s.subscribed = next
+
+	added = make([]string, 0, len(next))
+	for _, name := range next {
+		if _, ok := s.rings[name]; !ok {
+			s.rings[name] = newWSLiveRing()
+		}
+		if !slices.Contains(previous, name) {
+			added = append(added, name)
+		}
+	}
+	return added, refused
+}
+
+// nextSeqLocked mints the per-resource delta sequence number §13.1's frames carry.
+func (s *wsLiveState) nextSeqLocked(resource string) int64 {
+	s.seq[resource]++
+	return s.seq[resource]
+}
+
+// wsLiveRegistry maps a resume token to the state it names. A token outlives the socket it was issued
+// on — that is the whole point of resume — so the state cannot live on the connection.
+var wsLiveRegistry = struct {
+	mu     sync.Mutex
+	states map[string]*wsLiveState
+}{states: make(map[string]*wsLiveState)}
+
+// wsLiveResume resolves a connect's resume token to its state. It returns the state and whether the
+// caller's snapshots must be flagged resynced.
+func wsLiveResume(sub auth.Subject, token string) (*wsLiveState, bool) {
+	if token == "" {
+		return wsLiveNewState(sub), false
+	}
+	wsLiveRegistry.mu.Lock()
+	defer wsLiveRegistry.mu.Unlock()
+	if state, ok := wsLiveRegistry.states[token]; ok {
+		return state, false
+	}
+	// Well-formed but unknown: the server restarted, or the buffer aged past §13.1's five minutes. The
+	// spec's answer is a fresh stream whose snapshots say resynced: true.
+	state := wsLiveNewState(sub)
+	state.token = token
+	wsLiveRegistry.states[token] = state
+	return state, true
+}
+
+// wsNewResumeToken mints a resume token in the shape the spec's example uses (rt_c81a…).
+func wsNewResumeToken() string {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "rt_" + strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return "rt_" + hex.EncodeToString(b[:])
+}
+
+// wsValidResumeToken is the shape check §13.1's 4402 turns on: the prefix plus hex. Anything else was
+// not issued by this server, and the spec's instruction is to close rather than to guess.
+func wsValidResumeToken(token string) bool {
+	if !strings.HasPrefix(token, "rt_") {
+		return false
+	}
+	body := token[len("rt_"):]
+	if len(body) < 8 || len(body) > 64 {
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		switch {
+		case body[i] >= '0' && body[i] <= '9':
+		case body[i] >= 'a' && body[i] <= 'f':
+		case body[i] >= 'A' && body[i] <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// wsLiveSnapshot projects one resource and records the projection as the diff baseline, so the first
+// poll after a snapshot produces no deltas for what the client was just given.
+func (r *Router) wsLiveSnapshot(ctx context.Context, state *wsLiveState, resource string, resynced bool) (dto.WsSnapshotFrame, error) {
+	src, ok := wsLiveResourceByName(resource)
+	if !ok {
+		return dto.WsSnapshotFrame{}, fmt.Errorf("api: ws/live has no resource %q", resource)
+	}
+	items, err := src.items(r, ctx)
+	if err != nil {
+		return dto.WsSnapshotFrame{}, err
+	}
+	state.mu.Lock()
+	state.seen[resource] = wsIndexByID(items)
+	state.mu.Unlock()
+	return dto.WsSnapshotFrame{
+		WsFrame:  wsEnvelope("snapshot"),
+		Type:     "snapshot",
+		Resource: resource,
+		Items:    items,
+		Resynced: resynced,
+	}, nil
+}
+
+// wsLivePoll re-projects the subscribed resources and returns the deltas that move the client from
+// what it has to what the cluster has: add for new ids, update for changed ones, delete for the ones
+// that went away. It is the debounce-and-diff layer ws.go's M2 comment named as the missing piece —
+// the projection already existed, what did not was anything that compared two of them.
+func (r *Router) wsLivePoll(ctx context.Context, state *wsLiveState) ([]dto.WsDeltaFrame, error) {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+
+	var out []dto.WsDeltaFrame
+	for _, name := range state.subscribed {
+		src, ok := wsLiveResourceByName(name)
+		if !ok {
+			continue
+		}
+		items, err := src.items(r, ctx)
+		if err != nil {
+			return nil, err
+		}
+		current := wsIndexByID(items)
+		previous := state.seen[name]
+		frames := make([]dto.WsDeltaFrame, 0, len(current)+len(previous))
+
+		for _, id := range wsSortedIDs(current) {
+			item := current[id]
+			prev, existed := previous[id]
+			switch {
+			case !existed:
+				frames = append(frames, wsDelta("add", name, id, item))
+			case !wsSameJSON(prev, item):
+				frames = append(frames, wsDelta("update", name, id, item))
+			}
+		}
+		for _, id := range wsSortedIDs(previous) {
+			if _, still := current[id]; !still {
+				frames = append(frames, wsDelta("delete", name, id, nil))
+			}
+		}
+		state.seen[name] = current
+		for i := range frames {
+			frames[i].Seq = state.nextSeqLocked(name)
+			if ring, ok := state.rings[name]; ok {
+				ring.push(frames[i])
+			}
+		}
+		out = append(out, frames...)
+	}
+	return out, nil
+}
+
+// wsDelta builds one §13.1 delta frame. A delete carries no item, which is why dto declares the field
+// as *any rather than any.
+func wsDelta(op, resource, id string, item map[string]any) dto.WsDeltaFrame {
+	frame := dto.WsDeltaFrame{
+		WsFrame:  wsEnvelope("delta"),
+		Type:     "delta",
+		Resource: resource,
+		Op:       op,
+		ID:       id,
+	}
+	if item != nil {
+		value := any(item)
+		frame.Item = &value
+	}
+	return frame
+}
+
+// wsIndexByID keys a projection by its `id` field, the identity every resource's projection declares.
+func wsIndexByID(items []map[string]any) map[string]map[string]any {
+	index := make(map[string]map[string]any, len(items))
+	for _, item := range items {
+		if id, _ := item["id"].(string); id != "" {
+			index[id] = item
+		}
+	}
+	return index
+}
+
+// wsSortedIDs returns an index's ids in order. Map order is random and the delta order is what a
+// client replays, so a diff that varies between two identical states is a diff that cannot be tested.
+func wsSortedIDs(index map[string]map[string]any) []string {
+	ids := make([]string, 0, len(index))
+	for id := range index {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// wsSameJSON compares two projections by their encoded bytes — the same equality response.go's ETag
+// rule uses, for the same reason: a structural compare would need one rule per resource type.
+func wsSameJSON(a, b map[string]any) bool {
+	left, errA := json.Marshal(a)
+	right, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return bytes.Equal(left, right)
+}
+
+// wsLiveRing is §13.1's resume buffer for one resource: the last 500 frames or the last 5 minutes,
+// whichever fills first.
+type wsLiveRing struct {
+	frames []wsLiveBuffered
+}
+
+// wsLiveBuffered is one frame plus the instant it was produced. WsDeltaFrame has no timestamp field,
+// and the buffer's 5-minute window is a property of the buffer, not of the frame the spec defines.
+type wsLiveBuffered struct {
+	frame dto.WsDeltaFrame
+	at    time.Time
+}
+
+func newWSLiveRing() *wsLiveRing { return &wsLiveRing{} }
+
+// push appends a frame and evicts whatever falls outside 500 frames or 5 minutes.
+func (ring *wsLiveRing) push(frame dto.WsDeltaFrame) {
+	ring.frames = append(ring.frames, wsLiveBuffered{frame: frame, at: time.Now()})
+	for len(ring.frames) > 1 &&
+		(len(ring.frames) > wsLiveRingMax || time.Since(ring.frames[0].at) > wsLiveRingWindow) {
+		copy(ring.frames, ring.frames[1:])
+		ring.frames = ring.frames[:len(ring.frames)-1]
+	}
+}
+
+// replay returns the buffered frames a resuming client still needs, and reports whether the buffer
+// covers it at all. `since` is the connect parameter; an empty one means "everything still buffered".
+// A buffer that starts after `since` is stale, and the spec's answer is a snapshot flagged resynced
+// rather than a silently short replay.
+//
+// So is a buffer that ends before it: a `since` newer than the last frame asks for a stretch of time
+// this server never produced (a client clock running ahead, or a bogus parameter), and returning the
+// empty set it would yield is the silently short replay the spec's resynced flag exists to avoid.
+func (ring *wsLiveRing) replay(since string) ([]dto.WsDeltaFrame, bool) {
+	if len(ring.frames) == 0 {
+		return nil, false
+	}
+	sinceTime, err := parseTimestamp(since)
+	if since != "" && err != nil {
+		return nil, false
+	}
+	if since != "" && (sinceTime.Before(ring.frames[0].at) ||
+		sinceTime.After(ring.frames[len(ring.frames)-1].at)) {
+		return nil, false
+	}
+	frames := make([]dto.WsDeltaFrame, 0, len(ring.frames))
+	for _, buffered := range ring.frames {
+		if since != "" && buffered.at.Before(sinceTime) {
+			continue
+		}
+		frames = append(frames, buffered.frame)
+	}
+	return frames, true
+}
+
+// wsAsMap projects a typed dto value onto the map shape §13.1's `items` field declares. The round trip
+// through JSON is the point: the frame carries the REST projection byte-for-byte, not a second
+// hand-written projection that can drift from it.
+func wsAsMap(value any) (map[string]any, error) {
+	body, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("api: encode %T: %w", value, err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(body, &out); err != nil {
+		return nil, fmt.Errorf("api: decode %T: %w", value, err)
+	}
+	return out, nil
+}
+
+// wsLog returns the router's logger, defaulting the way NewRouter does so a Router assembled by hand in
+// a test still logs instead of dereferencing a nil *slog.Logger.
+func (r *Router) wsLog() *slog.Logger { return logx.Named(r.deps.Logger, logx.LoggerAPI) }
