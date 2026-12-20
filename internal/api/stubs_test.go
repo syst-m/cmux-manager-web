@@ -70,10 +70,8 @@ func TestNotImplementedStubs(t *testing.T) {
 		// POST /api/v1/login/local rejects credentials — TestConfigSurface pins the latter.
 		{"GET", "/api/v1/query?query=up"},
 		{"GET", "/api/v1/query_range?query=up&start=2026-01-01T00:00:00Z&end=2026-01-02T00:00:00Z"},
-		// ws.go — the three streams await M3's pumps.
-		{"GET", "/api/v1/ws/live"},
-		{"GET", "/api/v1/ws/logs"},
-		{"GET", "/api/v1/ws/exec"},
+		// ws.go — WP29 replaced the three notImplemented bodies with the §13 protocols, so the rows
+		// that pinned their 501s are gone; ws_test.go now pins what the routes answer instead.
 		// config.go — the two writes are 501 in every dependency configuration (unconditional
 		// stub); the four reads depend on the store and are asserted in TestConfigSurface.
 		{"PUT", "/api/v1/config/env/TZ"},

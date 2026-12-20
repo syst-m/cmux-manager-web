@@ -1,0 +1,1128 @@
+package api
+
+// ws_test.go — the three §13 protocols, each pinned at the layer where it can be wrong.
+//
+// The exec and live routes are exercised over a real socket (httptest + gorilla's dialer): an upgrade
+// that answers 400, a hello whose resume token the client can echo back, a close code the SPA switches
+// on, and a frame the client can actually unmarshal into the dto type are only observable through a
+// connection. The ResponseRecorder cannot carry a frame — it records bytes, not message types — so
+// every socket assertion here dials for real.
+//
+// Two pieces are tested as pure functions instead, because wrapping them in a socket would only test
+// the socket: wsExecInbound (the classification of an inbound exec frame, which is where OQ-1's
+// read-only rule lives) and the live diff (wsLivePoll plus its ring's replay rules, where "stale
+// buffer → resynced" is decided). pumpWSLogs gets a socket built by a handler that only upgrades, so
+// the pump's own output is what the test reads rather than a route's.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// ——— the fixture ———
+
+// wsFixture is the router a ws_test needs: a kube.Client over a fake clientset the test can mutate, a
+// pods/exec dialer the test scripts (a fake clientset has no SPDY server for the real one to reach,
+// which is what kube.NewWithExecutor exists for), a Store so the exec audit rows F-07 requires are
+// readable, and the subject the middleware would have put on the request.
+type wsFixture struct {
+	router *Router
+	store  *store.Memory
+	client *fake.Clientset
+	token  string
+	// subject is what middleware.go's auth step would put in the context for f.token. socket puts it
+	// there by hand; see the note on socket for why the tests bypass the middleware chain.
+	subject auth.Subject
+	exec    *fakeExecutor
+}
+
+// wsExecScript is what the fake pods/exec stream does: what it prints, what it returns, and the gate
+// that decides when it is allowed to finish.
+type wsExecScript struct {
+	output string
+	err    error
+	hold   chan struct{}
+}
+
+func newWSFixture(t *testing.T, objects ...runtime.Object) *wsFixture {
+	t.Helper()
+	return newWSFixtureWith(t, wsExecScript{}, auth.RoleAdmin, objects...)
+}
+
+func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects ...runtime.Object) *wsFixture {
+	t.Helper()
+
+	exec := newFakeExecutor(script)
+	cs := fake.NewSimpleClientset(objects...)
+	client, err := kube.NewWithExecutor(
+		kube.Config{Namespace: kube.DefaultNamespace, API: "https://kube.test:6443"}, cs, exec.executor())
+	if err != nil {
+		t.Fatalf("kube.NewWithExecutor: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("kube.Client.Start: %v", err)
+	}
+
+	tokens := auth.NewMemoryTokenStore()
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := tokens.Add(raw, auth.TokenRecord{
+		ID: "tok_test", Owner: "tester", Role: role, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	authenticator, err := auth.New(auth.Config{
+		Auth: "token", AuthMetrics: "none", Tokens: tokens, OnAuthError: WriteAuthError,
+	})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	memStore := store.NewMemory()
+	router, err := NewRouter(Deps{Auth: authenticator, Kube: client, Store: memStore})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	return &wsFixture{
+		router:  router,
+		store:   memStore,
+		client:  cs,
+		token:   raw,
+		subject: auth.Subject{ID: "tok_test", Username: "tester", Role: role, Credential: auth.KindToken},
+		exec:    exec,
+	}
+}
+
+// socket dials one route's handler directly and returns the client socket, with the fixture's subject in
+// the request context the way middleware.go would put it there.
+//
+// The router's middleware chain is deliberately bypassed. middleware.go's responseRecorder — WP28's
+// file, on this wave's do-not-touch list — embeds http.ResponseWriter and adds WriteHeader, Write and a
+// Flush forward, but no Hijack, and gorilla's Upgrade refuses any writer that is not an http.Hijacker:
+// through the router every /ws/* request answers 500 with ErrUpgradeNotHijacker before the handler runs.
+// That gap is the headline FOLLOW-UPS this wave files, and it is also why the exec/logs/live handlers are
+// exercised over a server that serves the handler itself rather than the router. The routes' non-upgrade
+// responses (the 400 and 404 that happen before the handshake) do still go through the router, via
+// doRequest — see TestWSExecUnknownSessionIsNotFound.
+func (f *wsFixture) socket(t *testing.T, path string, handler http.HandlerFunc) *websocket.Conn {
+	t.Helper()
+	return f.serveAndDial(t, path, handler, &f.subject)
+}
+
+// anonymousSocket is socket with no subject in the context: the request §13 answers with close 4401.
+func (f *wsFixture) anonymousSocket(t *testing.T, path string, handler http.HandlerFunc) *websocket.Conn {
+	t.Helper()
+	return f.serveAndDial(t, path, handler, nil)
+}
+
+// serveAndDial serves handler on a throwaway httptest server and dials it. The subject, when there is
+// one, is put on the incoming request before the handler sees it: a dialer cannot carry a context, and
+// the handlers read the subject from the context rather than from a header of their own.
+func (f *wsFixture) serveAndDial(
+	t *testing.T,
+	path string,
+	handler http.HandlerFunc,
+	subject *auth.Subject,
+) *websocket.Conn {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if subject != nil {
+			req = auth.ContextWithSubject(req, *subject)
+		}
+		handler(w, req)
+	}))
+	t.Cleanup(server.Close)
+
+	return wsDial(t, server.URL, path)
+}
+
+// wsDial opens one client socket against an httptest server's URL (http→ws) and closes it when the test
+// ends. gorilla hands back an *http.Response only when the handshake failed — on success the response is
+// nil and its body is the dialer's to close — so the body is closed here and the status folded into the
+// failure message, which is what turns "the route answered 500" into a readable test failure.
+func wsDial(t *testing.T, serverURL, path string) *websocket.Conn {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http")+path, nil)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if err != nil {
+		status := "no response"
+		if resp != nil {
+			status = resp.Status
+		}
+		t.Fatalf("dial %s: %v (server answered %s)", path, err, status)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+// awaitAudit waits for one action's row to reach the store. The exec handler writes its rows from the
+// goroutine that ends the session, so a test that just read the exit frame can still be racing the
+// detach row — polling is what turns "eventually written" into an assertion instead of a flake.
+func (f *wsFixture) awaitAudit(t *testing.T, action string) logx.AuditEvent {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		events, _, err := f.store.Audit().List(context.Background(), store.AuditQuery{Action: action, Limit: 10})
+		if err != nil {
+			t.Fatalf("audit list: %v", err)
+		}
+		if len(events) > 0 {
+			return events[0]
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no %s audit row was written", action)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// wsRead reads one frame off a socket with a deadline, so a handler that never answers fails the test
+// instead of hanging it.
+func wsRead(t *testing.T, conn *websocket.Conn) (int, []byte) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	messageType, body, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read message: %v", err)
+	}
+	return messageType, body
+}
+
+// wsReadJSON reads one text frame and decodes it into the typed frame the caller expects. Decoding into
+// the dto type rather than a map is the point: the test then fails when the wire shape stops matching
+// the declared one, which is the failure mode §13's frame table exists to prevent.
+func wsReadJSON(t *testing.T, conn *websocket.Conn, dst any) {
+	t.Helper()
+	messageType, body := wsRead(t, conn)
+	if messageType != websocket.TextMessage {
+		t.Fatalf("frame is %d (%s), want a text frame", messageType, body)
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		t.Fatalf("decode frame %s: %v", body, err)
+	}
+}
+
+// wsCloseError reads a frame and returns the close code the server ended the socket with.
+func wsCloseError(t *testing.T, conn *websocket.Conn) int {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	_, _, err := conn.ReadMessage()
+	var closeErr *websocket.CloseError
+	if !errors.As(err, &closeErr) {
+		t.Fatalf("read after the server's close = %v, want a *websocket.CloseError", err)
+	}
+	return closeErr.Code
+}
+
+// wsFindDelta returns the first delta with the given op and id. A poll's frames are a set the test picks
+// out of rather than a sequence to pin, because the ETag scheme makes some of them side effects — see
+// TestWSLivePollDiff.
+func wsFindDelta(deltas []dto.WsDeltaFrame, op, id string) (dto.WsDeltaFrame, bool) {
+	for _, delta := range deltas {
+		if delta.Op == op && delta.ID == id {
+			return delta, true
+		}
+	}
+	return dto.WsDeltaFrame{}, false
+}
+
+// fakeExecutor is the remotecommand.Executor a test hands to kube.NewWithExecutor. The real one dials
+// an SPDY server the fake clientset does not run, so without this seam /ws/exec is untestable outside
+// internal/kube — and the endpoint that exists to serve it is the half WP29 is judged on.
+type fakeExecutor struct {
+	script wsExecScript
+	sizes  chan remotecommand.TerminalSize
+	stdin  chan []byte
+}
+
+func newFakeExecutor(script wsExecScript) *fakeExecutor {
+	return &fakeExecutor{
+		script: script,
+		sizes:  make(chan remotecommand.TerminalSize, 8),
+		stdin:  make(chan []byte, 8),
+	}
+}
+
+func (f *fakeExecutor) executor() func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
+	return func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) { return f, nil }
+}
+
+// Stream is the deprecated half of the interface; it forwards so a fake cannot behave differently for a
+// caller that still uses it.
+func (f *fakeExecutor) Stream(options remotecommand.StreamOptions) error {
+	return f.StreamWithContext(context.Background(), options)
+}
+
+func (f *fakeExecutor) StreamWithContext(ctx context.Context, options remotecommand.StreamOptions) error {
+	if options.TerminalSizeQueue != nil {
+		go func() {
+			for {
+				size := options.TerminalSizeQueue.Next()
+				if size == nil {
+					return
+				}
+				select {
+				case f.sizes <- *size:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+	}
+	if options.Stdin != nil {
+		go func() {
+			buf := make([]byte, 512)
+			for {
+				n, err := options.Stdin.Read(buf)
+				if n > 0 {
+					chunk := make([]byte, n)
+					copy(chunk, buf[:n])
+					select {
+					case f.stdin <- chunk:
+					case <-ctx.Done():
+						return
+					}
+				}
+				if err != nil {
+					return
+				}
+			}
+		}()
+	}
+	// The gate is what lets a test hold a session open while it inspects the attach, then end it and
+	// watch the handler report the exit — the ordering §13.3 prescribes, made observable.
+	if f.script.hold != nil {
+		<-f.script.hold
+	}
+	if options.Stdout != nil && f.script.output != "" {
+		_, _ = io.WriteString(options.Stdout, f.script.output)
+	}
+	return f.script.err
+}
+
+// wsPod is a pod in the managed namespace with two containers, so container resolution has something
+// to resolve and the session projection has something to project.
+func wsPod(name string) *corev1.Pod {
+	grace := int64(30)
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: kube.DefaultNamespace, UID: types.UID("uid-" + name)},
+		Spec: corev1.PodSpec{
+			NodeName:                      "node-a",
+			TerminationGracePeriodSeconds: &grace,
+			Containers:                    []corev1.Container{{Name: "app"}, {Name: "sidecar"}},
+		},
+		Status: corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true}},
+		},
+	}
+}
+
+// ——— §13.3 /ws/exec ———
+
+// TestWSExecAttachResizeAndExit walks the whole §13.3 session over one socket: the upgrade, the single
+// `exec` frame, the resize the client sends, the merged terminal bytes out as binary, the `exit` frame
+// with the shell's code, and both audit rows F-07 requires.
+func TestWSExecAttachResizeAndExit(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{
+		output: "hello from the shell\r\n",
+		hold:   hold,
+	}, auth.RoleMember, wsPod("sess-one"))
+
+	conn := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+
+	var attached dto.WsExecFrame
+	wsReadJSON(t, conn, &attached)
+	if attached.V != wsProtocolVersion || attached.Type != "exec" {
+		t.Errorf("first frame = %+v, want v=%d type=exec", attached, wsProtocolVersion)
+	}
+	if !strings.HasPrefix(attached.Pid, "exec_") {
+		t.Errorf("exec pid = %q, want an app-minted exec_ id (pods/exec reports no process id)", attached.Pid)
+	}
+	if _, err := time.Parse(time.RFC3339, attached.StartedAt); err != nil {
+		t.Errorf("exec startedAt = %q: %v", attached.StartedAt, err)
+	}
+
+	// The one structured client frame. It is sent after the attach here; the pre-attach case is
+	// kube.ExecStream's resize queue, which the fake executor drains through StreamOptions.
+	if err := conn.WriteMessage(websocket.TextMessage,
+		[]byte(`{"v":1,"type":"resize","cols":120,"rows":30}`)); err != nil {
+		t.Fatalf("write resize: %v", err)
+	}
+	select {
+	case size := <-fixture.exec.sizes:
+		if size.Width != 120 || size.Height != 30 {
+			t.Errorf("resize reached the executor as %dx%d, want 120x30", size.Width, size.Height)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the resize never reached the exec stream's TerminalSizeQueue")
+	}
+
+	// The shell prints and exits.
+	close(hold)
+
+	messageType, body := wsRead(t, conn)
+	if messageType != websocket.BinaryMessage {
+		t.Errorf("output frame type = %d, want binary — §13.3 puts terminal output on binary", messageType)
+	}
+	if string(body) != "hello from the shell\r\n" {
+		t.Errorf("output frame = %q, want %q", body, "hello from the shell\r\n")
+	}
+
+	var exit dto.WsExitFrame
+	wsReadJSON(t, conn, &exit)
+	if exit.Type != "exit" || exit.ExitCode != 0 {
+		t.Errorf("exit frame = %+v, want type=exit exitCode=0", exit)
+	}
+
+	// F-07's remaining exec half. The row is written by the handler, not by kube: internal/kube cannot
+	// reach the audit store (it imports only metrics and logx), and router.go's auditWrite wrapper —
+	// the thing that would write it — only wraps write methods, while this route is a GET.
+	attach := fixture.awaitAudit(t, "exec.attach")
+	if attach.Actor != "tok_test" {
+		t.Errorf("exec.attach actor = %q, want tok_test", attach.Actor)
+	}
+	if attach.Session != "sess-one" || attach.Target != "sess-one/app" {
+		t.Errorf("exec.attach targets session %q target %q, want sess-one and sess-one/app",
+			attach.Session, attach.Target)
+	}
+	if attach.Result != "ok" {
+		t.Errorf("exec.attach result = %q, want ok", attach.Result)
+	}
+	detach := fixture.awaitAudit(t, "exec.detach")
+	if detach.Actor != "tok_test" || detach.Session != "sess-one" {
+		t.Errorf("exec.detach = actor %q session %q, want tok_test and sess-one", detach.Actor, detach.Session)
+	}
+	if detach.Result != "ok" {
+		t.Errorf("exec.detach result = %q, want ok for a clean exit", detach.Result)
+	}
+}
+
+// TestWSExecFailedSessionAuditsAnError covers the other half of the audit contract: a session whose
+// command failed still ends with a row, and the row says so.
+func TestWSExecFailedSessionAuditsAnError(t *testing.T) {
+	fixture := newWSFixtureWith(t, wsExecScript{
+		output: "exit\r\n",
+		err:    fmt.Errorf("command terminated with exit code 3"),
+	}, auth.RoleMember, wsPod("sess-one"))
+
+	conn := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var attached dto.WsExecFrame
+	wsReadJSON(t, conn, &attached)
+	if messageType, body := wsRead(t, conn); messageType != websocket.BinaryMessage || string(body) != "exit\r\n" {
+		t.Errorf("output frame = (%d, %q), want binary %q", messageType, body, "exit\r\n")
+	}
+
+	var exit dto.WsExitFrame
+	wsReadJSON(t, conn, &exit)
+	if exit.ExitCode != 3 {
+		t.Errorf("exit frame = %+v, want exitCode 3 from the executor's error", exit)
+	}
+	detach := fixture.awaitAudit(t, "exec.detach")
+	if detach.Result != "error" {
+		t.Errorf("exec.detach result = %q, want error for a command that exited 3", detach.Result)
+	}
+}
+
+// TestWSExecInbound pins the classification of every frame shape the exec channel can receive, which is
+// where OQ-1's read-only rule lives.
+func TestWSExecInbound(t *testing.T) {
+	resizeBody := []byte(`{"v":1,"type":"resize","cols":80,"rows":24}`)
+	cases := []struct {
+		name         string
+		control      wsControl
+		readOnly     bool
+		wantResize   bool
+		wantStdin    string
+		wantStdinSet bool
+	}{
+		{
+			name: "binary keystrokes", control: wsControl{messageType: websocket.BinaryMessage, body: []byte("ls\r")},
+			wantStdin: "ls\r", wantStdinSet: true,
+		},
+		{
+			// OQ-1: the read-only subject's stdin is dropped server-side — with tty=true there is no
+			// read-only exec at the Kubernetes level, so the app is the only place the rule can live.
+			name:         "binary keystrokes, read-only",
+			control:      wsControl{messageType: websocket.BinaryMessage, body: []byte("ls\r")},
+			readOnly:     true,
+			wantStdinSet: false,
+		},
+		{
+			name: "resize frame", control: wsControl{messageType: websocket.TextMessage, body: resizeBody, kind: "resize"},
+			wantResize: true,
+		},
+		{
+			// Terminal.tsx sends keystrokes as text; §13.3's table says binary. The handler serves both.
+			name: "unparseable text", control: wsControl{messageType: websocket.TextMessage, body: []byte("ls\r")},
+			wantStdin: "ls\r", wantStdinSet: true,
+		},
+		{
+			name:         "unparseable text, read-only",
+			control:      wsControl{messageType: websocket.TextMessage, body: []byte("ls\r")},
+			readOnly:     true,
+			wantStdinSet: false,
+		},
+		{
+			// A text frame that is a v1 envelope but not a resize (an echo of a server frame, say) is
+			// neither, and must not be written into the terminal.
+			name: "other control frame", control: wsControl{messageType: websocket.TextMessage, body: []byte(`{"v":1,"type":"hello"}`), kind: "hello"},
+			wantResize: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			resize, stdin := wsExecInbound(tc.control, tc.readOnly)
+			if (resize != nil) != tc.wantResize {
+				t.Errorf("resize = %v, want one = %v", resize, tc.wantResize)
+			}
+			if tc.wantResize && (resize.Cols != 80 || resize.Rows != 24) {
+				t.Errorf("resize = %dx%d, want 80x24", resize.Cols, resize.Rows)
+			}
+			if tc.wantStdinSet && string(stdin) != tc.wantStdin {
+				t.Errorf("stdin = %q, want %q", stdin, tc.wantStdin)
+			}
+			if !tc.wantStdinSet && len(stdin) != 0 {
+				t.Errorf("stdin = %q, want none", stdin)
+			}
+		})
+	}
+}
+
+// TestWSExecPerSubjectLimit is §14's two-concurrent-terminal-sessions rule: the third socket for one
+// subject closes 4409, the code §13 reserves for it.
+func TestWSExecPerSubjectLimit(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-one"))
+
+	// Reading each socket's exec frame is what proves its handler reached (and took) a slot — the
+	// acquire happens before the frame is written.
+	first := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var firstFrame dto.WsExecFrame
+	wsReadJSON(t, first, &firstFrame)
+	second := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var secondFrame dto.WsExecFrame
+	wsReadJSON(t, second, &secondFrame)
+
+	third := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	if code := wsCloseError(t, third); code != wsCloseStreamLimit {
+		t.Errorf("third socket closed with %d, want %d (§14's per-user stream limit)", code, wsCloseStreamLimit)
+	}
+	close(hold)
+}
+
+// TestWSExecUnknownSessionIsNotFound checks the pre-upgrade half of the route: an unknown session is a
+// 404 the client can read, not a socket that accepts and then dies.
+func TestWSExecUnknownSessionIsNotFound(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+
+	rec := doRequest(fixture.router, http.MethodGet, "/api/v1/ws/exec", fixture.token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_request") {
+		t.Errorf("GET /ws/exec with no session = %d %s, want 400 invalid_request", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequest(fixture.router, http.MethodGet, "/api/v1/ws/exec?session=sess-absent", fixture.token)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
+		t.Errorf("GET /ws/exec?session=sess-absent = %d %s, want 404 not_found", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestWSExecRequiresASubject is §13's 4401. The upgrade happens before the subject is read — once the
+// handshake is answered there is no 401 body left to send, which is why the spec invented the code — so
+// an unauthenticated socket must be accepted and then closed with the auth code, not served.
+func TestWSExecRequiresASubject(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	conn := fixture.anonymousSocket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	if code := wsCloseError(t, conn); code != wsCloseAuthFailed {
+		t.Errorf("anonymous socket closed with %d, want %d (§13's auth failed)", code, wsCloseAuthFailed)
+	}
+}
+
+// ——— §13.2 /ws/logs ———
+
+// TestWSLogsStreamOverASocket is the §13.2 bridge end to end: the previous-instance error, the batched
+// lines frame, and the end frame with its reason — the three things the spec's channel is made of.
+func TestWSLogsStreamOverASocket(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+
+	// previous=true on a container that never restarted: the spec's error, and then the stream continues
+	// with the current logs (the SPA "falls back with a toast").
+	conn := fixture.socket(t, "/api/v1/ws/logs?session=sess-one&previous=true", fixture.router.handleWSLogs)
+	var missing dto.WsErrorFrame
+	wsReadJSON(t, conn, &missing)
+	if missing.Type != "error" || missing.Code != "previous_unavailable" {
+		t.Errorf("first frame = %+v, want error/previous_unavailable", missing)
+	}
+
+	var lines dto.WsLinesFrame
+	wsReadJSON(t, conn, &lines)
+	if lines.Type != "lines" || lines.Container != "app" {
+		t.Errorf("lines frame = %+v, want type=lines container=app", lines)
+	}
+	if len(lines.Lines) == 0 {
+		t.Fatal("the lines frame carried no lines — the batch was dropped instead of flushed at the end")
+	}
+	for _, line := range lines.Lines {
+		if line.Stream != "stdout" || line.Text == "" {
+			t.Errorf("log line = %+v, want a non-empty stdout line", line)
+		}
+		if _, err := time.Parse(time.RFC3339, line.Ts); err != nil {
+			t.Errorf("log line ts = %q: %v", line.Ts, err)
+		}
+	}
+
+	var end dto.WsEndFrame
+	wsReadJSON(t, conn, &end)
+	if end.Type != "end" || end.Container != "app" {
+		t.Errorf("end frame = %+v, want type=end container=app", end)
+	}
+	if end.Reason != wsEndLogTruncated {
+		t.Errorf("end reason = %q, want %q — the pod is unchanged, so it was not replaced",
+			end.Reason, wsEndLogTruncated)
+	}
+}
+
+// TestWSLogsUnknownSessionIsNotFound is the pre-upgrade half: an unknown session is a 404, and a
+// missing one is a 400 — both readable without a socket, which is what a browser's WebSocket
+// constructor cannot produce from a 400 body.
+func TestWSLogsUnknownSessionIsNotFound(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+
+	rec := doRequest(fixture.router, http.MethodGet, "/api/v1/ws/logs", fixture.token)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_request") {
+		t.Errorf("GET /ws/logs with no session = %d %s, want 400 invalid_request", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequest(fixture.router, http.MethodGet, "/api/v1/ws/logs?session=sess-absent", fixture.token)
+	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
+		t.Errorf("GET /ws/logs?session=sess-absent = %d %s, want 404 not_found", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestWSLogsPumpBatching tests the batching rule directly — max 200 lines per frame — against a socket
+// belonging to a handler that only upgrades, so the pump's own frames are what the test reads.
+func TestWSLogsPumpBatching(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	pod, err := fixture.router.deps.Kube.GetPod("sess-one")
+	if err != nil {
+		t.Fatalf("GetPod: %v", err)
+	}
+	query := url.Values{"session": {"sess-one"}}
+
+	t.Run("flushes the tail before reporting the end", func(t *testing.T) {
+		serverConn, client := wsSocketPair(t)
+		lines := make(chan dto.LogLine, 3)
+		for _, text := range []string{"one", "two", "three"} {
+			lines <- dto.LogLine{Ts: nowString(), Stream: "stdout", Text: text}
+		}
+		close(lines)
+
+		reason, switched := fixture.router.pumpWSLogs(serverConn, "app", pod.UID, lines, make(chan wsControl), query)
+		if switched != "" {
+			t.Errorf("switched container = %q, want none", switched)
+		}
+		if reason != wsEndLogTruncated {
+			t.Errorf("end reason = %q, want %q", reason, wsEndLogTruncated)
+		}
+		var frame dto.WsLinesFrame
+		wsReadJSON(t, client, &frame)
+		if len(frame.Lines) != 3 {
+			t.Fatalf("lines frame carries %d lines, want all 3 buffered ones flushed before the end", len(frame.Lines))
+		}
+	})
+
+	t.Run("caps a frame at 200 lines", func(t *testing.T) {
+		serverConn, client := wsSocketPair(t)
+		lines := make(chan dto.LogLine, wsLogBatchMaxLines+1)
+		for i := 0; i < wsLogBatchMaxLines+1; i++ {
+			lines <- dto.LogLine{Ts: nowString(), Stream: "stdout", Text: fmt.Sprintf("line-%d", i)}
+		}
+		close(lines)
+
+		fixture.router.pumpWSLogs(serverConn, "app", pod.UID, lines, make(chan wsControl), query)
+		var first dto.WsLinesFrame
+		wsReadJSON(t, client, &first)
+		if len(first.Lines) != wsLogBatchMaxLines {
+			t.Fatalf("first frame carries %d lines, want the §13.2 cap of %d", len(first.Lines), wsLogBatchMaxLines)
+		}
+		var rest dto.WsLinesFrame
+		wsReadJSON(t, client, &rest)
+		if len(rest.Lines) != 1 {
+			t.Errorf("second frame carries %d lines, want the 1 line past the cap", len(rest.Lines))
+		}
+	})
+
+	t.Run("answers a switch with switched and names the new container", func(t *testing.T) {
+		serverConn, client := wsSocketPair(t)
+		controls := make(chan wsControl, 1)
+		controls <- wsControl{
+			messageType: websocket.TextMessage,
+			body:        []byte(`{"v":1,"type":"switch","container":"sidecar"}`),
+			kind:        "switch",
+		}
+		// The new container's stream is what §13.2's switch opens; with no lines pending the pump's only
+		// move is the switched frame, which makes this case deterministic.
+		reason, switched := fixture.router.pumpWSLogs(serverConn, "app", pod.UID,
+			make(chan dto.LogLine), controls, url.Values{"session": {"sess-one"}})
+		if reason != "" {
+			t.Errorf("end reason = %q, want none for a switch", reason)
+		}
+		if switched != "sidecar" {
+			t.Errorf("switched container = %q, want sidecar", switched)
+		}
+		var frame dto.WsSwitchedFrame
+		wsReadJSON(t, client, &frame)
+		if frame.Type != "switched" || frame.Container != "sidecar" || frame.Position != "tail" {
+			t.Errorf("switched frame = %+v, want type=switched container=sidecar position=tail", frame)
+		}
+	})
+
+	t.Run("a switch with a since window reports position since", func(t *testing.T) {
+		serverConn, client := wsSocketPair(t)
+		controls := make(chan wsControl, 1)
+		controls <- wsControl{
+			messageType: websocket.TextMessage,
+			body:        []byte(`{"v":1,"type":"switch","container":"app"}`),
+			kind:        "switch",
+		}
+		since := nowString()
+		fixture.router.pumpWSLogs(serverConn, "app", pod.UID, make(chan dto.LogLine), controls,
+			url.Values{"session": {"sess-one"}, "since": {since}})
+		var frame dto.WsSwitchedFrame
+		wsReadJSON(t, client, &frame)
+		if frame.Position != "since" || frame.Since != since {
+			t.Errorf("switched frame = %+v, want position=since since=%q", frame, since)
+		}
+	})
+}
+
+// TestWSLogQueryAndContainerName pin the two small projections the log route builds: the pods/log
+// request from the query string, and the container an empty parameter resolves to.
+func TestWSLogQueryAndContainerName(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	pod, err := fixture.router.deps.Kube.GetPod("sess-one")
+	if err != nil {
+		t.Fatalf("GetPod: %v", err)
+	}
+	if got := wsContainerName(pod, ""); got != "app" {
+		t.Errorf("wsContainerName(pod, \"\") = %q, want the pod's first container", got)
+	}
+	if got := wsContainerName(pod, "sidecar"); got != "sidecar" {
+		t.Errorf("wsContainerName(pod, sidecar) = %q, want sidecar", got)
+	}
+
+	req := wsLogQuery(url.Values{"session": {"sess-one"}, "container": {"app"}, "tail": {"25"}}, "sess-one", "app")
+	if !req.Follow || !req.Timestamps {
+		t.Errorf("wsLogQuery produced %+v — a WS log read must follow and timestamp", req)
+	}
+	if req.Tail != 25 {
+		t.Errorf("tail = %d, want the requested 25", req.Tail)
+	}
+	if req.Tail == 0 || req.Tail == wsLogDefaultTail {
+		t.Errorf("tail = %d, want the client's value, not the default", req.Tail)
+	}
+	if got := wsLogQuery(url.Values{"session": {"sess-one"}}, "sess-one", "app").Tail; got != wsLogDefaultTail {
+		t.Errorf("default tail = %d, want %d (openapi's LogTail default)", got, wsLogDefaultTail)
+	}
+	if got := wsLogQuery(url.Values{"session": {"sess-one"}, "tail": {"-1"}}, "sess-one", "app").Tail; got != wsLogDefaultTail {
+		t.Errorf("tail from a negative parameter = %d, want the default", got)
+	}
+	if wsParamBool(url.Values{"previous": {"TRUE"}}, "previous") != true {
+		t.Error("wsParamBool(TRUE) = false, want true — clients send every casing")
+	}
+}
+
+// ——— §13.1 /ws/live ———
+
+// TestWSLiveHelloAndSnapshot is §13.1's opening: hello with a resume token and the resource list, then
+// one snapshot per resource. The SPA never sends the subscribe frame the spec makes optional ("omitted
+// = all"), so the server must not wait for one.
+func TestWSLiveHelloAndSnapshot(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	conn := fixture.socket(t, "/api/v1/ws/live", fixture.router.handleWSLive)
+
+	var hello dto.WsHelloFrame
+	wsReadJSON(t, conn, &hello)
+	if hello.Type != "hello" {
+		t.Fatalf("first frame = %+v, want type=hello", hello)
+	}
+	if !strings.HasPrefix(hello.ResumeToken, "rt_") {
+		t.Errorf("resume token = %q, want an rt_ token the client can echo back on reconnect", hello.ResumeToken)
+	}
+	if _, err := time.Parse(time.RFC3339, hello.ServerTime); err != nil {
+		t.Errorf("server time = %q: %v", hello.ServerTime, err)
+	}
+	if !slices.Contains(hello.Resources, "sessions") {
+		t.Errorf("resources = %v, want sessions among them", hello.Resources)
+	}
+
+	var snapshot dto.WsSnapshotFrame
+	wsReadJSON(t, conn, &snapshot)
+	if snapshot.Type != "snapshot" || snapshot.Resource != "sessions" {
+		t.Fatalf("second frame = %+v, want a sessions snapshot", snapshot)
+	}
+	if len(snapshot.Items) != 1 || snapshot.Items[0]["id"] != "sess-one" {
+		t.Errorf("sessions snapshot items = %v, want the one pod in the cache", snapshot.Items)
+	}
+	if snapshot.Resynced {
+		t.Error("a first connect's snapshot is flagged resynced, want it only on a stale resume")
+	}
+}
+
+// TestWSLiveRejectsMalformedResume is §13.1's 4402: a token that is not a token closes the socket, which
+// is the branch live.ts handles by dropping the stored token and reconnecting cold.
+func TestWSLiveRejectsMalformedResume(t *testing.T) {
+	fixture := newWSFixture(t)
+	conn := fixture.socket(t, "/api/v1/ws/live?resume=not-a-token", fixture.router.handleWSLive)
+	if code := wsCloseError(t, conn); code != wsCloseResumeRejected {
+		t.Errorf("socket closed with %d, want %d (§13's resume token rejected)", code, wsCloseResumeRejected)
+	}
+}
+
+// TestWSLiveResumeRules pins the resume half that is not visible in a frame: which token is reused, when
+// a snapshot has to be flagged resynced, and which resources a role may subscribe to.
+func TestWSLiveResumeRules(t *testing.T) {
+	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
+
+	fresh, resynced := wsLiveResume(admin, "")
+	if resynced {
+		t.Error("a connect with no resume token is flagged resynced, want a plain fresh stream")
+	}
+	if !strings.HasPrefix(fresh.token, "rt_") {
+		t.Errorf("fresh token = %q, want the rt_ prefix", fresh.token)
+	}
+
+	// A well-formed token the registry never issued (the server restarted, or the buffer aged past the
+	// five-minute window): a fresh state, flagged resynced, keeping the token the client asked for.
+	unknown, resynced := wsLiveResume(admin, "rt_deadbeef")
+	if !resynced {
+		t.Error("an unknown-but-valid resume token is not flagged resynced")
+	}
+	if unknown.token != "rt_deadbeef" {
+		t.Errorf("token = %q, want the client's rt_deadbeef — the spec's client stores one token and re-sends it", unknown.token)
+	}
+	// The second lookup finds the state the first registered: a token outlives the socket it was issued
+	// on, which is the whole point of resume.
+	again, resynced := wsLiveResume(admin, "rt_deadbeef")
+	if resynced {
+		t.Error("a token the registry knows is flagged resynced, want the state it names")
+	}
+	if again != unknown {
+		t.Error("the registry returned a different state for the same token")
+	}
+
+	// The role gate §13.1's error example expresses ("role read-only cannot subscribe to resource
+	// audit"), applied where the spec puts it: on what a subject may subscribe to.
+	readOnly := auth.Subject{ID: "sub_ro", Role: auth.RoleReadOnly}
+	if visible := wsLiveVisible(readOnly); len(visible) != 1 || visible[0] != "sessions" {
+		t.Errorf("resources visible to read-only = %v, want [sessions]", visible)
+	}
+	if visible := wsLiveVisible(admin); !slices.Contains(visible, "audit") {
+		t.Errorf("resources visible to admin = %v, want audit among them", visible)
+	}
+
+	for _, token := range []string{"deadbeef", "rt_zzzzzzzz", "rt_12", "rt_", ""} {
+		if wsValidResumeToken(token) {
+			t.Errorf("wsValidResumeToken(%q) = true, want false", token)
+		}
+	}
+	for _, token := range []string{"rt_deadbeef", "rt_c81a2b3c4d5e6f70"} {
+		if !wsValidResumeToken(token) {
+			t.Errorf("wsValidResumeToken(%q) = false, want true", token)
+		}
+	}
+}
+
+// TestWSLivePollDiff is the delta half of §13.1: what a poll owes a client that already has a snapshot —
+// add for new, update for changed, delete for gone, each with its sequence number and in the ring.
+func TestWSLivePollDiff(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
+	state := wsLiveNewState(admin)
+
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), state, "sessions", false); err != nil {
+		t.Fatalf("wsLiveSnapshot: %v", err)
+	}
+	if _, err := fixture.client.CoreV1().Pods(kube.DefaultNamespace).
+		Create(context.Background(), wsPod("sess-two"), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create sess-two: %v", err)
+	}
+	awaitCache(t, fixture.router, 2)
+
+	deltas, err := fixture.router.wsLivePoll(context.Background(), state)
+	if err != nil {
+		t.Fatalf("wsLivePoll: %v", err)
+	}
+	// api.md §1.5 makes the informer generation half of every projection's ETag, so adding a pod moves
+	// sess-one's projection too and the honest diff reports it as an update beside the add. Pinning the
+	// count would pin that side effect of the ETag scheme — the FOLLOW-UPS this wave files against §13.1's
+	// "one snapshot per resource, then deltas" — so the test picks the add out of the set by id.
+	added, ok := wsFindDelta(deltas, "add", "sess-two")
+	if !ok {
+		t.Fatalf("deltas = %+v, want an add for the pod that appeared", deltas)
+	}
+	if added.Resource != "sessions" {
+		t.Errorf("add delta resource = %q, want sessions", added.Resource)
+	}
+	if added.Item == nil {
+		t.Fatal("an add delta carries no item, want the projected session")
+	}
+	if item, ok := (*added.Item).(map[string]any); !ok || item["id"] != "sess-two" {
+		t.Errorf("add delta item = %v, want the projected sess-two", *added.Item)
+	}
+	update, ok := wsFindDelta(deltas, "update", "sess-one")
+	if !ok {
+		t.Errorf("deltas = %+v, want sess-one reported as updated — its ETag moved with the generation", deltas)
+	} else if added.Seq <= update.Seq {
+		t.Errorf("add seq %d does not follow update seq %d, want one sequence per resource, in order",
+			added.Seq, update.Seq)
+	}
+
+	// A second poll with nothing changed owes nothing: a diff that varies between two identical states
+	// is a diff that cannot be tested, and a client that re-renders on it is the bug.
+	if again, err := fixture.router.wsLivePoll(context.Background(), state); err != nil {
+		t.Fatalf("second wsLivePoll: %v", err)
+	} else if len(again) != 0 {
+		t.Errorf("second poll produced %+v, want no deltas", again)
+	}
+
+	// The ring keeps it for resume, and a `since` the buffer does not cover is stale — which is what
+	// makes the caller send a snapshot flagged resynced instead of a silently short replay.
+	frames, ok := state.rings["sessions"].replay("")
+	if !ok || len(frames) != len(deltas) {
+		t.Fatalf("ring replay = %v ok=%v, want the %d buffered deltas", frames, ok, len(deltas))
+	}
+	if _, ok := state.rings["sessions"].replay("not-a-timestamp"); ok {
+		t.Error("replay with an unparseable since reports itself current, want stale")
+	}
+	if _, ok := state.rings["sessions"].replay(rfc3339(time.Now().Add(time.Hour))); ok {
+		t.Error("replay from a point after the buffer began reports itself current, want stale")
+	}
+}
+
+// TestWSLivePollDeletes covers the third op, the one a snapshot-only server never produces: a session
+// that went away.
+func TestWSLivePollDeletes(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
+	state := wsLiveNewState(admin)
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), state, "sessions", false); err != nil {
+		t.Fatalf("wsLiveSnapshot: %v", err)
+	}
+	if err := fixture.client.CoreV1().Pods(kube.DefaultNamespace).
+		Delete(context.Background(), "sess-one", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("delete sess-one: %v", err)
+	}
+	awaitCache(t, fixture.router, 0)
+
+	deltas, err := fixture.router.wsLivePoll(context.Background(), state)
+	if err != nil {
+		t.Fatalf("wsLivePoll: %v", err)
+	}
+	if len(deltas) != 1 || deltas[0].Op != "delete" || deltas[0].ID != "sess-one" {
+		t.Fatalf("deltas = %+v, want one delete of sess-one", deltas)
+	}
+	if deltas[0].Item != nil {
+		t.Errorf("a delete delta carries an item (%v), want none — §13.1 declares item as *any", deltas[0].Item)
+	}
+}
+
+// TestWSLiveSubscribeNarrows pins the subscribe frame the SPA never sends: an empty list changes nothing
+// ("omitted = all"), a list replaces the subscription, an unknown resource is not subscribed to, and a
+// resource the role does not reach is refused rather than silently dropped.
+func TestWSLiveSubscribeNarrows(t *testing.T) {
+	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
+	state := wsLiveNewState(admin)
+
+	if added, refused := state.subscribe(nil); len(added) != 0 || len(refused) != 0 {
+		t.Errorf("an empty subscribe added %v refused %v, want nothing (omitted = all)", added, refused)
+	}
+	if added, refused := state.subscribe([]string{"sessions"}); len(added) != 0 || len(refused) != 0 {
+		t.Errorf("subscribing to a resource already subscribed added %v refused %v, want nothing", added, refused)
+	}
+	added, refused := state.subscribe([]string{"sessions", "audit", "nonsense"})
+	if len(added) != 1 || added[0] != "audit" || len(refused) != 0 {
+		t.Errorf("subscribe added %v refused %v, want [audit] and no refusals — the one resource not already subscribed",
+			added, refused)
+	}
+	if got := state.subscribed; len(got) != 2 || got[0] != "sessions" || got[1] != "audit" {
+		t.Errorf("subscribed = %v, want [sessions audit] — the declared set, minus the unknown name", got)
+	}
+
+	// The role half, which is what the handler's error frame is generated from: read-only keeps sessions
+	// and is refused audit, the exact pair §13.1's example names.
+	readOnly := auth.Subject{ID: "sub_ro", Role: auth.RoleReadOnly}
+	roState := wsLiveNewState(readOnly)
+	added, refused = roState.subscribe([]string{"sessions", "audit"})
+	if len(added) != 0 || len(refused) != 1 || refused[0] != "audit" {
+		t.Errorf("read-only subscribe added %v refused %v, want no additions and [audit] refused", added, refused)
+	}
+	if got := roState.subscribed; len(got) != 1 || got[0] != "sessions" {
+		t.Errorf("read-only subscribed = %v, want [sessions] — a refused resource is not subscribed to", got)
+	}
+}
+
+// ——— the shared plumbing ———
+
+// TestWSUpgradeMatrix pins the two pieces every §13 route shares: the same-origin rule and the per-subject
+// stream budget's accounting.
+func TestWSUpgradeMatrix(t *testing.T) {
+	same := httptest.NewRequest(http.MethodGet, "http://app.test/api/v1/ws/live", nil)
+	same.Header.Set("Origin", "http://app.test")
+	if !wsSameOrigin(same) {
+		t.Error("a same-origin request is rejected")
+	}
+	cross := httptest.NewRequest(http.MethodGet, "http://app.test/api/v1/ws/live", nil)
+	cross.Header.Set("Origin", "http://evil.test")
+	if wsSameOrigin(cross) {
+		t.Error("a cross-origin request is accepted — the default that lets any page open a terminal with this visitor's cookie")
+	}
+	// curl, a Go dialer and a native client send no Origin; §13 authenticates them the same way REST does.
+	browserless := httptest.NewRequest(http.MethodGet, "http://app.test/api/v1/ws/live", nil)
+	if !wsSameOrigin(browserless) {
+		t.Error("a request with no Origin is rejected")
+	}
+	broken := httptest.NewRequest(http.MethodGet, "http://app.test/api/v1/ws/live", nil)
+	broken.Header.Set("Origin", "not a url")
+	if wsSameOrigin(broken) {
+		t.Error("an unparseable Origin is accepted")
+	}
+
+	// §14's budget, exercised directly so every channel's limit is checked without holding three sockets
+	// open per channel.
+	for _, channel := range []struct {
+		name  string
+		limit int
+	}{
+		{wsChannelExec, wsExecLimit},
+		{wsChannelLogs, wsLogsLimit},
+	} {
+		var releases []func()
+		for range channel.limit {
+			release := wsAcquireStream("sub_budget", channel.name, channel.limit)
+			if release == nil {
+				t.Fatalf("%s: the %dth slot was refused, want %d before the limit", channel.name, len(releases)+1, channel.limit)
+			}
+			releases = append(releases, release)
+		}
+		if release := wsAcquireStream("sub_budget", channel.name, channel.limit); release != nil {
+			t.Errorf("%s: a slot past the limit was granted, want nil so the handler closes 4409", channel.name)
+		}
+		for _, release := range releases {
+			release()
+			release() // idempotent: a double release must not free someone else's slot.
+		}
+		if release := wsAcquireStream("sub_budget", channel.name, channel.limit); release == nil {
+			t.Errorf("%s: no slot left after every session released, want the budget emptied", channel.name)
+		} else {
+			release()
+		}
+	}
+	// A subject with no limit (live) always gets a release, so callers have one shape.
+	if release := wsAcquireStream("sub_unlimited", wsChannelLive, wsLiveLimit); release == nil {
+		t.Error("an unlimited channel returned no release, want a no-op release")
+	} else {
+		release()
+	}
+	// An empty subject cannot be budgeted, and must not be counted against a shared bucket.
+	if release := wsAcquireStream("", wsChannelExec, wsExecLimit); release == nil {
+		t.Error("an anonymous exec was refused, want an unlimited no-op")
+	} else {
+		release()
+	}
+}
+
+// TestWSFrameEnvelope pins the one shape all three channels share: every frame carries {"v":1,"type":…},
+// and the dto types that re-declare Type must set both fields — the outer one is what encoding wins on,
+// and the embedded one carries `v`.
+func TestWSFrameEnvelope(t *testing.T) {
+	body, err := json.Marshal(wsErrorFrame("forbidden", "role read-only cannot subscribe to resource audit"))
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if got := string(body); got != `{"v":1,"type":"error","code":"forbidden","message":"role read-only cannot subscribe to resource audit"}` {
+		t.Errorf("error frame = %s", got)
+	}
+	if envelope := wsEnvelope("lines"); envelope.V != wsProtocolVersion || envelope.Type != "lines" {
+		t.Errorf("embedded envelope = %+v, want v=1 type=lines", envelope)
+	}
+}
+
+// wsSocketPair returns a server-side socket wrapped the way a handler wraps it, plus the client end.
+// It exists for the tests that need to write to a socket without running the route that owns one —
+// pumpWSLogs is tested against the socket it was handed, not against a route's own protocol.
+func wsSocketPair(t *testing.T) (*wsConn, *websocket.Conn) {
+	t.Helper()
+	done := make(chan struct{})
+	upgraded := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		conn, err := wsUpgrader.Upgrade(w, req, nil)
+		if err != nil {
+			return
+		}
+		upgraded <- conn
+		<-done
+	}))
+	t.Cleanup(func() { close(done); server.Close() })
+
+	// The dial comes first as its own statement, not inside the return: Go leaves the evaluation order of
+	// a return's operands unspecified, and evaluating the wsConn literal first blocks on <-upgraded before
+	// anything has dialed — the server never upgrades and the test hangs until the package times out.
+	client := wsDial(t, server.URL, "")
+	return &wsConn{conn: <-upgraded}, client
+}
+
+// awaitCache waits for the informer cache to report n pods. The kube read path is cache-backed by
+// contract, so a test that mutates the clientset has to wait for the watch to deliver — a poll that
+// raced the cache would pass or fail on scheduling.
+func awaitCache(t *testing.T, router *Router, want int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		pods, err := router.deps.Kube.ListPods()
+		if err != nil {
+			t.Fatalf("ListPods: %v", err)
+		}
+		if len(pods) == want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the cache reports %d pods, want %d", len(pods), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
