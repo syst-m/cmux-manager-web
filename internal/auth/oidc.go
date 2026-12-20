@@ -91,10 +91,11 @@ func oidcConfigured(c OIDCConfig) bool {
 // secret exists in the browser and the token exchange is server-side, so the browser holds only the
 // session cookie (api.md §2.2).
 //
-// M2 scope (docs/plan.md): the PKCE pair, the authorize URL, the state store and the token exchange
-// are implemented; Verify decodes the ID token's claims without JWKS signature validation, which
-// M3 adds. The split is deliberate — the signature check needs the JWKS fetch and key rotation, and
-// a stub with the right signature is what M3 fills in.
+// The PKCE pair, the authorize URL, the state store, the token exchange and the ID-token
+// verification are all implemented. The M2/M3 split that used to be documented here — "Verify decodes
+// the ID token's claims without JWKS signature validation, which M3 adds" — is closed: the interim
+// shipped in WP27 and the JWKS fetch and signature check (jwks.go) in WP30, so the only F-01
+// residual left is nothing.
 type OIDCRP struct {
 	cfg    OIDCConfig
 	client *http.Client
@@ -103,6 +104,10 @@ type OIDCRP struct {
 	states map[string]*LoginState
 	// stateTTL bounds how long a /login → /login/callback round-trip may take.
 	stateTTL time.Duration
+
+	// jwks is the cached issuer key set Verify verifies signatures against (F-01's M3 half). Its own
+	// mutex and its own policy — see jwksCache.
+	jwks *jwksCache
 }
 
 // LoginState is a pending authorization redirect: the code_verifier that must accompany the code at
@@ -125,6 +130,7 @@ func NewOIDCRP(cfg OIDCConfig) (*OIDCRP, error) {
 		client:   &http.Client{Timeout: 15 * time.Second},
 		states:   map[string]*LoginState{},
 		stateTTL: 5 * time.Minute,
+		jwks:     newJWKSCache(),
 	}
 	if cfg.CABundle != "" {
 		pool, err := caPool(cfg.CABundle)
@@ -159,8 +165,8 @@ func caPool(path string) (*x509.CertPool, error) {
 // Config returns the RP's configuration.
 func (rp *OIDCRP) Config() OIDCConfig { return rp.cfg }
 
-// Client exposes the configured HTTP client so M3's exchange and userinfo calls reuse the CA pin
-// instead of building a default client that would ignore it.
+// Client exposes the configured HTTP client so the token exchange, the userinfo calls and the JWKS
+// fetch all reuse the CA pin instead of building a default client that would ignore it.
 func (rp *OIDCRP) Client() *http.Client { return rp.client }
 
 // NewPKCE generates an RFC 7636 code_verifier and its S256 code_challenge: 32 random bytes,
@@ -335,22 +341,32 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 
 // Verify validates an ID token and returns its claims.
 //
-// The audit's F-01 interim: the signature is not yet verified against the JWKS — M3 adds the key
-// fetch — but the shape holes around it are closed. The algorithm must be one the issuer signs with
-// (RS256 or ES256: HS256 and alg:none are the classic downgrade pair), the signature segment must
-// be present, and `iss`/`exp` are mandatory claims rather than conditionally checked ones, so
-// omitting a claim fails it instead of skipping the check. Until the JWKS fetch lands, a correctly
-// shaped token with a wrong-but-allowlisted-alg signature still passes; that residual is F-01's
-// M3 half and is named in the WP27 report.
+// Every check the F-01 interim shipped with is still here, and the check the interim could not make
+// is now made. In order: the token must be a well-formed compact JWS (three segments, a decodable
+// header and payload); `alg` must be one the issuer signs with (RS256 or ES256 — HS256 and alg:none
+// are the classic downgrade pair, and the pair matches freeidp's own
+// `id_token_signing_alg_values_supported`); the signature must verify against the JWKS key the
+// header's `kid` names (jwks.go, F-01's M3 half — the interim accepted a correctly shaped token with
+// a garbage signature, this no longer does); and only then are the claims read, with `iss` and `exp`
+// mandatory rather than conditionally checked, so omitting a claim fails it instead of skipping the
+// check.
+//
+// The order is the point. A claim is only worth reading once the signature says the issuer wrote it,
+// so verification runs before the claim checks; and the allowlist runs before verification because
+// an algorithm the key cache cannot serve would otherwise turn every downgrade attempt into an HTTP
+// request to the issuer.
 func (rp *OIDCRP) Verify(ctx context.Context, idToken string) (*Claims, error) {
-	claims, alg, err := decodeJWTPayload(idToken)
+	claims, hdr, err := decodeJWTPayload(idToken)
 	if err != nil {
 		return nil, err
 	}
-	switch alg {
+	switch hdr.Alg {
 	case "RS256", "ES256":
 	default:
-		return nil, fmt.Errorf("auth: oidc: id_token alg %q is not in the allowlist [RS256 ES256]", alg)
+		return nil, fmt.Errorf("auth: oidc: id_token alg %q is not in the allowlist [RS256 ES256]", hdr.Alg)
+	}
+	if err := rp.verifySignature(ctx, hdr, idToken); err != nil {
+		return nil, err
 	}
 	if claims.Issuer == "" {
 		return nil, fmt.Errorf("auth: oidc: id_token has no iss claim")
@@ -402,40 +418,48 @@ func RoleFromGroups(groups []string) Role {
 	return RoleReadOnly
 }
 
+// jwtHeader is the decoded JWS header. Verify acts on two of its members: `alg`, which the F-01
+// allowlist constrains, and `kid`, which selects the JWKS key the signature is checked with. `typ` is
+// parsed because freeidp sends it and a header worth decoding once is worth decoding properly.
+type jwtHeader struct {
+	Alg string `json:"alg"`
+	Typ string `json:"typ"`
+	Kid string `json:"kid"`
+}
+
 // decodeJWTPayload splits a compact JWS and decodes the payload segment, returning it alongside the
-// header's `alg`. Signature verification proper is deliberately not here (see Verify); what is here
-// is the F-01 structural floor: exactly three segments, a non-empty signature — the "alg:none"
-// token literally ships an empty one — and a header that names an algorithm at all.
-func decodeJWTPayload(token string) (*Claims, string, error) {
+// decoded header. Signature verification proper is not here (see Verify and verifySignature); what is
+// here is the F-01 structural floor — exactly three segments, a non-empty signature (the "alg:none"
+// token literally ships an empty one), and a header that parses and names an algorithm at all — plus
+// the `kid` the signature check needs.
+func decodeJWTPayload(token string) (*Claims, jwtHeader, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return nil, "", fmt.Errorf("auth: oidc: malformed JWT (%d segments)", len(parts))
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: malformed JWT (%d segments)", len(parts))
 	}
 	if parts[2] == "" {
-		return nil, "", fmt.Errorf("auth: oidc: id_token carries an empty signature")
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: id_token carries an empty signature")
 	}
 	head, err := decodeJWTSegment(parts[0])
 	if err != nil {
-		return nil, "", fmt.Errorf("auth: oidc: decode JWT header: %w", err)
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: decode JWT header: %w", err)
 	}
-	var hdr struct {
-		Alg string `json:"alg"`
-	}
+	var hdr jwtHeader
 	if err := json.Unmarshal(head, &hdr); err != nil {
-		return nil, "", fmt.Errorf("auth: oidc: parse JWT header: %w", err)
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: parse JWT header: %w", err)
 	}
 	raw, err := decodeJWTSegment(parts[1])
 	if err != nil {
-		return nil, "", fmt.Errorf("auth: oidc: decode JWT payload: %w", err)
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: decode JWT payload: %w", err)
 	}
 	var claims Claims
 	if err := json.Unmarshal(raw, &claims); err != nil {
-		return nil, "", fmt.Errorf("auth: oidc: parse JWT payload: %w", err)
+		return nil, jwtHeader{}, fmt.Errorf("auth: oidc: parse JWT payload: %w", err)
 	}
 	// No post-hoc `aud` normalisation any more: Audience.UnmarshalJSON covers the string and
 	// array spellings during the unmarshal itself (WP19 finding 1).
 	_ = json.Unmarshal(raw, &claims.Raw)
-	return &claims, hdr.Alg, nil
+	return &claims, hdr, nil
 }
 
 // decodeJWTSegment decodes one base64url segment. Some IdPs emit padded base64url; accept that too

@@ -1,10 +1,12 @@
-# repo:  /home/cmux/workspace/git/wp27-pen-remediation
-# branch: wp27-pen-remediation
+# repo:  /home/cmux/workspace/git/wp30-jwks
+# branch: wp30-jwks
 # go:    go version go1.26.8 linux/amd64
 # cmd:   go test -count=1 -v ./pen/... 
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/RS256_header,_valid_signature
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/RS256_header,_garbage_signature
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/alg:none,_empty_signature
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/alg:none_with_a_non-empty_signature_segment
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/alg:HS256_header,_garbage_signature
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/iss_omitted_→_rejected_(mandatory_claim)
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/exp_omitted_→_rejected_(mandatory_claim)
@@ -13,12 +15,18 @@
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/wrong_iss_→_rejected
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/wrong_aud_→_rejected
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/empty_sub_→_rejected
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/ES256_header,_valid_signature
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/ES256_header,_garbage_signature
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/RS256_header_naming_the_ES256_key_→_rejected
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/two_segments_→_rejected
+=== RUN   TestF01_OIDCIdTokenSignatureNotVerified/unknown_kid_→_rejected
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/empty_ClientID_in_config_→_any_audience_accepted
 === RUN   TestF01_OIDCIdTokenSignatureNotVerified/groups→role_mapping
---- PASS: TestF01_OIDCIdTokenSignatureNotVerified (0.00s)
+--- PASS: TestF01_OIDCIdTokenSignatureNotVerified (0.02s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/RS256_header,_valid_signature (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/RS256_header,_garbage_signature (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/alg:none,_empty_signature (0.00s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/alg:none_with_a_non-empty_signature_segment (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/alg:HS256_header,_garbage_signature (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/iss_omitted_→_rejected_(mandatory_claim) (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/exp_omitted_→_rejected_(mandatory_claim) (0.00s)
@@ -27,7 +35,11 @@
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/wrong_iss_→_rejected (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/wrong_aud_→_rejected (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/empty_sub_→_rejected (0.00s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/ES256_header,_valid_signature (0.00s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/ES256_header,_garbage_signature (0.00s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/RS256_header_naming_the_ES256_key_→_rejected (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/two_segments_→_rejected (0.00s)
+    --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/unknown_kid_→_rejected (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/empty_ClientID_in_config_→_any_audience_accepted (0.00s)
     --- PASS: TestF01_OIDCIdTokenSignatureNotVerified/groups→role_mapping (0.00s)
 === RUN   TestF05_CABundleErrorSwallowed
@@ -51,274 +63,274 @@
     --- PASS: TestF06_APITokenRoleDefaultsToAdmin/the_shipped_Secret_value_is_empty,_so_the_bearer_path_is_currently_dark (0.00s)
     --- PASS: TestF06_APITokenRoleDefaultsToAdmin/the_local-account_path_carries_the_same_default (0.09s)
 === RUN   TestF02_OpenRedirectAndAdminSessionFromUnsignedToken
-{"time":"2026-12-20T07:25:17.394821279Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.39526049Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.035,"request_id":"req_b0a23b7f"}
-{"time":"2026-12-20T07:25:17.395758964Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.47,"request_id":"req_0252c816"}
-{"time":"2026-12-20T07:25:17.395817346Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":401,"bytes":139,"duration_ms":0.038,"request_id":"req_6806de1c"}
-{"time":"2026-12-20T07:25:17.395851892Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/me","status":200,"bytes":127,"duration_ms":0.025,"request_id":"req_d7b846d7"}
-{"time":"2026-12-20T07:25:17.395883042Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/users","status":200,"bytes":47,"duration_ms":0.021,"request_id":"req_c074d620"}
-{"time":"2026-12-20T07:25:17.39591351Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.023,"request_id":"req_f0616b3b"}
-{"time":"2026-12-20T07:25:17.39603866Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.112,"request_id":"req_311146c1"}
-{"time":"2026-12-20T07:25:17.39606488Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.011,"request_id":"req_e0823f00"}
-{"time":"2026-12-20T07:25:17.396163399Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.088,"request_id":"req_d66e8af9"}
+{"time":"2026-12-20T13:08:17.93620867Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.936664442Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.044,"request_id":"req_ba3fd893"}
+{"time":"2026-12-20T13:08:17.937313676Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.621,"request_id":"req_5b8b119b"}
+{"time":"2026-12-20T13:08:17.937355506Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":401,"bytes":139,"duration_ms":0.021,"request_id":"req_6033d214"}
+{"time":"2026-12-20T13:08:17.937382227Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/me","status":200,"bytes":127,"duration_ms":0.02,"request_id":"req_1335291f"}
+{"time":"2026-12-20T13:08:17.937405662Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/users","status":200,"bytes":47,"duration_ms":0.015,"request_id":"req_783ae1bf"}
+{"time":"2026-12-20T13:08:17.937418727Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.008,"request_id":"req_3ce27860"}
+{"time":"2026-12-20T13:08:17.93759786Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.169,"request_id":"req_2cded25d"}
+{"time":"2026-12-20T13:08:17.937652585Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login","status":302,"bytes":0,"duration_ms":0.024,"request_id":"req_0c65e67d"}
+{"time":"2026-12-20T13:08:17.937847277Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/login/callback","status":302,"bytes":0,"duration_ms":0.176,"request_id":"req_10d1626e"}
 --- PASS: TestF02_OpenRedirectAndAdminSessionFromUnsignedToken (0.00s)
 === RUN   TestF03_XFFDefeatsLoginRateLimit
 === RUN   TestF03_XFFDefeatsLoginRateLimit/fixed_source_address_→_429_after_the_budget
-{"time":"2026-12-20T07:25:17.397138967Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.398392188Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.119,"request_id":"req_5f5755a9"}
-{"time":"2026-12-20T07:25:17.399185356Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.776,"request_id":"req_4226af00"}
-{"time":"2026-12-20T07:25:17.399934782Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.74,"request_id":"req_c9095129"}
-{"time":"2026-12-20T07:25:17.400687403Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.743,"request_id":"req_05313c6b"}
-{"time":"2026-12-20T07:25:17.401442098Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.746,"request_id":"req_6807a97d"}
-{"time":"2026-12-20T07:25:17.401457187Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7f639c6f"}
-{"time":"2026-12-20T07:25:17.401467166Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.004,"request_id":"req_21e9c57f"}
+{"time":"2026-12-20T13:08:17.940505378Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.941596727Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.742,"request_id":"req_051114ab"}
+{"time":"2026-12-20T13:08:17.942315534Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.71,"request_id":"req_6e540430"}
+{"time":"2026-12-20T13:08:17.943051113Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.729,"request_id":"req_25ba75f6"}
+{"time":"2026-12-20T13:08:17.94376528Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.709,"request_id":"req_f86631ab"}
+{"time":"2026-12-20T13:08:17.944477895Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_64e59f13"}
+{"time":"2026-12-20T13:08:17.944486181Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.004,"request_id":"req_a1dca30d"}
+{"time":"2026-12-20T13:08:17.944493826Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.003,"request_id":"req_f6851757"}
 === RUN   TestF03_XFFDefeatsLoginRateLimit/rotating_X-Forwarded-For_from_an_untrusted_peer_→_the_header_is_ignored
-{"time":"2026-12-20T07:25:17.40178802Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.403431498Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.332,"request_id":"req_aadac95d"}
-{"time":"2026-12-20T07:25:17.404154352Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.712,"request_id":"req_5f36cb66"}
-{"time":"2026-12-20T07:25:17.40487381Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.71,"request_id":"req_ab4c7721"}
-{"time":"2026-12-20T07:25:17.405591675Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.711,"request_id":"req_64f0da81"}
-{"time":"2026-12-20T07:25:17.406310432Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.711,"request_id":"req_fe3a12f3"}
-{"time":"2026-12-20T07:25:17.406323246Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_5434d1d1"}
-{"time":"2026-12-20T07:25:17.406335269Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_86356a4b"}
-{"time":"2026-12-20T07:25:17.406346391Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.004,"request_id":"req_fbc333db"}
-{"time":"2026-12-20T07:25:17.406357973Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_5db821d5"}
-{"time":"2026-12-20T07:25:17.406369324Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.004,"request_id":"req_a30061c0"}
-{"time":"2026-12-20T07:25:17.406388171Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.003,"request_id":"req_2840420d"}
-{"time":"2026-12-20T07:25:17.406406496Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_8276062a"}
+{"time":"2026-12-20T13:08:17.944764154Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.946850509Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.791,"request_id":"req_9b69ffa5"}
+{"time":"2026-12-20T13:08:17.948641268Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.771,"request_id":"req_2f263a74"}
+{"time":"2026-12-20T13:08:17.950425415Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.769,"request_id":"req_323798b3"}
+{"time":"2026-12-20T13:08:17.952209732Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.772,"request_id":"req_1d449dac"}
+{"time":"2026-12-20T13:08:17.953989751Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.768,"request_id":"req_f20c82fc"}
+{"time":"2026-12-20T13:08:17.954024056Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.022,"request_id":"req_715fa2ed"}
+{"time":"2026-12-20T13:08:17.954043303Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_acd8c877"}
+{"time":"2026-12-20T13:08:17.954060897Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_33906e8b"}
+{"time":"2026-12-20T13:08:17.954078601Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_e7b09470"}
+{"time":"2026-12-20T13:08:17.954095333Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_052f56d4"}
+{"time":"2026-12-20T13:08:17.954112305Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b84f6d5c"}
+{"time":"2026-12-20T13:08:17.954129448Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_b01b8594"}
 === RUN   TestF03_XFFDefeatsLoginRateLimit/one_XFF_value_shared_by_all_attempts_→_429_on_the_6th
-{"time":"2026-12-20T07:25:17.4066646Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.408295353Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.344,"request_id":"req_aacfa70e"}
-{"time":"2026-12-20T07:25:17.409014289Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.711,"request_id":"req_8ac41b39"}
-{"time":"2026-12-20T07:25:17.409728928Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.709,"request_id":"req_608e01d8"}
-{"time":"2026-12-20T07:25:17.410441753Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_6066d1e8"}
-{"time":"2026-12-20T07:25:17.411163024Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.716,"request_id":"req_2462e4e7"}
-{"time":"2026-12-20T07:25:17.411171791Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.003,"request_id":"req_3e411e7b"}
+{"time":"2026-12-20T13:08:17.954768291Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.957231528Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.894,"request_id":"req_3fb8ef0b"}
+{"time":"2026-12-20T13:08:17.95905487Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.796,"request_id":"req_7d51efd4"}
+{"time":"2026-12-20T13:08:17.960843495Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.773,"request_id":"req_44416abe"}
+{"time":"2026-12-20T13:08:17.962629696Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.774,"request_id":"req_5168c2fc"}
+{"time":"2026-12-20T13:08:17.964421978Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.779,"request_id":"req_ec30638a"}
+{"time":"2026-12-20T13:08:17.964446625Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_49b3c46b"}
 === RUN   TestF03_XFFDefeatsLoginRateLimit/40_spoofed_addresses_x_5_attempts_→_one_bucket,_not_40
-{"time":"2026-12-20T07:25:17.411416229Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.41376078Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.632,"request_id":"req_fc726134"}
-{"time":"2026-12-20T07:25:17.415401712Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.618,"request_id":"req_354dcafe"}
-{"time":"2026-12-20T07:25:17.417019049Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.602,"request_id":"req_db619a52"}
-{"time":"2026-12-20T07:25:17.418635675Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.605,"request_id":"req_329305c4"}
-{"time":"2026-12-20T07:25:17.420246751Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.598,"request_id":"req_f2d61adb"}
-{"time":"2026-12-20T07:25:17.420269304Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.011,"request_id":"req_42b7403d"}
-{"time":"2026-12-20T07:25:17.420289603Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_435c5026"}
-{"time":"2026-12-20T07:25:17.420305573Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_56cd52cb"}
-{"time":"2026-12-20T07:25:17.420322295Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d44299ae"}
-{"time":"2026-12-20T07:25:17.420338376Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b40f42cc"}
-{"time":"2026-12-20T07:25:17.420362933Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_38a77762"}
-{"time":"2026-12-20T07:25:17.420379865Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_77376ca1"}
-{"time":"2026-12-20T07:25:17.420396838Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_cbcfc8f2"}
-{"time":"2026-12-20T07:25:17.420412368Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e2a3bca9"}
-{"time":"2026-12-20T07:25:17.420435783Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.013,"request_id":"req_966985c7"}
-{"time":"2026-12-20T07:25:17.420458646Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_5b051d45"}
-{"time":"2026-12-20T07:25:17.420478635Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8a25f6c6"}
-{"time":"2026-12-20T07:25:17.420494104Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_45685273"}
-{"time":"2026-12-20T07:25:17.420509353Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_974b7320"}
-{"time":"2026-12-20T07:25:17.420523851Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_23528f91"}
-{"time":"2026-12-20T07:25:17.42054396Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_f6d8ff0d"}
-{"time":"2026-12-20T07:25:17.420565421Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_5e6aad1b"}
-{"time":"2026-12-20T07:25:17.420582403Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d2862073"}
-{"time":"2026-12-20T07:25:17.420597422Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5d76926c"}
-{"time":"2026-12-20T07:25:17.420612912Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_84e61967"}
-{"time":"2026-12-20T07:25:17.420628953Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_9e1815bf"}
-{"time":"2026-12-20T07:25:17.420650273Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_0d840b01"}
-{"time":"2026-12-20T07:25:17.4206692Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_406a8dd3"}
-{"time":"2026-12-20T07:25:17.420684549Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3f35f674"}
-{"time":"2026-12-20T07:25:17.420699297Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_21723758"}
-{"time":"2026-12-20T07:25:17.420716961Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_ec8da30a"}
-{"time":"2026-12-20T07:25:17.420739665Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_d4bc3b8e"}
-{"time":"2026-12-20T07:25:17.420758661Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ba12426b"}
-{"time":"2026-12-20T07:25:17.42077384Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9ce2ddad"}
-{"time":"2026-12-20T07:25:17.420789059Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f2204ad6"}
-{"time":"2026-12-20T07:25:17.420804318Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_bd8ab9f4"}
-{"time":"2026-12-20T07:25:17.420823766Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_d0455dc9"}
-{"time":"2026-12-20T07:25:17.420846269Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_c1437db5"}
-{"time":"2026-12-20T07:25:17.420863842Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2891f6c6"}
-{"time":"2026-12-20T07:25:17.420879282Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8949753d"}
-{"time":"2026-12-20T07:25:17.420895253Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_29553f8d"}
-{"time":"2026-12-20T07:25:17.420910111Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_21b3a845"}
-{"time":"2026-12-20T07:25:17.420930991Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_2b18704d"}
-{"time":"2026-12-20T07:25:17.420947382Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b2a6ffcc"}
-{"time":"2026-12-20T07:25:17.420963103Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6a021b7a"}
-{"time":"2026-12-20T07:25:17.420978252Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b63f578f"}
-{"time":"2026-12-20T07:25:17.420993441Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_96633e7f"}
-{"time":"2026-12-20T07:25:17.421018639Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_727a3252"}
-{"time":"2026-12-20T07:25:17.421034349Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b03d2588"}
-{"time":"2026-12-20T07:25:17.421049358Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9b78cb01"}
-{"time":"2026-12-20T07:25:17.421065168Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f9fc7daf"}
-{"time":"2026-12-20T07:25:17.421080968Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_50785819"}
-{"time":"2026-12-20T07:25:17.421101918Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_fbe624d0"}
-{"time":"2026-12-20T07:25:17.421117869Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a146e903"}
-{"time":"2026-12-20T07:25:17.421133789Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b6a1f366"}
-{"time":"2026-12-20T07:25:17.421149059Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2449b2c7"}
-{"time":"2026-12-20T07:25:17.421166743Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_93c3e190"}
-{"time":"2026-12-20T07:25:17.421189466Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_2cfb5482"}
-{"time":"2026-12-20T07:25:17.421205938Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_678601b8"}
-{"time":"2026-12-20T07:25:17.421220676Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_bbb168ab"}
-{"time":"2026-12-20T07:25:17.421235875Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f590b371"}
-{"time":"2026-12-20T07:25:17.421250303Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_489cce72"}
-{"time":"2026-12-20T07:25:17.421272946Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_034c32ed"}
-{"time":"2026-12-20T07:25:17.421294547Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_18c3dafa"}
-{"time":"2026-12-20T07:25:17.421310077Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_56362857"}
-{"time":"2026-12-20T07:25:17.421326018Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_177e9634"}
-{"time":"2026-12-20T07:25:17.421341527Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_9cecc338"}
-{"time":"2026-12-20T07:25:17.421357027Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2342eaf3"}
-{"time":"2026-12-20T07:25:17.421377336Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_33c7e2ef"}
-{"time":"2026-12-20T07:25:17.421393306Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f14a43bf"}
-{"time":"2026-12-20T07:25:17.421409117Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4c23d93f"}
-{"time":"2026-12-20T07:25:17.421424075Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_198ad50d"}
-{"time":"2026-12-20T07:25:17.421443633Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_1d3c2ba5"}
-{"time":"2026-12-20T07:25:17.421465745Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_f9772c35"}
-{"time":"2026-12-20T07:25:17.421486425Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_455feff3"}
-{"time":"2026-12-20T07:25:17.4215046Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1c75cadf"}
-{"time":"2026-12-20T07:25:17.421519608Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_ab341e82"}
-{"time":"2026-12-20T07:25:17.421543614Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_1fa781a4"}
-{"time":"2026-12-20T07:25:17.421566769Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_fcac063e"}
-{"time":"2026-12-20T07:25:17.421582208Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_383da55b"}
-{"time":"2026-12-20T07:25:17.421598309Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c230d75f"}
-{"time":"2026-12-20T07:25:17.421613809Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d2b27aa8"}
-{"time":"2026-12-20T07:25:17.421629028Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_26b8f1cf"}
-{"time":"2026-12-20T07:25:17.421649297Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_7a924c58"}
-{"time":"2026-12-20T07:25:17.421666069Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_383cf5e2"}
-{"time":"2026-12-20T07:25:17.421681048Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_261786a1"}
-{"time":"2026-12-20T07:25:17.421710334Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1e2b9925"}
-{"time":"2026-12-20T07:25:17.421731995Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_d2f1aa29"}
-{"time":"2026-12-20T07:25:17.421748126Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8a5f83a4"}
-{"time":"2026-12-20T07:25:17.421763566Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_77967682"}
-{"time":"2026-12-20T07:25:17.421778464Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_e52ad64c"}
-{"time":"2026-12-20T07:25:17.421796439Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_dc84f4e0"}
-{"time":"2026-12-20T07:25:17.421819042Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_49a16666"}
-{"time":"2026-12-20T07:25:17.421834572Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f49a0ca0"}
-{"time":"2026-12-20T07:25:17.421854079Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_caf4dc6d"}
-{"time":"2026-12-20T07:25:17.421869098Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6e886f57"}
-{"time":"2026-12-20T07:25:17.421887182Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_29e863ee"}
-{"time":"2026-12-20T07:25:17.421909665Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_e33a5cb2"}
-{"time":"2026-12-20T07:25:17.421930856Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_ad5de3c2"}
-{"time":"2026-12-20T07:25:17.421946085Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_dda17ba8"}
-{"time":"2026-12-20T07:25:17.421961024Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2e99ab8b"}
-{"time":"2026-12-20T07:25:17.42197992Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_f3ea77c3"}
-{"time":"2026-12-20T07:25:17.422002774Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_3ef025e6"}
-{"time":"2026-12-20T07:25:17.422022241Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_f52e023a"}
-{"time":"2026-12-20T07:25:17.422044113Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_fa29169d"}
-{"time":"2026-12-20T07:25:17.422058931Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8f2a58c6"}
-{"time":"2026-12-20T07:25:17.422080623Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_6b58ff83"}
-{"time":"2026-12-20T07:25:17.422101162Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_c26b4eda"}
-{"time":"2026-12-20T07:25:17.422117023Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3a868bbe"}
-{"time":"2026-12-20T07:25:17.422132121Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8c4aa202"}
-{"time":"2026-12-20T07:25:17.422149515Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_170d3dae"}
-{"time":"2026-12-20T07:25:17.422164173Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_9d2bc23a"}
-{"time":"2026-12-20T07:25:17.422200803Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b8d9aa9d"}
-{"time":"2026-12-20T07:25:17.422216513Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1662f8be"}
-{"time":"2026-12-20T07:25:17.422232484Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_77bd34fb"}
-{"time":"2026-12-20T07:25:17.422254145Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.011,"request_id":"req_28261a38"}
-{"time":"2026-12-20T07:25:17.422276718Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_80b306e6"}
-{"time":"2026-12-20T07:25:17.422292348Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d2f627e6"}
-{"time":"2026-12-20T07:25:17.422307808Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b27bfb6c"}
-{"time":"2026-12-20T07:25:17.422322666Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_6dabe1c5"}
-{"time":"2026-12-20T07:25:17.422337855Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_968b7860"}
-{"time":"2026-12-20T07:25:17.422358926Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_bd53e6e5"}
-{"time":"2026-12-20T07:25:17.422374596Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c9adc9c8"}
-{"time":"2026-12-20T07:25:17.422393532Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3c39e969"}
-{"time":"2026-12-20T07:25:17.422410545Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4f516963"}
-{"time":"2026-12-20T07:25:17.422431946Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_316532d1"}
-{"time":"2026-12-20T07:25:17.422452235Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_7ed5e5b0"}
-{"time":"2026-12-20T07:25:17.422467794Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7958b353"}
-{"time":"2026-12-20T07:25:17.422483434Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6f03011b"}
-{"time":"2026-12-20T07:25:17.422511338Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_cba6d215"}
-{"time":"2026-12-20T07:25:17.422537889Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_69982136"}
-{"time":"2026-12-20T07:25:17.422557656Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_bc030b28"}
-{"time":"2026-12-20T07:25:17.422573497Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_423d8f23"}
-{"time":"2026-12-20T07:25:17.422588546Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_1fe0c6d2"}
-{"time":"2026-12-20T07:25:17.422615086Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_3c094804"}
-{"time":"2026-12-20T07:25:17.422635285Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_d1815bbb"}
-{"time":"2026-12-20T07:25:17.422651296Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5ce71881"}
-{"time":"2026-12-20T07:25:17.422666154Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_3daa52f6"}
-{"time":"2026-12-20T07:25:17.422682025Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b2d27c42"}
-{"time":"2026-12-20T07:25:17.422696933Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_851a4cf1"}
-{"time":"2026-12-20T07:25:17.422717282Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_13da8cbf"}
-{"time":"2026-12-20T07:25:17.422732141Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_3bc203ec"}
-{"time":"2026-12-20T07:25:17.422747199Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9e38a27f"}
-{"time":"2026-12-20T07:25:17.422762278Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4391b1e2"}
-{"time":"2026-12-20T07:25:17.422779802Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_7cd7faf8"}
-{"time":"2026-12-20T07:25:17.422801754Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_39cac6e5"}
-{"time":"2026-12-20T07:25:17.42282066Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_22bdfefd"}
-{"time":"2026-12-20T07:25:17.422835508Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_e48160a0"}
-{"time":"2026-12-20T07:25:17.422850457Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_d5ab6735"}
-{"time":"2026-12-20T07:25:17.422866368Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_474144e0"}
-{"time":"2026-12-20T07:25:17.422889792Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_cc8e82b8"}
-{"time":"2026-12-20T07:25:17.422905082Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_37be7a32"}
-{"time":"2026-12-20T07:25:17.422921233Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_14f6cbe8"}
-{"time":"2026-12-20T07:25:17.422936402Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_007672ba"}
-{"time":"2026-12-20T07:25:17.42296686Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.02,"request_id":"req_3d499f12"}
-{"time":"2026-12-20T07:25:17.422987169Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_79df22a3"}
-{"time":"2026-12-20T07:25:17.423002869Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_806057e2"}
-{"time":"2026-12-20T07:25:17.423017327Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_815bcb35"}
-{"time":"2026-12-20T07:25:17.423032716Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_664bc83f"}
-{"time":"2026-12-20T07:25:17.423047865Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b2dd1e28"}
-{"time":"2026-12-20T07:25:17.423071841Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_25761c7d"}
-{"time":"2026-12-20T07:25:17.423087661Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e3a6b6f6"}
-{"time":"2026-12-20T07:25:17.423102901Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_95896249"}
-{"time":"2026-12-20T07:25:17.42311815Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2e6052a2"}
-{"time":"2026-12-20T07:25:17.423268307Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.14,"request_id":"req_9ad26657"}
-{"time":"2026-12-20T07:25:17.423293215Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.011,"request_id":"req_1512d310"}
-{"time":"2026-12-20T07:25:17.423308905Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9ab15a0f"}
-{"time":"2026-12-20T07:25:17.423323222Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_8fe9eea2"}
-{"time":"2026-12-20T07:25:17.423338993Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_21921800"}
-{"time":"2026-12-20T07:25:17.423352979Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_f44af4ae"}
-{"time":"2026-12-20T07:25:17.423373388Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_972f5696"}
-{"time":"2026-12-20T07:25:17.423393627Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_e5ffcee6"}
-{"time":"2026-12-20T07:25:17.423408706Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_25f5aa86"}
-{"time":"2026-12-20T07:25:17.423423254Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_82343312"}
-{"time":"2026-12-20T07:25:17.423438163Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_01c3001e"}
-{"time":"2026-12-20T07:25:17.42345263Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_e9d9e3cc"}
-{"time":"2026-12-20T07:25:17.42347315Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_5158d9a4"}
-{"time":"2026-12-20T07:25:17.423492857Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_060d684b"}
-{"time":"2026-12-20T07:25:17.423507906Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_43243640"}
-{"time":"2026-12-20T07:25:17.423521883Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_a52ae32a"}
-{"time":"2026-12-20T07:25:17.423536341Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_a9fdb5c8"}
-{"time":"2026-12-20T07:25:17.423550538Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_ea9c6810"}
-{"time":"2026-12-20T07:25:17.423571638Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_6fcc1a34"}
-{"time":"2026-12-20T07:25:17.423591075Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_9cb118d7"}
-{"time":"2026-12-20T07:25:17.423605954Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_8436c6bf"}
-{"time":"2026-12-20T07:25:17.423620542Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d41f0a30"}
-{"time":"2026-12-20T07:25:17.42363513Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_bd17f807"}
-{"time":"2026-12-20T07:25:17.423649918Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6cb842de"}
-{"time":"2026-12-20T07:25:17.423670157Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_181289a5"}
-{"time":"2026-12-20T07:25:17.423690586Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_ba7a2d8c"}
-{"time":"2026-12-20T07:25:17.423710203Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_7636f289"}
-{"time":"2026-12-20T07:25:17.423724391Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_2b006210"}
-{"time":"2026-12-20T07:25:17.42373956Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_57f9f492"}
-{"time":"2026-12-20T07:25:17.423753767Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_e5631d59"}
-{"time":"2026-12-20T07:25:17.423774166Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_753284b9"}
-{"time":"2026-12-20T07:25:17.423788684Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_a88fe3c7"}
-{"time":"2026-12-20T07:25:17.423803412Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_4fedefaf"}
-{"time":"2026-12-20T07:25:17.423821196Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.005,"request_id":"req_b87c20a9"}
-{"time":"2026-12-20T07:25:17.423837998Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_79212b9b"}
-{"time":"2026-12-20T07:25:17.423860341Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_a96ce987"}
+{"time":"2026-12-20T13:08:17.964996348Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.967093073Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.805,"request_id":"req_c5ccf528"}
+{"time":"2026-12-20T13:08:17.968885435Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.774,"request_id":"req_d053838f"}
+{"time":"2026-12-20T13:08:17.970674651Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.776,"request_id":"req_30333ade"}
+{"time":"2026-12-20T13:08:17.972458147Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.772,"request_id":"req_7bbbe02d"}
+{"time":"2026-12-20T13:08:17.974226573Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":1.757,"request_id":"req_4112f72f"}
+{"time":"2026-12-20T13:08:17.974245139Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_0882f81a"}
+{"time":"2026-12-20T13:08:17.974262893Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_432530b4"}
+{"time":"2026-12-20T13:08:17.974279414Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3ea85ba3"}
+{"time":"2026-12-20T13:08:17.974296497Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_7c14d03d"}
+{"time":"2026-12-20T13:08:17.974313209Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3eb8f0be"}
+{"time":"2026-12-20T13:08:17.974330101Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_24ea4da1"}
+{"time":"2026-12-20T13:08:17.974346603Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_37f9e795"}
+{"time":"2026-12-20T13:08:17.974363375Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7084b65b"}
+{"time":"2026-12-20T13:08:17.974380047Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1fc56053"}
+{"time":"2026-12-20T13:08:17.974397681Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_8196c3e4"}
+{"time":"2026-12-20T13:08:17.974421076Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_7199affb"}
+{"time":"2026-12-20T13:08:17.974438138Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_38a5e9ff"}
+{"time":"2026-12-20T13:08:17.97445473Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d81b3cd2"}
+{"time":"2026-12-20T13:08:17.974471803Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_1ad2dd28"}
+{"time":"2026-12-20T13:08:17.974497352Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.015,"request_id":"req_6d6aed02"}
+{"time":"2026-12-20T13:08:17.974520536Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_94748b3e"}
+{"time":"2026-12-20T13:08:17.974542729Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_00d582ab"}
+{"time":"2026-12-20T13:08:17.974561805Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_e33da234"}
+{"time":"2026-12-20T13:08:17.974578788Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_fa187321"}
+{"time":"2026-12-20T13:08:17.974598285Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_67e68611"}
+{"time":"2026-12-20T13:08:17.974614957Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_98bebded"}
+{"time":"2026-12-20T13:08:17.97463245Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_9cf51b7e"}
+{"time":"2026-12-20T13:08:17.974665854Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_25dec017"}
+{"time":"2026-12-20T13:08:17.974683288Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a38d9615"}
+{"time":"2026-12-20T13:08:17.974701142Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_358123f6"}
+{"time":"2026-12-20T13:08:17.974718766Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7444c700"}
+{"time":"2026-12-20T13:08:17.974736079Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_6b00ab44"}
+{"time":"2026-12-20T13:08:17.974752901Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_de5e2614"}
+{"time":"2026-12-20T13:08:17.974769443Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9e252178"}
+{"time":"2026-12-20T13:08:17.974792677Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_9551adac"}
+{"time":"2026-12-20T13:08:17.974809189Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_99ecd4ac"}
+{"time":"2026-12-20T13:08:17.974825991Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9d6b33eb"}
+{"time":"2026-12-20T13:08:17.974842553Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1474685e"}
+{"time":"2026-12-20T13:08:17.974859054Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5b13faf8"}
+{"time":"2026-12-20T13:08:17.974876327Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_9acce482"}
+{"time":"2026-12-20T13:08:17.974905102Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_be068ebb"}
+{"time":"2026-12-20T13:08:17.974921885Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_90b3bbf3"}
+{"time":"2026-12-20T13:08:17.974938897Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_006a7574"}
+{"time":"2026-12-20T13:08:17.974955479Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ebb9d286"}
+{"time":"2026-12-20T13:08:17.974972441Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_63ebbd6a"}
+{"time":"2026-12-20T13:08:17.974989163Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b58b33b4"}
+{"time":"2026-12-20T13:08:17.975010925Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_c3c812dc"}
+{"time":"2026-12-20T13:08:17.975027246Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6ec30092"}
+{"time":"2026-12-20T13:08:17.975047124Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_681d7369"}
+{"time":"2026-12-20T13:08:17.975064448Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_7d1eff8f"}
+{"time":"2026-12-20T13:08:17.975080558Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f1460667"}
+{"time":"2026-12-20T13:08:17.97509708Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a3ffcd18"}
+{"time":"2026-12-20T13:08:17.975113702Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ac772945"}
+{"time":"2026-12-20T13:08:17.975142186Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_bdf90cc3"}
+{"time":"2026-12-20T13:08:17.97515977Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_64996d35"}
+{"time":"2026-12-20T13:08:17.975176382Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d70a69cc"}
+{"time":"2026-12-20T13:08:17.975192853Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2bf64a19"}
+{"time":"2026-12-20T13:08:17.975209235Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_2fdb44ba"}
+{"time":"2026-12-20T13:08:17.975315639Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.054,"request_id":"req_7c344fc5"}
+{"time":"2026-12-20T13:08:17.975353321Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.011,"request_id":"req_2bb4cceb"}
+{"time":"2026-12-20T13:08:17.975395922Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_f2f64645"}
+{"time":"2026-12-20T13:08:17.9754207Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_50baed21"}
+{"time":"2026-12-20T13:08:17.975443874Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.011,"request_id":"req_4f168eb9"}
+{"time":"2026-12-20T13:08:17.975467449Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_ca486cb6"}
+{"time":"2026-12-20T13:08:17.975491545Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_c9ffee8c"}
+{"time":"2026-12-20T13:08:17.975517776Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_cfad7833"}
+{"time":"2026-12-20T13:08:17.975542894Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.013,"request_id":"req_8af6f3aa"}
+{"time":"2026-12-20T13:08:17.975568072Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_bf801cc9"}
+{"time":"2026-12-20T13:08:17.975596356Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.008,"request_id":"req_e0ef456f"}
+{"time":"2026-12-20T13:08:17.975620432Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_3a4ced1b"}
+{"time":"2026-12-20T13:08:17.975646542Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_66ead085"}
+{"time":"2026-12-20T13:08:17.975668404Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_b461603a"}
+{"time":"2026-12-20T13:08:17.975691118Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_b63ba4ef"}
+{"time":"2026-12-20T13:08:17.975716446Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_c7c59d74"}
+{"time":"2026-12-20T13:08:17.975816518Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.048,"request_id":"req_3e2f12fa"}
+{"time":"2026-12-20T13:08:17.975869609Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_e0a105f4"}
+{"time":"2026-12-20T13:08:17.975907382Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.016,"request_id":"req_4f3c697c"}
+{"time":"2026-12-20T13:08:17.975934524Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_59fd260c"}
+{"time":"2026-12-20T13:08:17.975981383Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.031,"request_id":"req_97520857"}
+{"time":"2026-12-20T13:08:17.976093819Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.084,"request_id":"req_84bb292c"}
+{"time":"2026-12-20T13:08:17.976119408Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_5a71c8c7"}
+{"time":"2026-12-20T13:08:17.976140057Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_17607a5c"}
+{"time":"2026-12-20T13:08:17.976158132Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b0bcfae7"}
+{"time":"2026-12-20T13:08:17.976174724Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_60b13125"}
+{"time":"2026-12-20T13:08:17.976194221Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_6738efbf"}
+{"time":"2026-12-20T13:08:17.976211504Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_ab18f9cd"}
+{"time":"2026-12-20T13:08:17.976229218Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_67943f1b"}
+{"time":"2026-12-20T13:08:17.976247132Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_6ade6eb0"}
+{"time":"2026-12-20T13:08:17.976263634Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e65dde51"}
+{"time":"2026-12-20T13:08:17.976281829Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_e32f74b8"}
+{"time":"2026-12-20T13:08:17.976298791Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_accada95"}
+{"time":"2026-12-20T13:08:17.976316024Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4d1c63e7"}
+{"time":"2026-12-20T13:08:17.976332606Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_13f3cf6e"}
+{"time":"2026-12-20T13:08:17.976349358Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a49b5781"}
+{"time":"2026-12-20T13:08:17.976365299Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3247c5e9"}
+{"time":"2026-12-20T13:08:17.976389345Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.014,"request_id":"req_4c88a14f"}
+{"time":"2026-12-20T13:08:17.976406668Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_9b84a742"}
+{"time":"2026-12-20T13:08:17.97642364Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_cb4c0e9b"}
+{"time":"2026-12-20T13:08:17.976440903Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_49f64e0a"}
+{"time":"2026-12-20T13:08:17.976457656Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a09ef0e8"}
+{"time":"2026-12-20T13:08:17.976474588Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_fe977ad5"}
+{"time":"2026-12-20T13:08:17.976492071Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_213a6e58"}
+{"time":"2026-12-20T13:08:17.976508523Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_71cf4e77"}
+{"time":"2026-12-20T13:08:17.976525055Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1525c430"}
+{"time":"2026-12-20T13:08:17.976541807Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_b3a091da"}
+{"time":"2026-12-20T13:08:17.976558649Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ff6344cb"}
+{"time":"2026-12-20T13:08:17.97657498Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_717c4645"}
+{"time":"2026-12-20T13:08:17.976591412Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5968aadb"}
+{"time":"2026-12-20T13:08:17.976608294Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_96e8e6f4"}
+{"time":"2026-12-20T13:08:17.976625096Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1c48fa45"}
+{"time":"2026-12-20T13:08:17.976640936Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_fa1caef2"}
+{"time":"2026-12-20T13:08:17.976657258Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_103e4eb4"}
+{"time":"2026-12-20T13:08:17.976673128Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c6c9f0a2"}
+{"time":"2026-12-20T13:08:17.976689439Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_943b3a0e"}
+{"time":"2026-12-20T13:08:17.976706101Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e798ef35"}
+{"time":"2026-12-20T13:08:17.976723254Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_39e7f0b5"}
+{"time":"2026-12-20T13:08:17.976739906Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_75514b23"}
+{"time":"2026-12-20T13:08:17.976773911Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.022,"request_id":"req_2d29434e"}
+{"time":"2026-12-20T13:08:17.976791525Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_cdcd38a2"}
+{"time":"2026-12-20T13:08:17.976808688Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e8051746"}
+{"time":"2026-12-20T13:08:17.97682564Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e0076f54"}
+{"time":"2026-12-20T13:08:17.976843655Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_84d4803a"}
+{"time":"2026-12-20T13:08:17.976860307Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_258671ce"}
+{"time":"2026-12-20T13:08:17.976876878Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_02b8dc28"}
+{"time":"2026-12-20T13:08:17.976893129Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_afa0734a"}
+{"time":"2026-12-20T13:08:17.97691434Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_bfd89467"}
+{"time":"2026-12-20T13:08:17.976931393Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_46caa699"}
+{"time":"2026-12-20T13:08:17.976948566Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_459d67c5"}
+{"time":"2026-12-20T13:08:17.976964747Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_224ad6df"}
+{"time":"2026-12-20T13:08:17.97698216Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_15769a9d"}
+{"time":"2026-12-20T13:08:17.976998702Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_89d080a7"}
+{"time":"2026-12-20T13:08:17.977015624Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_8b4899a1"}
+{"time":"2026-12-20T13:08:17.977032556Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_e05ca756"}
+{"time":"2026-12-20T13:08:17.977051443Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_57b7b7bc"}
+{"time":"2026-12-20T13:08:17.977067443Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c4e83b3c"}
+{"time":"2026-12-20T13:08:17.977083875Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_6f3262e2"}
+{"time":"2026-12-20T13:08:17.977100847Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b1533459"}
+{"time":"2026-12-20T13:08:17.977117679Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ece45fd8"}
+{"time":"2026-12-20T13:08:17.977135383Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_98f9ce43"}
+{"time":"2026-12-20T13:08:17.977152045Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ecc68744"}
+{"time":"2026-12-20T13:08:17.977169268Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_f60c46db"}
+{"time":"2026-12-20T13:08:17.977185549Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7b138b98"}
+{"time":"2026-12-20T13:08:17.977202221Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_a59779ea"}
+{"time":"2026-12-20T13:08:17.977219785Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_37bdb34e"}
+{"time":"2026-12-20T13:08:17.977235886Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f7af3448"}
+{"time":"2026-12-20T13:08:17.97725396Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_8d92d535"}
+{"time":"2026-12-20T13:08:17.977281593Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3c23f700"}
+{"time":"2026-12-20T13:08:17.977298566Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_bdc99dda"}
+{"time":"2026-12-20T13:08:17.977315218Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_0cc68e96"}
+{"time":"2026-12-20T13:08:17.97733185Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_45b5f994"}
+{"time":"2026-12-20T13:08:17.977348872Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7c8260f6"}
+{"time":"2026-12-20T13:08:17.977365835Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_0c359700"}
+{"time":"2026-12-20T13:08:17.977387867Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.012,"request_id":"req_a382d2ce"}
+{"time":"2026-12-20T13:08:17.97740521Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_6564accd"}
+{"time":"2026-12-20T13:08:17.977421982Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_69e9648e"}
+{"time":"2026-12-20T13:08:17.977438714Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_24bbf718"}
+{"time":"2026-12-20T13:08:17.977454825Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_600b5cf8"}
+{"time":"2026-12-20T13:08:17.977471377Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_22c9c140"}
+{"time":"2026-12-20T13:08:17.977487969Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_248a9837"}
+{"time":"2026-12-20T13:08:17.97750429Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_cf1b94d0"}
+{"time":"2026-12-20T13:08:17.977521092Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e8142a72"}
+{"time":"2026-12-20T13:08:17.977538716Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_f18a4cfd"}
+{"time":"2026-12-20T13:08:17.977555267Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1514f0df"}
+{"time":"2026-12-20T13:08:17.97757228Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c0196c92"}
+{"time":"2026-12-20T13:08:17.977592629Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.01,"request_id":"req_0d3979ec"}
+{"time":"2026-12-20T13:08:17.977609732Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5fa9826d"}
+{"time":"2026-12-20T13:08:17.977626404Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4073ecc4"}
+{"time":"2026-12-20T13:08:17.977643526Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_881c94c8"}
+{"time":"2026-12-20T13:08:17.977659667Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c52c70da"}
+{"time":"2026-12-20T13:08:17.9776765Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_145ad367"}
+{"time":"2026-12-20T13:08:17.97769244Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d528b8d4"}
+{"time":"2026-12-20T13:08:17.977708621Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c5d58dac"}
+{"time":"2026-12-20T13:08:17.977724592Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3ec18817"}
+{"time":"2026-12-20T13:08:17.977742175Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_9b6fb294"}
+{"time":"2026-12-20T13:08:17.977759308Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_43149355"}
+{"time":"2026-12-20T13:08:17.97777587Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5a58e79b"}
+{"time":"2026-12-20T13:08:17.977792331Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_913365c9"}
+{"time":"2026-12-20T13:08:17.977808432Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_58d5e94b"}
+{"time":"2026-12-20T13:08:17.977824473Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_f9b37867"}
+{"time":"2026-12-20T13:08:17.977841536Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_ae9a7001"}
+{"time":"2026-12-20T13:08:17.977857737Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5280115d"}
+{"time":"2026-12-20T13:08:17.97787503Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7854251d"}
+{"time":"2026-12-20T13:08:17.977891541Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_d1f12210"}
+{"time":"2026-12-20T13:08:17.977908023Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_be1864b9"}
+{"time":"2026-12-20T13:08:17.977924765Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c0bace7d"}
+{"time":"2026-12-20T13:08:17.977941126Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_5028e2d0"}
+{"time":"2026-12-20T13:08:17.977956896Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e734014c"}
+{"time":"2026-12-20T13:08:17.977972857Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_e14dd0e9"}
+{"time":"2026-12-20T13:08:17.97798987Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.007,"request_id":"req_e4e574bb"}
+{"time":"2026-12-20T13:08:17.978006652Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_4e4970ba"}
+{"time":"2026-12-20T13:08:17.978022612Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_3dba6f33"}
+{"time":"2026-12-20T13:08:17.978041689Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.009,"request_id":"req_408afe0f"}
+{"time":"2026-12-20T13:08:17.978057389Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c1e6952a"}
+{"time":"2026-12-20T13:08:17.978074301Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_b287e93c"}
+{"time":"2026-12-20T13:08:17.978090582Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_1c0e9136"}
+{"time":"2026-12-20T13:08:17.978106703Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7d9e6e1e"}
+{"time":"2026-12-20T13:08:17.978122964Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_0794ad06"}
+{"time":"2026-12-20T13:08:17.978139807Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_7e577728"}
+{"time":"2026-12-20T13:08:17.978156118Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_c43cdb57"}
+{"time":"2026-12-20T13:08:17.978172419Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":429,"bytes":133,"duration_ms":0.006,"request_id":"req_40f298eb"}
 === RUN   TestF03_XFFDefeatsLoginRateLimit/XFF_from_a_trusted_peer_is_honoured_→_12_distinct_budgets
-{"time":"2026-12-20T07:25:17.424808547Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.425657512Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.719,"request_id":"req_c3e3fea1"}
-{"time":"2026-12-20T07:25:17.426374435Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.709,"request_id":"req_90594664"}
-{"time":"2026-12-20T07:25:17.427096588Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.716,"request_id":"req_067f5624"}
-{"time":"2026-12-20T07:25:17.427810345Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_853917ab"}
-{"time":"2026-12-20T07:25:17.428524342Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_57960c2a"}
-{"time":"2026-12-20T07:25:17.429237939Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_afaac141"}
-{"time":"2026-12-20T07:25:17.429951475Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_a411d4d4"}
-{"time":"2026-12-20T07:25:17.43066952Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.713,"request_id":"req_bdced7f0"}
-{"time":"2026-12-20T07:25:17.431384039Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.709,"request_id":"req_f0b802c2"}
-{"time":"2026-12-20T07:25:17.432097385Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_74f0ea43"}
-{"time":"2026-12-20T07:25:17.432819929Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.709,"request_id":"req_2a67bc00"}
-{"time":"2026-12-20T07:25:17.433533856Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_da7fcc43"}
---- PASS: TestF03_XFFDefeatsLoginRateLimit (0.04s)
+{"time":"2026-12-20T13:08:17.979122038Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.980189131Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.722,"request_id":"req_6b48811d"}
+{"time":"2026-12-20T13:08:17.980912386Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.712,"request_id":"req_391b1ea0"}
+{"time":"2026-12-20T13:08:17.981633106Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.714,"request_id":"req_09ce05a2"}
+{"time":"2026-12-20T13:08:17.982346522Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_42d79729"}
+{"time":"2026-12-20T13:08:17.983063505Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.712,"request_id":"req_6059f574"}
+{"time":"2026-12-20T13:08:17.983776922Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_eb147404"}
+{"time":"2026-12-20T13:08:17.984489105Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.707,"request_id":"req_7db203b8"}
+{"time":"2026-12-20T13:08:17.985201159Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.707,"request_id":"req_fb725be5"}
+{"time":"2026-12-20T13:08:17.985914174Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.708,"request_id":"req_550acd13"}
+{"time":"2026-12-20T13:08:17.986625336Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.707,"request_id":"req_4e5ed288"}
+{"time":"2026-12-20T13:08:17.987334074Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.704,"request_id":"req_76f20fa8"}
+{"time":"2026-12-20T13:08:17.988048291Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/login/local","status":401,"bytes":97,"duration_ms":0.71,"request_id":"req_8fba692a"}
+--- PASS: TestF03_XFFDefeatsLoginRateLimit (0.05s)
     --- PASS: TestF03_XFFDefeatsLoginRateLimit/fixed_source_address_→_429_after_the_budget (0.00s)
-    --- PASS: TestF03_XFFDefeatsLoginRateLimit/rotating_X-Forwarded-For_from_an_untrusted_peer_→_the_header_is_ignored (0.00s)
-    --- PASS: TestF03_XFFDefeatsLoginRateLimit/one_XFF_value_shared_by_all_attempts_→_429_on_the_6th (0.00s)
+    --- PASS: TestF03_XFFDefeatsLoginRateLimit/rotating_X-Forwarded-For_from_an_untrusted_peer_→_the_header_is_ignored (0.01s)
+    --- PASS: TestF03_XFFDefeatsLoginRateLimit/one_XFF_value_shared_by_all_attempts_→_429_on_the_6th (0.01s)
     --- PASS: TestF03_XFFDefeatsLoginRateLimit/40_spoofed_addresses_x_5_attempts_→_one_bucket,_not_40 (0.01s)
     --- PASS: TestF03_XFFDefeatsLoginRateLimit/XFF_from_a_trusted_peer_is_honoured_→_12_distinct_budgets (0.01s)
 === RUN   TestF12_RuntimeClassifierCorpus
-{"time":"2026-12-20T07:25:17.433965182Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.434768771Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/sessions","status":200,"bytes":4844,"duration_ms":0.238,"request_id":"req_85e4f4f6"}
+{"time":"2026-12-20T13:08:17.988394014Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:17.98891928Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/api/v1/sessions","status":200,"bytes":4844,"duration_ms":0.22,"request_id":"req_549aadc5"}
 === RUN   TestF12_RuntimeClassifierCorpus/cmux-dev
 === RUN   TestF12_RuntimeClassifierCorpus/orca-ml
 === RUN   TestF12_RuntimeClassifierCorpus/cmux
@@ -366,29 +378,29 @@
     --- PASS: TestF12_RuntimeClassifierCorpus/cmux-../../etc (0.00s)
 === RUN   TestF04_UnboundedUpstreamRead
 === RUN   TestF04_UnboundedUpstreamRead/a_multi-MiB_upstream_body_is_buffered_whole
-    harness_test.go:648: upstream body 5000062 bytes → 68565040 bytes allocated (ratio 13.71)
+    harness_test.go:651: upstream body 5000062 bytes → 68565840 bytes allocated (ratio 13.71)
 === RUN   TestF04_UnboundedUpstreamRead/caller-supplied_time_mints_one_cache_entry_per_value
 === RUN   TestF04_UnboundedUpstreamRead/an_over-the-cap_upstream_body_is_an_error,_not_an_allocation
 === RUN   TestF04_UnboundedUpstreamRead/the_cap_holds:_N+300_keys_evict_the_300_oldest
 === RUN   TestF04_UnboundedUpstreamRead/an_upstream_error_reflects_the_upstream_URL_and_256_bytes_of_its_body
---- PASS: TestF04_UnboundedUpstreamRead (0.19s)
-    --- PASS: TestF04_UnboundedUpstreamRead/a_multi-MiB_upstream_body_is_buffered_whole (0.14s)
+--- PASS: TestF04_UnboundedUpstreamRead (0.25s)
+    --- PASS: TestF04_UnboundedUpstreamRead/a_multi-MiB_upstream_body_is_buffered_whole (0.18s)
     --- PASS: TestF04_UnboundedUpstreamRead/caller-supplied_time_mints_one_cache_entry_per_value (0.00s)
     --- PASS: TestF04_UnboundedUpstreamRead/an_over-the-cap_upstream_body_is_an_error,_not_an_allocation (0.02s)
-    --- PASS: TestF04_UnboundedUpstreamRead/the_cap_holds:_N+300_keys_evict_the_300_oldest (0.04s)
+    --- PASS: TestF04_UnboundedUpstreamRead/the_cap_holds:_N+300_keys_evict_the_300_oldest (0.05s)
     --- PASS: TestF04_UnboundedUpstreamRead/an_upstream_error_reflects_the_upstream_URL_and_256_bytes_of_its_body (0.00s)
 === RUN   TestF09_RequestIDReflection
-{"time":"2026-12-20T07:25:17.629304151Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:18.239312276Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
 === RUN   TestF09_RequestIDReflection/304-char_value_→_a_minted_id_replaces_the_echo
-{"time":"2026-12-20T07:25:17.629494897Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.038,"request_id":"req_914afa36"}
+{"time":"2026-12-20T13:08:18.239498683Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.035,"request_id":"req_80328572"}
 === RUN   TestF09_RequestIDReflection/exactly_64_bytes_is_honoured_verbatim
-{"time":"2026-12-20T07:25:17.62951761Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.004,"request_id":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}
+{"time":"2026-12-20T13:08:18.239520985Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.004,"request_id":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"}
 === RUN   TestF09_RequestIDReflection/generated_id_is_8_hex_chars
-{"time":"2026-12-20T07:25:17.629535154Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.004,"request_id":"req_b6c986d0"}
+{"time":"2026-12-20T13:08:18.239538549Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.004,"request_id":"req_481544b4"}
 === RUN   TestF09_RequestIDReflection/CRLF_value_is_replaced,_not_folded_(the_middleware_validates_before_the_wire_ever_sees_it)
-{"time":"2026-12-20T07:25:17.629558208Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.005,"request_id":"req_b8265108"}
+{"time":"2026-12-20T13:08:18.239558096Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/healthz","status":200,"bytes":15,"duration_ms":0.004,"request_id":"req_0d15b3ba"}
 === RUN   TestF09_RequestIDReflection/access_log_carries_request_id
-{"time":"2026-12-20T07:25:17.629801444Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:18.239779761Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
 --- PASS: TestF09_RequestIDReflection (0.00s)
     --- PASS: TestF09_RequestIDReflection/304-char_value_→_a_minted_id_replaces_the_echo (0.00s)
     --- PASS: TestF09_RequestIDReflection/exactly_64_bytes_is_honoured_verbatim (0.00s)
@@ -422,14 +434,14 @@
 === RUN   TestEvidence_AuthTableAndSessionKindChecks/GET_/api/v1/config/history
 === RUN   TestEvidence_AuthTableAndSessionKindChecks/session_kinds_do_not_cross_(the_both-mode_fix)
 === RUN   TestEvidence_AuthTableAndSessionKindChecks/CSRF_covers_cookie_writes_and_spares_bearer_reads
-{"time":"2026-12-20T07:25:17.630812189Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.631030357Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/leases/l1:rotate","status":501,"bytes":144,"duration_ms":0.02,"request_id":"req_e798bc64"}
-{"time":"2026-12-20T07:25:17.63104741Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/leases/l1:rotate","status":401,"bytes":71,"duration_ms":0.009,"request_id":"req_2f83e719"}
+{"time":"2026-12-20T13:08:18.24152375Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:18.241665251Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/leases/l1:rotate","status":501,"bytes":144,"duration_ms":0.016,"request_id":"req_68af04fb"}
+{"time":"2026-12-20T13:08:18.241682234Z","level":"INFO","msg":"request","logger":"api","method":"POST","path":"/api/v1/leases/l1:rotate","status":401,"bytes":71,"duration_ms":0.009,"request_id":"req_502e59fd"}
 === RUN   TestEvidence_AuthTableAndSessionKindChecks/SPA_serving_has_no_path_traversal
-{"time":"2026-12-20T07:25:17.631210152Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
-{"time":"2026-12-20T07:25:17.631335421Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/../../../etc/passwd","status":307,"bytes":47,"duration_ms":0.004,"request_id":"req_9e4fced9"}
-{"time":"2026-12-20T07:25:17.631363054Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/../../go.mod","status":404,"bytes":95,"duration_ms":0.019,"request_id":"req_6225c5e0"}
-{"time":"2026-12-20T07:25:17.632971896Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/index.js","status":200,"bytes":345081,"duration_ms":1.602,"request_id":"req_39fc6d01"}
+{"time":"2026-12-20T13:08:18.241880564Z","level":"INFO","msg":"informers synced","logger":"kube","namespace":"ade-sandbox","resync":600000000000}
+{"time":"2026-12-20T13:08:18.24201454Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/../../../etc/passwd","status":307,"bytes":47,"duration_ms":0.004,"request_id":"req_37e0de04"}
+{"time":"2026-12-20T13:08:18.242037805Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/../../go.mod","status":404,"bytes":95,"duration_ms":0.015,"request_id":"req_0c3f1529"}
+{"time":"2026-12-20T13:08:18.243832441Z","level":"INFO","msg":"request","logger":"api","method":"GET","path":"/assets/index.js","status":200,"bytes":345081,"duration_ms":1.787,"request_id":"req_42250df1"}
 --- PASS: TestEvidence_AuthTableAndSessionKindChecks (0.00s)
     --- PASS: TestEvidence_AuthTableAndSessionKindChecks/GET_/healthz (0.00s)
     --- PASS: TestEvidence_AuthTableAndSessionKindChecks/GET_/api/v1/healthz (0.00s)
@@ -459,4 +471,4 @@
     --- PASS: TestEvidence_AuthTableAndSessionKindChecks/CSRF_covers_cookie_writes_and_spares_bearer_reads (0.00s)
     --- PASS: TestEvidence_AuthTableAndSessionKindChecks/SPA_serving_has_no_path_traversal (0.00s)
 PASS
-ok  	github.com/syst-m/cmux-manager-web/pen/2026-12-20-cmux-manager-web/proofs	0.339s
+ok  	github.com/syst-m/cmux-manager-web/pen/2026-12-20-cmux-manager-web/proofs	0.428s

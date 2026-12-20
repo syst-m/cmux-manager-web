@@ -9,10 +9,13 @@ package auth
 // is accepted twice. Each is invisible until a real browser tries to log in, and each is one table row
 // here.
 //
-// Scope note, quoted from the source so a reader knows what is *not* covered: "The signature is not
-// yet verified against the JWKS — M3 adds the key fetch — but the shape holes around it are closed"
-// (the 2026-12-20 audit's F-01: alg allowlist, non-empty signature, mandatory iss/exp). The Verify
-// tests below therefore assert the claim checks, the allowlist, and the decoding — not a signature.
+// Scope note, and the one that used to be here: the interim shipped in WP27 quoted the audit's F-01
+// residual as "The signature is not yet verified against the JWKS — M3 adds the key fetch", and the
+// Verify tests below asserted the claim checks, the allowlist and the decoding, but not a signature.
+// WP30 closed that residual (jwks.go), so the note is gone and the fixtures changed with it: jwtFor now
+// signs every payload with the RSA key from jwks_test.go and mustRP points every RP here at the JWKS
+// document built there. A test that asserted "the claims parse" now also asserts "the issuer signed
+// them" — and a fixture that used to pass on shape alone has to be signed to keep passing.
 
 import (
 	"context"
@@ -208,8 +211,15 @@ func TestCAPool(t *testing.T) {
 // mustRP builds an RP for the fixtures in this file. NewOIDCRP's error return (F-05) fires only on
 // a configured-but-unreadable CA bundle, and every fixture here uses either a valid one or none —
 // except the one place that deliberately points at an absent file, which asserts the error itself.
+//
+// It also repoints JWKSURL at the local key set from jwks_test.go, whatever the caller passed. The
+// reason is F-01's M3 half: since Verify checks signatures, an RP whose jwks_uri is the real issuer
+// makes every Verify in this file a network call to 10.10.111.140 — a test suite that fails on a
+// laptop with no route to the pod. Tests that need a *specific* JWKS endpoint (a counting server, a
+// broken one) build the RP with NewOIDCRP directly; see rpAgainst in jwks_test.go.
 func mustRP(t *testing.T, cfg OIDCConfig) *OIDCRP {
 	t.Helper()
+	cfg.JWKSURL = testKeys(t).url
 	rp, err := NewOIDCRP(cfg)
 	if err != nil {
 		t.Fatalf("NewOIDCRP: %v", err)
@@ -616,15 +626,16 @@ func TestOIDCRPExchangeFailures(t *testing.T) {
 	}
 }
 
-// jwtFor encodes a payload as a compact JWS with an unverified signature segment — the shape
-// decodeJWTPayload reads. Signatures are still unchecked until M3's JWKS fetch (see the note at the
-// top of this file), so the signature segment is a constant — but it is a *non-empty* one, which F-01
-// does check.
+// jwtFor encodes a payload as a compact JWS the way the issuer would: header naming RS256 and the kid
+// of the fixture RSA key, then a signature over the literal "header.payload" bytes.
+//
+// Until WP30 this returned a constant signature segment ("signature", base64url'd) because F-01's
+// interim checked the shape and not the signature — a non-empty segment was all the check had. Now that
+// Verify consults the JWKS, a constant would fail every fixture in this file, and the helper would stop
+// being a fixture and start being a lie about what the token carries.
 func jwtFor(t *testing.T, payload string) string {
 	t.Helper()
-	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`))
-	body := base64.RawURLEncoding.EncodeToString([]byte(payload))
-	return header + "." + body + "." + base64.RawURLEncoding.EncodeToString([]byte("signature"))
+	return signRS256(t, `{"alg":"RS256","typ":"JWT","kid":"`+rsaJWKID+`"}`, payload)
 }
 
 func TestOIDCRPVerify(t *testing.T) {
@@ -851,7 +862,14 @@ func TestVerifyMalformedTokens(t *testing.T) {
 	if !strings.Contains(padded, "=") {
 		t.Fatalf("test fixture %q has no padding, so it does not exercise the fallback", padded)
 	}
-	token := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256"}`)) + "." + padded + ".c2ln"
+	// The token is built by hand rather than with jwtFor because that helper re-encodes the payload with
+	// the unpadded alphabet, which is the thing being tested here. The signature is computed over the
+	// literal "header.<padded payload>" string — the padded segment is part of the signed input, so a
+	// decoder that mangled it would fail verification instead of silently accepting the token.
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT","kid":"` + rsaJWKID + `"}`))
+	sum := sha256.Sum256([]byte(header + "." + padded))
+	sig := base64.RawURLEncoding.EncodeToString(rsaSigner(t, testKeys(t).rsa)(sum[:]))
+	token := header + "." + padded + "." + sig
 	claims, err := rp.Verify(context.Background(), token)
 	if err != nil {
 		t.Fatalf("Verify with a padded payload segment: %v", err)

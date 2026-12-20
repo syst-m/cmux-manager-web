@@ -170,22 +170,24 @@ func queryParam(t *testing.T, raw, name string) string {
 //   - the still-passing flows: returnTo=/api/v1/sessions is a known path and must survive
 //     verbatim; returnTo=/settings is relative but not a table path and must fall back to "/".
 //
-// The forged id_token the IdP stub returns carries alg:RS256 and the signature "Z2FyYmFnZQ":
-// alg:none no longer survives Verify (F-01's allowlist rejected the audit's original forged
-// token), but JWKS signature verification is M3's half of the fix, so the forged token still
-// validates and the session it buys still authenticates /api/v1/me as admin.
+// The forged id_token the IdP stub returns is signed with the RSA key f01_test.go publishes, and the
+// RP's jwks_uri is that same stub JWKS. WP27 could hand Verify the literal signature "Z2FyYmFnZQ"
+// because the signature was not checked yet; after WP30 closed that residual an unsigned token buys
+// no session at all, so the token this chain needs to be one Verify accepts. What is still forged is
+// the identity inside it — sub, email and groups are the attacker's, and the session the callback
+// mints from a genuine signature still authenticates /api/v1/me as admin. That is the chain the
+// finding described: verify the signature and the payload's own contents are what decide the role.
 func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 	const attacker = "https://evil.example/steal"
 
-	forged := jwt(t,
-		map[string]any{"alg": "RS256", "typ": "JWT", "kid": "key-1"},
+	forged := signRS256(t,
+		map[string]any{"alg": "RS256", "typ": "JWT", "kid": f01RSAKid},
 		map[string]any{
 			"iss": "https://10.10.111.140", "aud": "cmux-manager-web", "sub": "attacker",
 			"email": "attacker@evil.example", "name": "Attacker",
 			"groups": []string{"freeidp.admin"},
 			"exp":    time.Now().Add(time.Hour).Unix(),
-		},
-		"Z2FyYmFnZQ") // not yet verified against the JWKS — the M3 residual — see F-01
+		})
 
 	var tokenCalls int
 	var mu sync.Mutex
@@ -209,6 +211,7 @@ func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 		OIDC: auth.OIDCConfig{
 			Issuer: "https://10.10.111.140", ClientID: "cmux-manager-web",
 			AuthorizationURL: idp.URL + "/authorize", TokenURL: idp.URL + "/token",
+			JWKSURL: f01JWKSServer(t), // the stub JWKS that publishes the key `forged` is signed with
 		},
 	}
 	a, err := auth.New(cfg)
