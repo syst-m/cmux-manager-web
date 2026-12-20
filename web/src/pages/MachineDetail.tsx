@@ -4,8 +4,9 @@
  * event tail, and the access rows — plus the lifecycle actions. Actions go
  * through the documented flow: POST with ?dryRun=true first, the server
  * answers the computed plan, the dialog shows that plan, confirmation replays
- * the POST without the flag **under the same Idempotency-Key** (api.md §4.7,
- * §1.7 — one key per logical operation, which is what B4 was about).
+ * the POST **with ?confirm=true under the same Idempotency-Key** (api.md §4.7,
+ * §1.7 — one key per logical operation, which is what B4 was about; the flag
+ * is what stops the gate answering the replay with the plan a second time).
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -116,19 +117,23 @@ export function MachineDetail() {
   const memLimitGi = gib(detail.resources?.limits?.memory) || gib(stats?.memory);
   const toSpark = (points?: MetricsPoint[]): SparkPoint[] =>
     (points ?? []).map((p) => ({ ts: p.ts ?? '', value: Number(p.value ?? 0) })).filter((p) => Number.isFinite(p.value));
-  const cpuSeries = (metrics?.series ?? []).find((s) => s.metric === 'cpu')?.points;
-  const memSeries = (metrics?.series ?? []).find((s) => s.metric === 'memory')?.points;
+  // The names the endpoints actually serve: GET …/metrics returns series named by the
+  // collector allowlist (internal/collector/queries.go: session_cpu, session_memory) —
+  // the bare `cpu`/`memory` this page asked for never matched a single point.
+  const cpuSeries = (metrics?.series ?? []).find((s) => s.metric === 'session_cpu')?.points;
+  const memSeries = (metrics?.series ?? []).find((s) => s.metric === 'session_memory')?.points;
 
   const runAction = async () => {
     if (!pending) return;
     const { kind, replicas, key } = pending;
-    // The confirmed write reuses the probe's key — one logical operation (B4).
+    // The confirmed write reuses the probe's key — one logical operation (B4) —
+    // and carries ?confirm=true, the marker the gate executes on (§4.7).
     const call: Promise<WriteResult<SessionActionResult>> =
       kind === 'restart'
-        ? api.restart(name, { idempotencyKey: key })
+        ? api.restart(name, { idempotencyKey: key, confirm: true })
         : kind === 'rollout'
-          ? api.rollout(name, { idempotencyKey: key })
-          : api.scale(name, { replicas: replicas ?? 1 }, { idempotencyKey: key });
+          ? api.rollout(name, { idempotencyKey: key, confirm: true })
+          : api.scale(name, { replicas: replicas ?? 1 }, { idempotencyKey: key, confirm: true });
     try {
       await call;
       setPending(null);

@@ -411,6 +411,21 @@ describe('api/client.ts against api/openapi.yaml', () => {
     expect(isDryRun(result)).toBe(true);
   });
 
+  it('sends ?confirm=true on the confirmed half of a gated write (§4.7)', async () => {
+    // The confirmed call is still a write: X-Cmxweb rides it (§2.5), and it still
+    // carries the operation's key (§1.7) — the query string is the only difference.
+    const calls = installFetch(tableWith({}));
+    const key = newIdempotencyKey();
+    await api.restart(S, { idempotencyKey: key, confirm: true });
+    expect(calls.length).toBe(1);
+    expect(calls[0].url).toBe(`/api/v1/sessions/${S}/restart?confirm=true`);
+    expect(calls[0].headers['x-cmxweb']).toBe('1');
+    expect(calls[0].headers['idempotency-key']).toBe(key);
+    // …and the flag never leaks onto a call that does not ask for it.
+    await api.restart(S, { idempotencyKey: key });
+    expect(calls[1].url).toBe(`/api/v1/sessions/${S}/restart`);
+  });
+
   it('mints one key per logical operation, not per HTTP call', async () => {
     const calls = installFetch(tableWith({}));
     await api.restart(S, { dryRun: true });

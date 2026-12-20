@@ -204,8 +204,10 @@ export const sessionMetrics: SessionMetrics = {
   range: '1h',
   step: '60s',
   series: [
-    { container: 'agent', metric: 'cpu', points: [{ ts: '2026-12-18T08:58:00Z', value: '0.31' }, { ts: '2026-12-18T08:59:00Z', value: '0.44' }] },
-    { container: 'agent', metric: 'memory', points: [{ ts: '2026-12-18T08:58:00Z', value: '4026531840' }] },
+    // The allowlist's names — the handler labels its series session_cpu/session_memory
+    // (internal/collector/queries.go), so a fixture saying `cpu` tests a name the endpoint never serves.
+    { container: 'agent', metric: 'session_cpu', points: [{ ts: '2026-12-18T08:58:00Z', value: '0.31' }, { ts: '2026-12-18T08:59:00Z', value: '0.44' }] },
+    { container: 'agent', metric: 'session_memory', points: [{ ts: '2026-12-18T08:58:00Z', value: '4026531840' }] },
     { container: 'agent', metric: 'network', points: [{ ts: '2026-12-18T08:58:00Z', value: null }] },
   ],
   degraded: null,
