@@ -125,14 +125,16 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 // socket dials one route's handler directly and returns the client socket, with the fixture's subject in
 // the request context the way middleware.go would put it there.
 //
-// The router's middleware chain is deliberately bypassed. middleware.go's responseRecorder — WP28's
-// file, on this wave's do-not-touch list — embeds http.ResponseWriter and adds WriteHeader, Write and a
-// Flush forward, but no Hijack, and gorilla's Upgrade refuses any writer that is not an http.Hijacker:
-// through the router every /ws/* request answers 500 with ErrUpgradeNotHijacker before the handler runs.
-// That gap is the headline FOLLOW-UPS this wave files, and it is also why the exec/logs/live handlers are
-// exercised over a server that serves the handler itself rather than the router. The routes' non-upgrade
-// responses (the 400 and 404 that happen before the handshake) do still go through the router, via
-// doRequest — see TestWSExecUnknownSessionIsNotFound.
+// The router's middleware chain is bypassed: serveAndDial serves the handler on its own httptest
+// server, so the test can put the subject on the context by hand (a dialer carries no context) and the
+// exec script and the log pump stay under the test's control. The chain once made the bypass
+// compulsory — responseRecorder embedded http.ResponseWriter with WriteHeader, Write and Flush but no
+// Unwrap, so gorilla's Upgrade refused every writer that was not the real one and all /ws/* requests
+// through the router answered 500 "websocket: hijack: …". The recorder now carries the Unwrap method
+// http.ResponseController walks; TestWSUpgradeThroughRouter below is the leg that proves the routes
+// are reachable through the router itself. The routes' non-upgrade responses (the 400 and 404 that
+// happen before the handshake) go through the router in either world, via doRequest — see
+// TestWSExecUnknownSessionIsNotFound.
 func (f *wsFixture) socket(t *testing.T, path string, handler http.HandlerFunc) *websocket.Conn {
 	t.Helper()
 	return f.serveAndDial(t, path, handler, &f.subject)
@@ -184,6 +186,51 @@ func wsDial(t *testing.T, serverURL, path string) *websocket.Conn {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+// TestWSUpgradeThroughRouter upgrades all three §13 streams **through the Router** —
+// Router.ServeHTTP → request id → access log → metrics → auth gate → handler — instead of a server
+// that serves the handler directly. It is the regression leg for the recorder's missing Unwrap: the
+// handler-level tests below dial a server whose handler *is* the handler, so they proved the handler
+// and never that the router can reach it. responseRecorder embeds http.ResponseWriter but exposes only
+// WriteHeader/Write/Flush; gorilla's upgrade reaches the connection via
+// http.NewResponseController(w).Hijack(), which finds an http.Hijacker only by walking Unwrap() —
+// and without the method the controller hits http.ErrNotSupported and every upgrade answers 500
+// "websocket: hijack: …". This test fails before the Unwrap method exists and passes after it.
+//
+// The dial carries the fixture's Bearer token, so the auth gate resolves the subject the way
+// middleware.go would: the exec leg also exercises Rule 5's claim that pods/exec stays behind
+// GroupApp's gate on the socket path, not only on the direct one.
+func TestWSUpgradeThroughRouter(t *testing.T) {
+	fixture := newWSFixture(t, wsPod("sess-one"))
+	server := httptest.NewServer(fixture.router) // *Router serves via ServeHTTP: the full middleware chain
+	t.Cleanup(server.Close)
+
+	// Each route dials through the router with the token header. Exec and logs resolve `session`
+	// before upgrading (404 on an unknown one), so the pod must exist; live upgrades on the bare path.
+	for _, path := range []string{
+		"/api/v1/ws/exec?session=sess-one",
+		"/api/v1/ws/logs?session=sess-one",
+		"/api/v1/ws/live",
+	} {
+		t.Run(strings.TrimPrefix(path, "/api/v1/ws/"), func(t *testing.T) {
+			url := "ws" + strings.TrimPrefix(server.URL, "http") + path
+			conn, resp, err := websocket.DefaultDialer.Dial(url, http.Header{
+				"Authorization": {"Bearer " + fixture.token},
+			})
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if err != nil {
+				status := "no response"
+				if resp != nil {
+					status = resp.Status
+				}
+				t.Fatalf("dial %s through the router: %v (server answered %s)", path, err, status)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+		})
+	}
 }
 
 // awaitAudit waits for one action's row to reach the store. The exec handler writes its rows from the

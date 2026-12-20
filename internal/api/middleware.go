@@ -121,6 +121,20 @@ func (rr *responseRecorder) Flush() {
 	}
 }
 
+// Unwrap exposes the embedded writer to http.ResponseController. Why it has to exist: gorilla's
+// upgrade path is http.NewResponseController(w).Hijack() (server.go:175), and http.Hijacker is an
+// interface of its own — embedding http.ResponseWriter does not supply it — so the controller reaches
+// the real connection writer only by walking a Unwrap() http.ResponseWriter chain. Without this
+// method every route the recorder wraps is unhijackable: all three /ws/* streams, which are wrapped
+// by instrumentRoute at every registration, answered 500 "websocket: hijack: …" through the Router.
+//
+// The recorder keeps recording exactly what it did: WriteHeader/Write/Flush still capture every byte
+// the handler writes through the recorder itself. What the hijack takes away is visibility, not
+// accuracy — once the connection leaves ResponseWriter's hands, post-handshake bytes never pass
+// through here — so a hijacked route reports bytes: 0. Read that as "not measured", never as "zero
+// bytes sent"; this comment is where a metrics reader should learn the difference.
+func (rr *responseRecorder) Unwrap() http.ResponseWriter { return rr.ResponseWriter }
+
 // statusOr resolves the recorded status, defaulting to 200 for a handler that wrote a body without
 // calling WriteHeader (the common case) and 404 for one that did nothing at all.
 func (rr *responseRecorder) statusOr() int {
