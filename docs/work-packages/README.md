@@ -196,11 +196,19 @@ WP27 failure mode repeated.
 | Pkg | Owns | Model |
 |---|---|---|
 | [wave12-secrets-informer](wave12-secrets-informer.md) | `internal/kube/informers.go` `client.go` `cache.go` + their tests, `deploy/templates/00-rbac.yaml.tmpl`, `deploy/plain-yaml/00-rbac.yaml`, `docs/data-flow.md` | standard |
+| [wave12-e2e-components](wave12-e2e-components.md) | `e2e/journeys/12-command-palette.spec.ts`, `13-confirm-dialog.spec.ts` (new files only) | standard |
 
 Opened while WP28 was still running, because the v0.1.1 deploy failed and the cause was in
 `internal/kube`, which WP28 does not own — so it could run in parallel rather than queue behind
 WP28. Merged as `8b9aeeb` (branch tip `6855581`); the finding and the rejected alternatives are in
 the package file rather than restated here.
+
+`wave12-e2e-components` is the package that finally *measures* the standing e2e requirement instead
+of restating it: 20 components exist, 17 are rendered by a page, 15 had a Playwright assertion. It
+added the two missing ones (`CommandPalette`, `ConfirmDialog`) and merged as `e2d0f7c` (branch tip
+`e1c51f9`) after a fourth mutation the orchestrator ran on a property the author's three did not
+touch. Its package file records why three components that have a test but no render are a design
+question rather than a test gap; that question is now queued below.
 
 Still queued for this wave, in dependency order:
 
@@ -213,6 +221,14 @@ Still queued for this wave, in dependency order:
   501s for routes that no longer return them.
 - **`stubs_test.go` union** — WP29 deleted the three `/ws/*` rows from a table WP28 owns, and WP28
   will delete its own 18 rows from the same base. The resolution is the union, not either side.
+- **`Chip` / `Drawer` / `SegmentedBar`: wire them in, or delete them.** All three are specified in
+  `docs/design.md` (§290, §292, §297) and named in its `components.html` variant sheet at `:363`;
+  all three are implemented and unit-tested; none is imported by any page. `SegmentedBar`'s class
+  `seg-bar` is absent from the committed `web/dist`, so Vite tree-shook it — mechanical proof nothing
+  renders it. A unit test on a component no page mounts is a test guarding a contract no code
+  implements, so this is not a coverage gap and WP33 deliberately left it alone. Deciding is a design
+  call, not a test task: rendering three unused components into three pages is a design change
+  wearing a testing brief.
 
 ## Decision log
 
