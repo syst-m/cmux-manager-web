@@ -24,6 +24,14 @@ npm-debug.log*
 e2e/test-results/
 e2e/playwright-report/
 
+# The committed screenshot set (WP23): e2e/artifacts/*.png, one pair per page (1440px + 390px),
+# refreshed by `make e2e-shots`. Named explicitly, in the same style as `!web/dist/` below, so the two
+# ignored directories above can never be read as "all of e2e/'s output is ignored" — the images are
+# output, and these are tracked. Regenerating them is a deliberate act (see e2e/lib/screenshots.ts for
+# why a run that captures on every invocation would leave this repo permanently dirty).
+!e2e/artifacts/
+!e2e/artifacts/**
+
 # web/dist is committed on purpose; keep it visible if a future rule ever hides it.
 !web/dist/
 !web/dist/**

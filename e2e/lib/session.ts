@@ -25,6 +25,7 @@
 
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
 import { credentials, sessionRole } from './fixtures';
+import { captureShots } from './screenshots';
 
 /** The cookie internal/auth/session.go:54 issues (name fixed, Path=/). */
 export const SESSION_COOKIE = 'cmxweb_session';
@@ -155,10 +156,18 @@ export async function logIn(page: Page): Promise<void> {
   await expect(page.locator('aside.sidebar')).toBeVisible();
 }
 
-/** logIn, then navigate to `path`. A goto is a real document load — the SPA ships as a real file. */
+/**
+ * logIn, then navigate to `path`. A goto is a real document load — the SPA ships as a real file.
+ *
+ * Also the suite's one screenshot capture point (WP23 finding 4): every leg reaches its page through
+ * here, so `lib/screenshots.ts` hooks this function rather than asking each spec to remember a
+ * `page.screenshot()`. The shot is taken on the fresh load, before the test's own clicks change the
+ * page, and it is a no-op unless `E2E_SHOTS=1` — see that module for why the artifact set is opt-in.
+ */
 export async function open(page: Page, path: string): Promise<void> {
   await logIn(page);
   await page.goto(path);
+  await captureShots(page, path);
 }
 
 /** Install the fixture session in a bare context (a page-less one, or a second context). */

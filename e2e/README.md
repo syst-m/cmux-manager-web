@@ -1,24 +1,31 @@
 # e2e — Playwright against the real binary
 
-WP12's layer: a real Chromium driving the real `bin/cmxweb`, against a fixture cluster whose contents the
-specs also read directly. It exists for one bug class the other two layers structurally cannot reach —
-**a page that renders fine but shows the wrong value** — plus the things jsdom never checks: that the
-`go:embed`'d bundle is the one the app serves, that the asset paths resolve, that the CSS token system
-survives `vite build`, and that a real `fetch` returns what the client code expects.
+WP12's layer, re-derived by WP23: a real Chromium driving the real `bin/cmxweb`, against a fixture
+cluster whose contents the specs also read directly. It exists for one bug class the other two layers
+structurally cannot reach — **a page that renders fine but shows the wrong value** — plus the things
+jsdom never checks: that the `go:embed`'d bundle is the one the app serves, that the asset paths
+resolve, that the CSS token system survives `vite build`, and that a real `fetch` returns what the
+client code expects.
 
 ```
 e2e/
-├── playwright.config.ts     the Playwright config (one chromium project, 1 worker, 0 retries)
-├── server.sh                the server harness: build bin/cmxweb, run it on fixtures, wait for /readyz
+├── playwright.config.ts     the Playwright config (one chromium project, 1 worker, 0 retries — the
+│                            config's header carries why each of those three is a decision, not a default)
+├── server.sh                the server harness: build bin/cmxweb, run it on fixtures, wait for /readyz,
+│                            and kill the whole process group on every exit path (see "Leaked servers")
 ├── fake-kube-api.mjs        a minimal Kubernetes API surface, answering LIST from the fixtures
 ├── fixtures/kube.json       the seed data — pods, ConfigMaps, the auth Secret, the PVCs
 ├── lib/fixtures.ts          the same data, projected the way the Go handlers project it
-├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope)
-└── journeys/01…10.spec.ts   one file per leg of a day in the life
+├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope),
+│                            and the single hook that captures the screenshot set
+├── lib/screenshots.ts       the tracked artifact set: every page at 1440px and 390px, via E2E_SHOTS=1
+├── artifacts/*.png          those images, committed (16 routes × 2 viewports)
+├── node_modules             a symlink → ../web/node_modules, tracked on purpose (see "The symlink")
+└── journeys/01…11.spec.ts   one file per leg of a day in the life
 ```
 
-The coverage this buys, surface by surface, is in **`docs/testing/matrix.md`** — including the eleven
-things it does not cover and why.
+The coverage this buys, surface by surface, is in **`docs/testing/matrix.md`** — every component and
+page in `web/src` with what covers it, and the seven things still uncovered with why.
 
 ## Running it
 
@@ -38,12 +45,21 @@ framework can do is report green having run nothing: `playwright test` with no b
 Useful invocations:
 
 ```sh
-make e2e                          # the whole suite (~11s warm, ~40s cold: the Go build dominates)
+make e2e                          # the whole suite: 38 tests, 12.0s warm / ~24s cold (the Go build dominates)
+make e2e-shots                    # the same run, and refresh e2e/artifacts/ (see "The screenshot set")
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed
 npx --prefix web playwright test --config e2e/playwright.config.ts 04-machine-detail
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed --debug
 npx playwright show-report e2e/playwright-report     # the HTML report, after any run
 ```
+
+In CI the same `make e2e` runs as the `e2e` job in `.github/workflows/ci.yml` (WP23 added it; the
+`image` job now needs it). The job's steps are the Makefile's preflight list — `npm ci` from the
+committed lockfile, then a **pinned** browser install via `npx --no-install playwright install
+--with-deps chromium`, which resolves the `playwright` bin that `web/package.json` pins at 1.66.1
+instead of letting `npx` fetch the latest — then `make e2e`. Nothing in CI runs a command the Makefile
+lacks, which is the rule the file's header states and the reason the job calls `make` rather than
+`playwright test` directly.
 
 Environment:
 
@@ -53,17 +69,43 @@ Environment:
 | `E2E_REUSE_BIN=1` | skip `make build` and run the `bin/cmxweb` already on disk. Fast iteration; CI never sets it, so a stale binary can't be what "passed" |
 | `E2E_KEEP_LOGS=1` | keep the scratch dir (server log, fake-API log, generated kubeconfig) instead of `rm -rf`-ing it |
 | `E2E_BASE_URL` | point the specs at an already-running server instead of the harness's (the config still starts one unless `reuseExistingServer` finds it) |
+| `E2E_SHOTS=1` | capture the tracked screenshot set while running (`make e2e-shots` sets this; see "The screenshot set") |
+| `E2E_ARTIFACTS_DIR` | where those images go (default `e2e/artifacts/`) |
+| `E2E_CHECK_ONLY=1` | run `server.sh`'s leaked-process check and exit — start nothing, build nothing |
+| `E2E_KILL_LEAKED=1` | kill leaked processes the check finds, instead of only reporting them |
 | `E2E_LD_LIBRARY_PATH`, `E2E_FONTCONFIG_FILE` | see the rootless section |
 
 ## What has to be installed
 
 1. **Node + npm** — for `@playwright/test` (pinned in `web/package.json` devDependencies, currently
-   `1.66.1`). `cd web && npm install`.
+   `1.66.1`). `cd web && npm ci` (or `npm install`). This is the only Node install the repo needs —
+   `e2e/` has no package.json of its own, see the symlink section below.
 2. **A Chromium build** — `cd web && npx playwright install chromium`. This downloads to
    `~/.cache/ms-playwright/`; `make e2e` prints the resolved path so a failure names the file it looked for.
 3. **Go** — `server.sh` calls `make build`, so the toolchain `go.mod` pins has to be on `PATH`.
 4. **Nothing else.** No `web/dist` build step (the embed reads the committed one), no kubeconfig, no
    cluster, no docker.
+
+### The `e2e/node_modules` symlink — and what to do when it dangles
+
+`e2e/node_modules` is not a directory: it is a **tracked symlink** (git mode `120000`) whose content is
+the string `../web/node_modules`. The specs live in `e2e/` but resolve `@playwright/test` through `web/`,
+and Node's resolution walks up from the importing file — `e2e/lib/session.ts` → `e2e/node_modules` → the
+web tree's install. Committing the link is what makes that work on a fresh clone with no extra step, and
+`.gitignore`'s `node_modules/` rule does not swallow it (that rule matches directories; a symlink is a
+file to git), which the ignore file says out loud so nobody "fixes" it.
+
+Two failure modes are worth naming, because both are fixable in one command:
+
+- **`Cannot find module '@playwright/test'` from a spec, on a fresh clone** — the symlink is fine, its
+  target is missing. `web/node_modules` is gitignored, so a clone has `e2e/node_modules ->
+  ../web/node_modules` pointing at nothing. Fix: `cd web && npm ci`. (Verify with
+  `readlink e2e/node_modules && test -d web/node_modules && echo ok` — a `test -d` on the link itself is
+  the check that distinguishes a broken link from a missing target.)
+- **The link itself is gone** (a tooling accident, or a merge that deleted it) — recreate it with
+  `ln -s ../web/node_modules e2e/node_modules` and commit it. Do not replace it with a real directory or
+  with an `e2e/package.json`: the framework deliberately has one dependency set, in `web/`, and the
+  Makefile's second preflight check asserts the resolve from there.
 
 ### Running on a machine without the GUI packages (containers, CI pods)
 
@@ -123,8 +165,35 @@ The script's contract, with `make e2e` and with Playwright alike:
   `cmux-manager-web-auth`, and served an empty dashboard while the fixtures sat unread;
 - starts `cmxweb serve`, polls `/readyz` until it returns 200, and only then prints `SERVING <url>`. It
   never exits 0 while not serving, and never serves while not ready;
-- kills every child it started on every exit path (including on failure and on Ctrl-C) and prints the
-  captured logs when it fails — a failure that doesn't print its log costs a whole extra run to reproduce.
+- kills every process it started on every exit path — normal exit, `exit 1` from a failed check, Ctrl-C,
+  SIGTERM — and kills each one's **whole process group**, not just the PID it recorded (see below);
+- prints the captured logs when it fails — a failure that doesn't print its log costs a whole extra run
+  to reproduce.
+
+### Leaked servers: `set -m`, `kill -- -PID`, and the check that runs on every start
+
+WP12's harness recorded its children's PIDs and killed them. That is not the same as killing what it
+started, and WP12's own deleted worktree is the evidence: four processes — the `bash -c` wrapper
+Playwright spawns, `server.sh`, `node fake-kube-api.mjs`, and `bin/cmxweb serve` — were still running a
+day after the merge. Two separate holes, two separate fixes:
+
+1. **`kill "$pid"` signals one process, never its children.** Fixed with `set -m` (monitor mode), which
+   puts every background job in its own process group whose PGID is the job's PID — so
+   `kill -- -"$pid"` reaches the whole tree. `kill_job()` in the script does exactly that, with a plain
+   `kill "$pid"` fallback for a shell without job control.
+2. **`trap … EXIT` cannot fire on SIGKILL** — a signal handler is not runnable for a process that no
+   longer exists, so a harness that SIGKILLs the command it started runs no cleanup however well the trap
+   is written. WP12 trapped `EXIT INT TERM` and still leaked, which is the proof that trapping more
+   signals is not the answer. The fix has to be something the *next* run can do: `server.sh`'s §0 runs
+   `pgrep -a -f '[b]in/cmxweb serve|[f]ake-kube-api\.mjs'` before it starts anything and prints every
+   match as `LEAKED from an earlier run: <pid> <command line>`. The command line is what makes it
+   diagnosable — it carries the checkout path, so a server from a worktree that no longer exists names
+   itself. Report-only by default (Playwright's `reuseExistingServer: !CI` makes a warm local server the
+   intended state); `E2E_KILL_LEAKED=1` kills what it finds and `E2E_CHECK_ONLY=1` runs the check alone.
+
+Verified on `140462a` by starting the harness, killing it, and diffing `ps`: SIGTERM → 2 processes before,
+0 after; SIGKILL → 2 before, 2 after (the hole reproduced), both named by the check, then 0 after
+`E2E_KILL_LEAKED=1`.
 
 `fake-kube-api.mjs` exists because `kube.Client.Start()` blocks until every informer syncs, and an informer
 syncs only if its LIST succeeds. It answers those LISTs from `fixtures/kube.json` — the same file
@@ -153,6 +222,27 @@ cookie jar. Its `callApi` mirrors `web/src/api/client.ts`'s headers exactly, inc
 write without it, 403 `auth: missing X-Cmxweb header on a cookie-authenticated write`, and a spec that
 forgets it gets 403 on every POST while every GET passes.
 
+## The screenshot set (`e2e/artifacts/`)
+
+WP12's suite produced a pass count and nothing a human could look at: its images went into
+`e2e/test-results/`, which is gitignored and exists to debug a failing run. WP23 added a tracked set —
+`e2e/artifacts/<route>-desktop.png` and `<route>-mobile.png` for every route the journeys visit (16
+routes, 32 images) — so a reviewer can read the as-built UI against `docs/mockups/` without a browser,
+and wave 10's UI review has something to diff against.
+
+| | |
+|---|---|
+| **Widths** | 1440×900 and 390×844 — `docs/design.md`'s two mockup widths, not Playwright's 1280×720 `Desktop Chrome` default. `docs/ux.md` §7's tiers (mobile <768, tablet 768–1023, desktop ≥1024) put 390 in the mobile tier and 1440 in the desktop one |
+| **Capture point** | `lib/session.ts`'s `open(page, path)` — every leg already routes through it, so no spec can forget a `page.screenshot()`, and the shot is taken on the fresh load before the test's own clicks mutate the page |
+| **Naming** | derived from the route (`/machines/cmux-dev-0/logs` → `machines-cmux-dev-0-logs`), so two legs that open the same page write the same file |
+| **On/off** | `E2E_SHOTS=1`, i.e. `make e2e-shots`. `make e2e` writes nothing tracked |
+
+Why opt-in, since that is the part someone will ask about: the pages render relative times (`relTime` →
+"5m ago") that change every minute, so a screenshot taken on every run is a PNG that drifts, and the
+tree would be permanently dirty — and `git status --porcelain` being empty after a test run is the
+definition-of-done check this repo enforces. Capturing deliberately keeps the artifact reviewable: the
+images move when someone decides they should, and the diff shows exactly which pages moved.
+
 ## Adding a journey
 
 1. Add `e2e/journeys/NN-name.spec.ts`. The number is the order in the day-in-the-life sequence and
@@ -179,9 +269,17 @@ disagrees with the fixture it came from.
 **Cannot catch:** anything a fixture cluster cannot produce. The M2 scaffold answers 501 on
 `/containers`, `/logs`, `/connect`, `/stats`, `/drift`, `/sessions/{id}/events`, `/sessions/{id}/keys` and
 all three websocket routes, so the pages behind them render their pre-data state and the journeys assert
-that state plus the endpoint contract rather than real content (gaps G1–G3 in the matrix). It cannot catch
-a browser-specific rendering bug either — only the `chromium` project is configured, and adding Firefox or
-WebKit is a one-line change in `playwright.config.ts`, not a framework change.
+that state plus the endpoint contract rather than real content (gaps G1–G3 in the matrix).
+
+**One browser, and that is a decision (WP23).** Only the `chromium` project is configured, and the
+question of Firefox and WebKit is now answered in writing rather than inherited. The short version: the
+bug class this layer exists for is "the server served the wrong number", which is engine-independent, and
+the app's styling surface is one hand-written stylesheet with no UI kit to have engine-specific bugs in.
+WebKit on a Linux runner needs GTK/gstreamer system packages that `playwright install-deps` cannot install
+on this repo's dev host (uid 1000, no sudo — the rootless section above), and Firefox would double the CI
+install step to re-test CSS. **Mobile coverage comes from the viewport, not the engine**: the artifact set
+captures at 390px and `11-attention` asserts the mobile tab bar there. Adding a project later is one entry
+in `projects`, and `playwright.config.ts` carries the long form of this argument.
 
 **Deliberately not here:** component-level rendering (vitest is faster and gives better diffs), Go handler
 logic (`go test ./...`), and visual regression. The three layers are not redundant — each one's blind spot
