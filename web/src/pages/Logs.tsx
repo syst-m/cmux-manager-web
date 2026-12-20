@@ -8,6 +8,15 @@
  * ApiError, built by client.ts from a REST envelope or by the WS arm below from
  * a §13.2 error frame — so the error panel's two slots always hold the kind of
  * content each one is for: the message in the div, the code in `.code`.
+ *
+ * The two transports do not share a slot (WP43). Each keeps its own: the tail's
+ * `.catch` writes `tailErr`, the stream's error frame writes `streamErr`. They
+ * were one `err`, so a stream failure overwrote the tail's — and with Follow
+ * retrying every 3 s it rewrote it forever — and the panel rendered as
+ * `err && !lines`, so once content existed *no* error was displayable at all:
+ * a page with content and a dead transport said nothing. Now the failed tail
+ * with no content yet takes the page over as before, and once content exists
+ * each failure is reported above the table, which stays up.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -26,8 +35,22 @@ export function Logs() {
   const [container, setContainer] = useState<string>('');
   const [lines, setLines] = useState<LogLine[] | null>(null);
   const [follow, setFollow] = useState(true);
-  const [err, setErr] = useState<Error | null>(null);
+  // One slot per transport: the REST tail's read and the stream's error frame each
+  // report their own failure, and neither can hide the other's.
+  const [tailErr, setTailErr] = useState<Error | null>(null);
+  const [streamErr, setStreamErr] = useState<Error | null>(null);
+  // Bumped by the panels' Retry. The tail+stream effect below is keyed on
+  // [name, container], so without this a retry could not re-read anything — it
+  // cleared the panel and left the page staring at a skeleton.
+  const [reload, setReload] = useState(0);
   const bodyRef = useRef<HTMLDivElement>(null);
+
+  /** Re-read the tail and re-open the stream; clears both slots on the way. */
+  const retry = () => {
+    setTailErr(null);
+    setStreamErr(null);
+    setReload((n) => n + 1);
+  };
 
   useEffect(() => {
     api
@@ -52,7 +75,7 @@ export function Logs() {
       .then((page) => {
         if (!disposed) setLines(page.lines ?? []);
       })
-      .catch((e) => !disposed && setErr(e instanceof Error ? e : new Error(String(e))));
+      .catch((e) => !disposed && setTailErr(e instanceof Error ? e : new Error(String(e))));
 
     let ended = false;
     const open = () => {
@@ -75,6 +98,10 @@ export function Logs() {
               (l): l is LogLine => typeof l?.ts === 'string' && typeof l?.text === 'string',
             );
             setLines((prev) => [...(prev ?? []), ...incoming]);
+            // A frame that carries lines is proof the stream works again, so a
+            // previous error frame's panel retires by itself rather than
+            // sitting above live output until the user hits Retry.
+            setStreamErr(null);
             break;
           }
           case 'switched':
@@ -94,7 +121,8 @@ export function Logs() {
             // code slot re-renders the message (the pre-WP39 defect: the slot's contents
             // depended on which transport failed). status 0 says what a frame has none of —
             // an HTTP status: the socket's upgrade already succeeded when this arrived.
-            setErr(new ApiError({ code: frame.code, message: frame.message }, 0));
+            // Its own slot: the tail's error stays the tail's.
+            setStreamErr(new ApiError({ code: frame.code, message: frame.message }, 0));
             break;
         }
       };
@@ -111,7 +139,7 @@ export function Logs() {
       ws?.close();
       ws = null;
     };
-  }, [name, container]);
+  }, [name, container, reload]);
 
   // Follow: pin to the bottom as lines arrive.
   useEffect(() => {
@@ -139,9 +167,13 @@ export function Logs() {
         </div>
       </div>
 
-      {err && !lines && <ErrorPanel err={err} onRetry={() => setLines(null)} />}
+      {/* No content yet: the failed tail is the page — Retry re-reads. */}
+      {lines === null && tailErr && <ErrorPanel err={tailErr} onRetry={retry} />}
+      {lines === null && !tailErr && !streamErr && <SkelRows n={14} />}
 
-      {lines === null && !err && <SkelRows n={14} />}
+      {/* Content exists: the table stays up and each transport reports above it. */}
+      {lines !== null && tailErr && <ErrorPanel err={tailErr} onRetry={retry} />}
+      {lines !== null && streamErr && <ErrorPanel err={streamErr} onRetry={retry} />}
 
       {lines !== null && (
         <div className="logtable" ref={bodyRef} style={{ height: 'calc(100vh - 220px)', overflowY: 'auto' }}>
