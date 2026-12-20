@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"sort"
+	"strings"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
@@ -85,29 +86,118 @@ func (r *Router) handleUsers(w http.ResponseWriter, req *http.Request) {
 
 	body := dto.UserListResponse{TotalCount: int64(len(users))}
 	for _, u := range users {
-		user := dto.User{
-			ID:       u.Username,
-			Username: u.Username,
-			Source:   "local",
-			Sub:      u.Username,
-			Role:     dto.Role(u.Role),
-		}
-		if hasTokens {
-			user.TokenCount = countTokens(tokens, u.Username)
-		}
-		body.Users = append(body.Users, user)
+		body.Users = append(body.Users, localUserDTO(u, tokens, hasTokens))
 	}
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
+// localUserDTO is one local account projected onto dto.User — the projection §9.1's list is built from
+// and §9.2's role write answers with, so the two endpoints cannot describe the same account differently.
+// The token count rides only when the concrete store is available (see tokenStore's note).
+func localUserDTO(u auth.LocalUser, tokens *auth.MemoryTokenStore, hasTokens bool) dto.User {
+	user := dto.User{
+		ID:       u.Username,
+		Username: u.Username,
+		Source:   "local",
+		Sub:      u.Username,
+		Role:     dto.Role(u.Role),
+	}
+	if hasTokens {
+		user.TokenCount = countTokens(tokens, u.Username)
+	}
+	return user
+}
+
 // handleUserRole is PUT /api/v1/users/{id}/role (api.md §9.2, admin): set one account's role, with the
-// body's message feeding the audit entry and §7's dry-run path alongside it.
+// body's message feeding the audit entry and §1.7's dry-run path alongside it.
 //
-// It is the one mutation in this group v1 cannot do in place: the role lives in the users table, which
-// is v1.1's (plan.md), and v1's auth.LocalUsers has no per-user update — only SetUsers, which replaces
-// the whole list. Writing a role through SetUsers would work today and be rewritten the day the table
-// exists, so the route is declared and 501 rather than half-implemented.
-func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) { notImplemented(w, req) }
+// The stub's objection to implementing this was that "v1's auth.LocalUsers has no per-user update — only
+// SetUsers, which replaces the whole list", so a role write "would work today and be rewritten the day
+// the table exists". The brief asks why that objection is wrong, and there are two answers, one provable
+// and one about what a route contract is:
+//
+//   - SetUsers(Users()) is lossless, so the write is expressible rather than approximated.
+//     auth.NewLocalUsers indexes only accounts with a non-empty PasswordHash, Users() returns exactly
+//     that index, and SetUsers skips an account whose hash is empty and errors only on an empty username
+//     or an unparseable role. Every account Users() can hand back is therefore one SetUsers re-indexes
+//     unchanged, so replacing the list with itself and one role field changed cannot drop or mutate
+//     another account. The "replaces the whole list" risk the comment named is empty for this call shape.
+//   - "Rewritten when the table exists" describes where the role is stored, not what the route promises.
+//     §9.2's contract is four things: set one account's role, feed the message to the audit entry, answer
+//     the user with the new role, support ?dryRun=true. All four are satisfiable now, and v1.1 swaps the
+//     storage behind this body rather than the body. A 501 on a route whose behaviour is fully specified
+//     and fully implementable is the worse answer — openapi declares its response and web/src/pages/
+//     Settings.tsx renders the control that calls it.
+func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Auth == nil || r.deps.Auth.Local == nil {
+		notImplemented(w, req)
+		return
+	}
+	id := pathParam(req, "id")
+	var body dto.RoleChangeRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	// auth.ParseRole is the same parser the credentials Secret is read with, so a role the config
+	// rejects and a role this route rejects are the same set — and a typo cannot become "the most
+	// permissive role" by way of an unvalidated string field.
+	role, err := auth.ParseRole(string(body.Role))
+	if err != nil {
+		writeValidationFailed(w, req, []string{err.Error()})
+		return
+	}
+	target, found := r.deps.Auth.Local.Get(id)
+	if !found {
+		notFound(w, req, "user", id)
+		return
+	}
+	tokens, hasTokens := r.tokenStore()
+	plan := dto.DryRunResponse{
+		Action:        auditActionForPath(req.URL.Path),
+		Before:        map[string]any{"role": string(target.Role)},
+		After:         map[string]any{"role": string(role)},
+		SideEffects:   []string{"the account's permissions change on its next request (roles resolve per request, §2.3)"},
+		Reversibility: "the previous role is in the audit entry, so the change can be reverted by writing it back",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
+	// The write: the whole list, with one account's role replaced. See the comment above for why that is
+	// lossless here, and why the v1.1 users table changes this line and not the route.
+	users := r.deps.Auth.Local.Users()
+	replaced := make([]auth.LocalUser, 0, len(users))
+	for _, u := range users {
+		if strings.EqualFold(u.Username, target.Username) {
+			u.Role = role
+		}
+		replaced = append(replaced, u)
+	}
+	if err := r.deps.Auth.Local.SetUsers(replaced); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	r.auditAction(req, logx.AuditEvent{
+		Action: auditActionForPath(req.URL.Path),
+		Target: target.Username,
+		Before: plan.Before,
+		After:  plan.After,
+		Extra:  map[string]any{"message": body.Message},
+	})
+	// The response is the account as the store now holds it, re-read rather than echoed: openapi's
+	// putUserRole answers "The user with the new role", and re-reading is what proves the write happened
+	// instead of asserting it.
+	updated, ok := r.deps.Auth.Local.Get(target.Username)
+	if !ok {
+		// SetUsers accepted the list, so the account is indexed; a miss here means the store changed
+		// under the request, which is a wiring failure rather than a 404 about an account the caller
+		// just successfully wrote.
+		WriteErrorf(w, req, http.StatusInternalServerError, "internal",
+			"user %s is not indexed after the role write", target.Username)
+		return
+	}
+	_ = writeDTO(w, req, http.StatusOK, localUserDTO(updated, tokens, hasTokens))
+}
 
 // handleUserTokensList is GET /api/v1/users/{id}/tokens (api.md §9.2, admin): the account's tokens —
 // ids, names, roles, expiry, last use. Never the values (§2.4: the raw value is stored hashed and

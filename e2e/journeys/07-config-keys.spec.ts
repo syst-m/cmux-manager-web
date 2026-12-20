@@ -7,15 +7,19 @@
  * lib/fixtures.ts, so the rendered table can be compared cell by cell with the data the fake cluster
  * was seeded with — including the byte counts, which come from the decoded value, not the base64.
  *
- * The third tab is the honest half: GET /api/v1/sessions/{id}/keys is the M2 scaffold
- * (internal/api/sessions.go:146 → 501), so the tab renders the error panel the endpoint produced. The
- * machine picker next to it is fully populated, which is the part worth testing — it is built from the
- * sessions list, and it is the input every other key-related request will carry.
+ * The third tab was the honest half: GET /api/v1/sessions/{id}/keys was the M2 scaffold (501), so the tab
+ * could only ever render the error panel the scaffold produced. WP28 implemented it, and the tab now
+ * renders the key table — which for the fixture cluster is the empty case, because the Secret the route
+ * reads is `cmux-ssh-key` and the fixture pods mount their own `…-auth` Secret instead. So the tab is
+ * asserted against the endpoint's body the way the other two are: one row per key the response carries,
+ * or the "No authorized keys yet." row when it carries none. The machine picker next to it is the other
+ * half worth testing — it is built from the sessions list, and it is the input every other key-related
+ * request carries.
  */
 
 import { expect, test } from '@playwright/test';
-import { CONFIG_MAP_ENV, CONFIG_MAP_FILES, configEnv, configFiles, machineIds, machines } from '../lib/fixtures';
-import { apiBody, callApi, open } from '../lib/session';
+import { CONFIG_MAP_ENV, CONFIG_MAP_FILES, configEnv, configFiles, fingerprintText, machineIds, machines } from '../lib/fixtures';
+import { apiBody, open } from '../lib/session';
 
 interface ConfigEnvBody {
   configMap: string;
@@ -33,6 +37,12 @@ interface ConfigFileBody {
 interface ConfigFilesBody {
   configMap: string;
   files: ConfigFileBody[];
+}
+
+/** GET …/keys (api.md §6.1) — every field is optional, which is why the empty body is `{}`. */
+interface KeysBody {
+  sessionId?: string;
+  keys?: { name?: string; type?: string; comment?: string; fingerprint?: string; addedAt?: string; addedBy?: string }[];
 }
 
 /** ConfigAndKeys.tsx:257's editor hint, in the order the JSX builds it. */
@@ -99,7 +109,7 @@ test.describe('07-config-keys', () => {
     await expect(editorFor(second.name).locator('textarea')).toHaveValue(second.content);
   });
 
-  test('the Machine keys tab offers every machine and reports the keys endpoint honestly', async ({ page }) => {
+  test('the Machine keys tab offers every machine and renders the keys endpoint\'s answer', async ({ page }) => {
     await open(page, '/config');
     await page.getByRole('tab', { name: 'Machine keys' }).click();
 
@@ -110,14 +120,33 @@ test.describe('07-config-keys', () => {
     const target = machines[0];
     await picker.selectOption(target.id);
 
-    // GET /sessions/{id}/keys is the M2 scaffold, so the tab shows the panel the 501 produced…
-    const { status, body } = await callApi<{ error?: { code?: string; message?: string } }>(
-      page.request,
-      `/api/v1/sessions/${encodeURIComponent(target.id)}/keys`,
-    );
-    expect(status).toBe(501);
-    expect(body.error?.code).toBe('not_implemented');
-    await expect(page.locator('.error-panel[role="alert"] .code')).toHaveText('not_implemented');
-    await expect(page.locator('.error-panel[role="alert"]')).toContainText(body.error?.message ?? '');
+    // GET /sessions/{id}/keys answers 200 now (WP28), so the tab renders the table instead of the
+    // scaffold's error panel — and the table's rows are the response's keys, cell by cell.
+    const body = await apiBody<KeysBody>(page, `/api/v1/sessions/${encodeURIComponent(target.id)}/keys`);
+    if (body.sessionId !== undefined) expect(body.sessionId).toBe(target.id); // omitempty: absent on an empty list
+    await expect(page.locator('.error-panel[role="alert"]')).toHaveCount(0);
+
+    const table = page
+      .locator('.card', { has: page.locator('.card-head h3', { hasText: 'Machine SSH keys' }) })
+      .locator('table.table.stacks');
+    const keys = body.keys ?? [];
+    if (keys.length === 0) {
+      // The fixture's pods carry their auth material in `…-auth` Secrets, not in the `cmux-ssh-key`
+      // Secret §6.1 names, so every machine's list is empty here and the empty row is what renders.
+      await expect(table.locator('tbody tr')).toHaveCount(1);
+      await expect(table.locator('tbody tr td[data-k=""]')).toHaveText('No authorized keys yet.');
+    } else {
+      const rows = table.locator('tbody tr');
+      await expect(rows).toHaveCount(keys.length);
+      await expect(rows.locator('td[data-k="Key"]')).toHaveText(keys.map((k) => k.comment ?? k.name ?? '—'));
+      await expect(rows.locator('td[data-k="Fingerprint"] .fp')).toHaveText(
+        keys.map((k) => (k.fingerprint ? fingerprintText(k.fingerprint) : '—')),
+      );
+    }
+
+    // The regenerate control the tab carries beside the table: gated on typing the word (B3's
+    // TypeToConfirm), so the button is disabled until the field holds "regenerate".
+    const regenButton = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Machine SSH keys' }) }).locator('button.btn', { hasText: /Regenerate/i }).first();
+    await expect(regenButton).toBeDisabled();
   });
 });
