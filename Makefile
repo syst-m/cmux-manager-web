@@ -358,30 +358,32 @@ deploy:
 
 ## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
 ## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
+#
+# Two defects, both found by running it against the v0.1.2 deploy rather than reading it:
+#
+#   the dashboard check was an inline `python3 - <<'PY'` whose body sat on the following recipe
+#   lines. Make runs each recipe line in its own shell, so the heredoc had no body, python read
+#   empty stdin and exited 0, and `import glob, json, sys` then ran as a *shell command* —
+#   `import: command not found`, Error 127, and the target died before the checks below it. The
+#   body is now scripts/check-dashboards.py, the way the repo's other two content checks are.
+#
+#   the build_info check port-forwarded `svc/cmxweb 18080`, and both halves of that argument are
+#   wrong. No Service is called `cmxweb` — the overlay renders `cmux-manager-web` (80,443) and
+#   `cmux-manager-web-metrics` (8080) — and a bare `18080` in a port-forward means *remote* port
+#   18080, which neither Service exposes, so kubectl exits "Service … does not have a service port
+#   18080" before it binds anything. Under `set -eu` that aborts the recipe, so this half never
+#   ran either. It now forwards `18080:8080` on the metrics Service, whose 8080 target is the
+#   plain-HTTP listener the curl on the next line expects.
 verify:
 	@test -d deploy || { echo "FAIL: deploy/ missing — the deploy package (WP3) owns it this wave"; exit 1; }
-	@python3 - <<'PY'
-	import glob, json, sys
-	files = glob.glob("deploy/grafana/*.json")
-	if not files:
-	    print("FAIL: no dashboard JSON under deploy/grafana/")
-	    sys.exit(1)
-	bad = []
-	for f in files:
-	    try:
-	        json.load(open(f))
-	    except Exception as e:
-	        bad.append(f"{f}: {e}")
-	print(f"dashboard JSON: {'FAIL ' + str(bad) if bad else 'ok (' + str(len(files)) + ' files)'}")
-	sys.exit(1 if bad else 0)
-	PY
+	@python3 scripts/check-dashboards.py
 	@set -eu; \
 	dep=$$(grep -l 'kind: Deployment' deploy/plain-yaml/*.yaml | head -1); \
 	img=$$(awk '/image: /{print $$2; exit}' "$$dep"); \
 	case "$$img" in *@sha256:*) echo "ok: $$dep pins by digest";; \
 		*) echo "FAIL: $$dep carries no digest — 'make render CMXW_IMAGE=... CMXW_IMAGE_DIGEST=...'"; exit 1;; esac; \
 	ver=$$(awk '/app.kubernetes.io\/version:/{gsub(/"/,""); print $$2; exit}' "$$dep"); \
-	pid=$$(kubectl -n ade-sandbox port-forward svc/cmxweb 18080 >/dev/null 2>&1 & echo $$!); \
+	pid=$$(kubectl -n ade-sandbox port-forward svc/cmux-manager-web-metrics 18080:8080 >/dev/null 2>&1 & echo $$!); \
 	sleep 3; \
 	curl -fsS http://127.0.0.1:18080/metrics | grep -m1 '^cmxweb_build_info' | tee /tmp/cmxweb-bi.txt; \
 	kill $$pid 2>/dev/null || true; \
