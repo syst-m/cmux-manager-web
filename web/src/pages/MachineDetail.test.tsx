@@ -14,6 +14,10 @@ import { Route, Routes } from 'react-router-dom';
 import { MachineDetail } from './MachineDetail';
 import * as fx from '../test/fixtures';
 import { click, mount, res, resetStores, tableWith, text } from '../test/harness';
+// The third source: the collector allowlist grades the metric names this page asks for,
+// so the page is checked against the Go and not merely against itself (WP38's Tests note).
+import machineDetailSrc from './MachineDetail.tsx?raw';
+import collectorQueriesSrc from '../../../internal/collector/queries.go?raw';
 
 const page = (
   <Routes>
@@ -76,7 +80,7 @@ describe('MachineDetail', () => {
     expect(body).toContain('gh-token');
   });
 
-  it('shows the server-computed plan and replays the action under the probe key (B4)', async () => {
+  it('shows the server-computed plan and replays the action under the probe key, with ?confirm=true (B4)', async () => {
     const m = mount(`/machines/${fx.SESSION}`, page);
     await m.load();
     const before = m.calls.length;
@@ -101,12 +105,25 @@ describe('MachineDetail', () => {
     const probe = m.calls[before];
     const replay = m.calls[before + 1];
     expect(probe.url).toBe(`/api/v1/sessions/${fx.SESSION}/restart?dryRun=true`);
-    expect(replay.url).toBe(`/api/v1/sessions/${fx.SESSION}/restart`);
+    // The confirmed half carries ?confirm=true — without it the gate answers the replay with the
+    // plan again and the action never executes (§4.7).
+    expect(replay.url).toBe(`/api/v1/sessions/${fx.SESSION}/restart?confirm=true`);
     // §1.7 — one key per logical operation: the probe and the replay share it.
     expect(probe.headers['idempotency-key']).toBeTruthy();
     expect(replay.headers['idempotency-key']).toBe(probe.headers['idempotency-key']);
     // …and both are cookie-authenticated writes (§2.5).
     expect(replay.headers['x-cmxweb']).toBe('1');
+  });
+
+  it('asks the metrics endpoint for names the collector allowlist actually serves (WP38)', () => {
+    // The third source: a page that says session_cpu because a fixture says session_cpu
+    // proves nothing — the pair is graded against internal/collector/queries.go.
+    const asked = [...machineDetailSrc.matchAll(/s\.metric === '([^']+)'/g)].map((m) => m[1]);
+    expect(asked.length, 'the page looks up exactly two series names').toBe(2);
+    const allowed = new Set([...collectorQueriesSrc.matchAll(/Name:\s*"([^"]+)"/g)].map((m) => m[1]));
+    for (const name of asked) {
+      expect(allowed.has(name), `${name} is not in the collector allowlist`).toBe(true);
+    }
   });
 
   it('keeps the page up when a secondary read fails', async () => {

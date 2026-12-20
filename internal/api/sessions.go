@@ -1376,8 +1376,8 @@ func derefString(s *string) string {
 // the plan with ?dryRun=true, then replay to confirm") and replays the original POST gets another 428, so
 // the executed half of every gated handler is unreachable and the action can never be performed. ?confirm=true
 // closes it — the explicit marker the replay needs to mean what the message says, without making the gate
-// guess. web/src/api/client.ts does not send it yet (recorded in FOLLOW-UPS), so the SPA's confirm click on
-// a gated action still ends at the plan; the API no longer refuses to do the work once it is confirmed.
+// guess. web/src/api/client.ts sends it (WP38): the confirmed half of a gated write replays under the
+// probe's Idempotency-Key with ?confirm=true, so the SPA's confirm click on a gated action executes.
 func (r *Router) writeGate(w http.ResponseWriter, req *http.Request, plan dto.DryRunResponse, confirmRequired bool) bool {
 	if strings.EqualFold(req.URL.Query().Get("dryRun"), "true") {
 		plan.DryRun = true

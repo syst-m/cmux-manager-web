@@ -555,7 +555,8 @@ export interface TokenListResponse {
 export interface AuditActor {
   id?: string;
   username?: string;
-  via?: 'oidc' | 'local' | 'token';
+  /** openapi.yaml's enum: [oidc, local, token, none] — `none` came with WP36 (WP38 added it here). */
+  via?: 'oidc' | 'local' | 'token' | 'none';
 }
 /** `AuditEntry` — every field is optional in the spec, `actor` included. */
 export interface AuditEntry {

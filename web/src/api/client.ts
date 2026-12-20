@@ -15,6 +15,11 @@
  *   - `?dryRun=true` (§1.7): a write's 200 is `anyOf <Result> | DryRunResponse`,
  *     so every write method returns the union and callers narrow with
  *     `isDryRun()` before dereferencing.
+ *   - `?confirm=true` (§4.7): the confirmed half of a gated write. The probe and
+ *     the confirmed call share the operation's key; the caller sets
+ *     `confirm: true` on the confirmed call so the gate executes instead of
+ *     answering the plan a second time. Still a write — the `X-Cmxweb` marker
+ *     rides it whatever the query string says.
  *   - errors are one envelope; the SPA switches on `code`, never `message` (§1.3).
  */
 
@@ -201,15 +206,20 @@ export async function requestText(path: string, opts: RequestOptions = {}): Prom
  * That is caught here and replayed once with `?dryRun=true` and the same key, so
  * callers always get a real answer instead of a raw 428 — and the answer arrives
  * as the `DryRunResponse` arm, which `isDryRun()` narrows (B2/B3's bug class).
+ *
+ * §4.7 confirm: the caller's Confirm click replays the write with
+ * `confirm: true` under the probe's key. Without the flag the gate answers the
+ * replay with the plan again and the action can never execute — the 428's own
+ * message says "replay to confirm", and this is the half that means it.
  */
 async function write<R>(path: string, opts: WriteBodyOptions = {}): Promise<WriteResult<R>> {
-  const { json, query, etag, dryRun } = opts;
+  const { json, query, etag, dryRun, confirm } = opts;
   const idempotencyKey = opts.idempotencyKey ?? newIdempotencyKey();
   const send = (withDryRun: boolean) =>
     requestRaw<WriteResult<R>>(path, {
       method: opts.method ?? 'POST',
       json,
-      query: { ...(query ?? {}), ...(withDryRun ? { dryRun: true } : {}) },
+      query: { ...(query ?? {}), ...(withDryRun ? { dryRun: true } : {}), ...(confirm ? { confirm: true } : {}) },
       headers: etag ? { 'If-Match': etag } : undefined,
       idempotencyKey,
     }).then((r) => r.data);
@@ -233,6 +243,13 @@ interface WriteBodyOptions {
   idempotencyKey?: string;
   /** §1.7 — `?dryRun=true`: validate and diff, don't do the thing. */
   dryRun?: boolean;
+  /**
+   * §4.7 — `?confirm=true`: the confirmed half of a gated write. Pass it
+   * **under the same idempotencyKey as the dry-run probe** — the probe and the
+   * confirmed write are one logical operation, and the flag is what turns the
+   * gate's answer from "here is the plan, again" into the execution.
+   */
+  confirm?: boolean;
 }
 
 function wsBase(): string {
