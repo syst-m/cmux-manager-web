@@ -40,7 +40,19 @@ data:
 
     auth:
       # Precedence: CLI flag > CMXW_* env > this file > built-in default.
-      mode:            oidc        # oidc | local | token
+      #
+      # WP25's first deploy moved this from `oidc` to `both`, and the reason is a live 401 rather
+      # than a preference. In oidc mode the gate consults only OIDC-issued cookies:
+      # auth.SessionStore.Lookup calls lookupKind(r, KindOIDC), which refuses a session whose
+      # subject carries KindLocal — so the cookie POST /api/v1/login/local hands out is rejected by
+      # the very mode local_enabled is meant to back up. Verified on the deployed pod: the login
+      # answers 200 with a cmxweb_session cookie, and every app-group route then answers 401 with
+      # that same cookie. `both` is the value auth/mode.go documents for exactly this state ("once
+      # freeidp is up and the bootstrap users still exist"), and that is the state here: freeidp
+      # answers discovery while its client credential for this app is still the REPLACE-ME below, so
+      # the local path is the only credential that works today. The value set is
+      # oidc | local | token | both | off (auth.ParseMode); the comment here used to list three of five.
+      mode:            both
       local_enabled:   true        # bootstrap floor: works when freeidp is down
       oidc:
         issuer:        https://10.10.111.140
@@ -96,6 +108,19 @@ data:
 # MGMT_PASSWORD) rather than inventing a third convention. `admin-token` is optional and empty
 # until someone creates it; the bearer path is disabled while it is empty, so the app never
 # accepts `Authorization: Bearer ` against a zero-length token.
+#
+# WP25's deploy is the "someone": the live Secret in ade-sandbox carries a minted `cmxweb_…` token
+# (its sha256 is recorded in docs/deploy-log.md) while this file keeps the empty string, because
+# committing a minted credential would put a live secret in git and the render has no input for it —
+# the follow-up is a CMXW_ADMIN_TOKEN render input so `make render` can carry a seeded value.
+#
+# `users.yaml` is the roster auth.LoadSecretData reads in preference to the admin-* pair, and it is
+# the only key here that describes more than one local identity: the admin-username/admin-password
+# fallback builds exactly one user, so without this file "onboarding a friend" has no representation
+# at all. The second entry is the account WP25 created to exercise matrix G4 — role member, the role
+# that reads everything and may mutate sessions but not config, users, or audit. Values are bcrypt
+# hashes, which is what auth.Authenticate compares; the admin hash is the hash of the REPLACE-ME
+# placeholder below, so nothing here is a secret the file does not already publish.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -114,3 +139,12 @@ stringData:
   admin-password:      "REPLACE-ME"          # rotate: §11.3
   oidc-client-secret:  "REPLACE-ME"          # rotate: §11.4
   admin-token:         ""                    # optional bearer token for scripts
+  users.yaml: |
+    - username: admin
+      display_name: ADE Sandbox Admin
+      role: admin
+      password_hash: "$2a$10$I9fIlJFT3ScpPUIwtNdMKO1tFGI2E4RTr1nL1gbe.mH8jw6fgdNPS"
+    - username: friend
+      display_name: ADE Sandbox Friend
+      role: member
+      password_hash: "$2a$10$K41AAKgqaj9s00nuK0BMpexNbw6hshZv1mvkq8EZx68x4RKrJS54."

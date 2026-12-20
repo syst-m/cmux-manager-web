@@ -1,0 +1,409 @@
+# deploy-log.md — WP25: the first deploy of cmux-manager-web to ade-sandbox
+
+WP25 (wave 9). Worktree `.claude/worktrees/wp25`, branch `wp25-deploy`, built from commit
+`140462acbde261ac6090e333e7c877386fff78f7`. Deployed 2026-12-20 to `namespace/ade-sandbox` on the
+k3s cluster this box talks to (`kubectl` from the host, no docker on it).
+
+This file is the record of that deploy: the artifact, the apply order with its real output, every
+manifest change and why, the address, the login result, and what is still open. It is the first
+deploy, so it is also the file that says which parts of `docs/deployment.md` the deploy confirmed
+and which parts it contradicted.
+
+## 1. The URL
+
+```
+https://10.10.111.144/
+```
+
+The LoadBalancer address from §6.5's pool (`serv-net`, `10.10.111.128/25`). No hosts entry is
+needed to open it — the certificate carries `IP Address:10.10.111.144` in its SAN, so the address
+itself is valid. The browser will still warn about trust: the cluster's only issuer is a
+self-signed one (§5). A hosts entry becomes necessary only for the OIDC round-trip, because
+`auth.oidc.redirect_base` is `https://cmux-manager-web.ade-sandbox.svc` and that name does not
+resolve off-cluster (§7.4).
+
+In-cluster front door: `10.43.181.211` (80 → 31926, 443 → 31506). Scrape surface:
+`10.43.81.240:8080` (§6.5's split Services).
+
+## 2. The artifact
+
+| | |
+|---|---|
+| registry reference | `10.10.111.134:5000/ade-sandbox/cmux-manager-web` |
+| tag | `v0.1.0` |
+| digest (what the Deployment pins) | `sha256:5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390` |
+| built by | kaniko Job `cmxweb-kaniko-v0.1.0` in `ade-sandbox`, `nodeName: um760-1` |
+| source | the worktree's tree at `140462a`, via the `workspace-cmux-dev-0` PVC |
+| runtime base | `gcr.io/distroless/static:nonroot`, `runAsUser 65532`, `readOnlyRootFilesystem` |
+
+`make image` was not an option: there is no docker on this box, so the `make push-local` → kaniko
+path is the only build route here (§9). That path needed a new file — see §4.5.
+
+**The Dockerfile's `TODO(M2)` risk, named before it was hit.** All three digests in the Dockerfile
+(the `# syntax=docker/dockerfile:1.7@sha256:a57df69d…` frontend, `golang:1.26-alpine@sha256:ecb67f98…`,
+and the distroless runtime) are inherited from pgsql-insights and the file itself says they must be
+re-resolved against this repo's build date at M2 before being handed to Renovate. The risk is that a
+pin copied from a sibling repo is stale relative to this repo's build date, so the image builds
+against a base nobody chose for it. WP25 built with the pins as they are — kaniko resolved the OCI
+index digests for both stages without complaint — so the risk is staleness, not breakage, and it
+stays open as M2's item rather than becoming a WP25 change.
+
+## 3. Apply order, and the two passes it took
+
+`docs/deployment.md` §4 gives one order and one command. The order is
+`00-rbac → 10-config → 20-service → 30-deployment → 40-monitoring` (RBAC before the pod that needs
+it, config before the pod that mounts it, Service before the Deployment so the first pod has an
+endpoint to join, monitoring last because it owns neither).
+
+**The first pass applied the wrong files.** The first five `kubectl apply` calls ran from the primary
+checkout on `main` rather than from this worktree — the shell's working directory does not carry
+between commands, and only the first command carried the `cd`. The cluster therefore received the
+*base* manifests: no `spec.loadBalancerIP`, an image reference in tag form, and
+`route_group: "api"` in the alert rules. The second pass re-applied from the worktree with absolute
+paths in every command, and everything below is that pass:
+
+The first pass created the objects (`… created` for all nine); the output below is the second pass,
+which is the one that applied this branch's files, so every line reads `configured`:
+
+```
+$ kubectl apply -f deploy/plain-yaml/00-rbac.yaml
+serviceaccount/cmux-manager-web configured
+role.rbac.authorization.k8s.io/cmux-manager-web configured
+rolebinding.rbac.authorization.k8s.io/cmux-manager-web configured
+
+$ kubectl apply -f deploy/plain-yaml/10-config.yaml
+configmap/cmux-manager-web-config configured
+configmap/freeidp-ca configured
+secret/cmux-manager-web-auth configured
+
+$ kubectl apply -f deploy/plain-yaml/20-service.yaml
+service/cmux-manager-web configured
+service/cmux-manager-web-metrics configured
+certificate.cert-manager.io/cmux-manager-web-tls configured
+
+$ kubectl apply -f deploy/plain-yaml/30-deployment.yaml
+deployment.apps/cmux-manager-web configured
+
+$ kubectl apply -f deploy/plain-yaml/40-monitoring.yaml
+servicemonitor.monitoring.coreos.com/cmux-manager-web configured
+prometheusrule.monitoring.coreos.com/cmux-manager-web configured
+```
+
+`40-monitoring.yaml` needed no gating: the Prometheus operator CRDs are already installed in this
+cluster (the namespace's own stack runs on it), so the ServiceMonitor and PrometheusRule were
+accepted as written and the brief's "gate it if the CRDs are missing" branch did not apply.
+
+Nothing else in the namespace moved. `statefulset/cmux-dev` and `statefulset/orca-dev` were not
+deleted, scaled, or restarted, and their Services were not touched; the only pods created beyond the
+manifests were four throwaway probe pods (§4.2), all deleted afterwards. Post-deploy, the namespace
+holds `cmux-dev-0`, `orca-dev-0`, and `cmux-manager-web-694496f9fc-dl7l7`.
+
+## 4. Every manifest change, and why
+
+### 4.1 `deploy/templates/30-deployment.yaml.tmpl` — the projected token's audience
+
+The pod was in `CrashLoopBackOff` with `failed to list *v1.Pod: Unauthorized` on all seven informers.
+§1.4 prescribes `audience: api` on the projected service-account token; k3s's kube-apiserver accepts
+`https://kubernetes.default.svc.cluster.local` and `k3s`, so a token minted for `api` is correctly
+signed and still refused. The pod never synced a cache, `/readyz` stayed false, and the crash read
+like an RBAC bug from outside — but RBAC bugs answer 403 Forbidden and this was 401, which is
+authentication. The fix is to omit `audience:` so the kubelet asks the serving API server for its own
+audience, which is right on k3s and on upstream kube alike. Proven with a Go probe that replicated
+`internal/kube/client.go`'s `rest.Config`: `LIST err: Unauthorized` with the `aud:["api"]` token,
+`LIST ok` with a default-audience token.
+
+### 4.2 `deploy/templates/20-service.yaml.tmpl` — `spec.loadBalancerIP`
+
+The template rendered the address into the Certificate's SAN but not into the Service, so the address
+was documentation rather than a request. MetalLB's auto-assign gave the Service `10.10.111.144`, and
+`10.10.111.143` — the address §6.5 and `scripts/render-manifests.py` both name for this app — turned
+out to belong to `svc/pgsi` in namespace `pgsi`. A render input that the Service does not ask for can
+therefore disagree with what the cluster actually gave, which is exactly what happened on the first
+pass. The template now renders `loadBalancerIP: "__LB_IP__"` from the same value the Certificate's
+SAN uses, so the two cannot drift; k3s's MetalLB honours the field alongside its pool annotation.
+
+### 4.3 `deploy/templates/40-monitoring.yaml.tmpl` — `route_group: "api"` → `"app"`
+
+The alert rule grouped its recording rules under a `route_group` value the binary never emits;
+`internal/auth` names its groups `open`, `metrics`, and `app` (observability.md §1.1). WP22 merged
+the same one-token fix in the docs at `ec5666f`; the manifest still carried the old value, so the
+rule recorded a series that would have been empty forever. Fixed in the template and the rendered
+file. The live `/metrics` scrape now confirms all three values appear (§6.3).
+
+### 4.4 `deploy/templates/10-config.yaml.tmpl` — `auth.mode: oidc` → `both`, plus `users.yaml`
+
+Two problems, one file.
+
+*The mode.* In `oidc` mode the gate consults only OIDC-issued cookies: `auth.SessionStore.Lookup`
+calls `lookupKind(r, KindOIDC)`, which refuses a session whose subject carries `KindLocal`. So the
+cookie `POST /api/v1/login/local` issues is rejected by the very mode `local_enabled: true` is meant
+to back up — verified on the deployed pod, where the login answered 200 with a cookie and every
+app-group route then answered 401 with that same cookie. `both` is the value `auth/mode.go` documents
+for exactly this state ("once freeidp is up and the bootstrap users still exist"), and that is the
+state here (§7.2). The comment on the line also used to list three of the five values `auth.ParseMode`
+accepts; it now lists all five.
+
+*The roster.* `auth.LoadSecretData` reads `users.yaml` in preference to the `admin-username` /
+`admin-password` pair, and the pair's fallback builds exactly one user — so without `users.yaml`
+"onboarding a friend" has no representation at all. The Secret now carries a two-entry roster: the
+admin (role `admin`) and a `friend` account (role `member`), the latter created to exercise matrix
+G4. Passwords are bcrypt hashes, so the file publishes nothing the `REPLACE-ME` placeholder did not
+already.
+
+### 4.5 `deploy/kaniko-job.yaml` (new) — the build Job the API accepts
+
+`scripts/kaniko-build.sh` renders a Job with `subPath` under `volumes[].persistentVolumeClaim`,
+where it is not a valid field (it belongs on the volumeMount), so `kubectl` answers
+`strict decoding error: unknown field "spec.template.spec.volumes[1].persistentVolumeClaim.subPath"`
+and the build never starts. `deploy/kaniko-job.yaml` is that same Job with the field in the place the
+API accepts, plus two things the sibling build on this box taught: `--insecure`/`--insecure-pull`
+(the registry at `10.10.111.134:5000` is plain HTTP, and `--skip-tls-verify` does not help), and a
+4Gi memory limit (a three-stage Dockerfile OOM-kills at the 2Gi default). It also runs with
+`--cache=false`, which is not a style choice: the registry volume was at capacity
+(`Err:28`, `/dev/sda 39.3G/39.3G`) and a cache-enabled push writes a ~150 MB golang-stage layer to
+the cache repo before pushing the ~35 MB image, so the cache costs four times the artifact and is
+what runs the volume out. The script itself is not a WP25 file, so it is reported as a follow-up
+rather than fixed.
+
+## 5. The address and the certificate
+
+```
+service/cmux-manager-web           LoadBalancer  10.43.181.211  EXTERNAL-IP 10.10.111.144  80:31926/TCP,443:31506/TCP
+service/cmux-manager-web-metrics   ClusterIP     10.43.81.240                              8080/TCP
+certificate.cert-manager.io/cmux-manager-web-tls  Ready=True  → secret/cmux-manager-web-tls
+```
+
+MetalLB assigned `10.10.111.144` from `serv-net` and the Service now requests it explicitly (§4.2),
+which answers the brief's "confirm MetalLB actually assigns one": yes, and the assignment survives a
+re-apply now that the manifest asks for the address instead of only documenting it.
+
+The certificate is issued by `ClusterIssuer/freeidp-selfsigned`, the cluster's only issuer
+(`spec: {selfSigned: {}}`), with an ECDSA P-256 key and SANs
+`cmux-manager-web.ade-sandbox.svc`, `cmux-manager-web.ade-sandbox.svc.cluster.local`,
+`cmux-manager-web.ade-sandbox`, `IP Address:10.10.111.144`.
+
+The trust story is worse than §7's "every browser will say so" implies. The leaf's `Issuer` and
+`Subject` fields are **empty** — `openssl x509 -noout -subject -issuer` prints both blank — so the
+leaf cannot be chained to `CN = freeidp lab CA`, which is the subject of both `deploy/freeidp-ca.pem`
+and the `freeidp-selfsigned-ca` secret. `curl --cacert deploy/freeidp-ca.pem https://10.10.111.144/`
+fails with `SSL certificate problem: self-signed certificate` (`verify=18`) and `-k` is required.
+Every verification in this log uses `-k` and says so; a browser needs the cert-manager CA imported,
+which is a different PEM from the one the repo ships.
+
+## 6. What the deploy serves
+
+### 6.1 The probes
+
+Over the LB, with `-k`:
+
+```
+GET /healthz  HTTP/2 200  {"status":"ok"}   cache-control: no-store, etag: W/"a29ee2b15c494311"
+GET /readyz   HTTP/2 200  {"status":"ok"}   x-cmxweb-request-id: req_…
+```
+
+`/readyz` returning 200 is the informer proof: the readiness gate is the first successful list, so a
+200 means all seven informers synced against the API with the projected token (§4.1).
+
+### 6.2 The routes
+
+`auth.Default()` has 46 rows and `rawHandlers()` registers 50 patterns (the four extra are the
+`/api/v1/healthz` / `/api/v1/readyz` aliases and the two `{name}` forms the mux grammar needs). Of
+those, **29 have real handlers and 21 are `notImplemented` scaffolds**. The split, taken from the
+source and then confirmed against the running pod:
+
+Implemented: `/`, `/assets/`, `GET /healthz`, `GET /readyz`, `GET /api/v1/healthz`,
+`GET /api/v1/readyz`, `GET /metrics`, `GET /api/openapi.yaml`, `GET /login`,
+`GET /login/callback`, `POST /api/v1/login/local`, `GET /api/v1/me`, `GET /api/v1/version`,
+`GET /api/v1/sessions`, `GET /api/v1/sessions/{id}`, `GET /api/v1/users`,
+`GET /api/v1/users/{id}/tokens`, `POST /api/v1/users/{id}/tokens`,
+`DELETE /api/v1/users/{id}/tokens/{tokenId}`, `GET /api/v1/config/env`,
+`GET /api/v1/config/files`, `GET /api/v1/config/history`,
+`GET /api/v1/config/history/{revId}/diff`, `GET /api/v1/audit`, `GET /api/v1/query`,
+`GET /api/v1/query_range`, `POST /api/v1/sessions/{id}/leases`, `GET /api/v1/sessions/{id}/leases`,
+`POST /api/v1/leases/{leaseId}`.
+
+501 (`{"error":{"code":"not_implemented","message":"…: handler not implemented (M2 scaffold)"}`):
+`GET /api/v1/sessions/{id}/config`, `/connect`, `/containers`, `/drift`, `/events`, `/keys`, `/logs`,
+`/metrics`, `/stats`, `GET /api/v1/ws/exec`, `/ws/live`, `/ws/logs`,
+`POST /api/v1/sessions/{id}/keys/host:regenerate`, `/restart`, `/rollout`, `/scale`,
+`/secrets/{key}`, `PUT /api/v1/config/env/{key}`, `PUT /api/v1/config/files/{name}`,
+`PUT /api/v1/sessions/{id}/keys/authorized`, `PUT /api/v1/users/{id}/role`.
+
+Live, as the member session (§7.3) — status, content-type, first bytes:
+
+```
+GET /                                200 text/html  <!doctype html> <html lang="en" data-theme="dark">
+GET /api/v1/version                  200 application/json {"version":"v0.1.0","commit":"140462acbde261ac6090e333e7c877386fff78f7"}
+GET /api/v1/me                       200 application/json {"id":"friend","username":"friend","source":"local","sub":"friend","role":"member"}
+GET /api/v1/sessions                 200 application/json {"items":[{"id":"cmux-dev-0","runtime":"cmux","state":"running","ready":true,…
+GET /api/v1/sessions/cmux-dev-0      200 application/json {"id":"cmux-dev-0","runtime":"cmux","state":"running","ready":true,"readyContainers":1,…
+GET /api/openapi.yaml                200 application/yaml  # cmux-manager-web — OpenAPI 3.1 wire contract. …
+GET /api/v1/config/env               200 application/json {"configMap":"ade-agent-env","resourceVersion":"108291702","values":{"ANTHROPIC_BASE_URL":…
+GET /api/v1/sessions/cmux-dev/stats  501 application/json {"error":{"code":"not_implemented","message":"GET /api/v1/sessions/cmux-dev/stats: handler not implemented (M2 scaffold)"}}
+```
+
+Two details the brief's route guesses got wrong. The namespace's sessions are **pods**, so the id is
+`cmux-dev-0` and `orca-dev-0`, not `cmux-dev`: `GET /api/v1/sessions/cmux-dev` answers
+`404 {"error":{"code":"not_found","message":"no session named \"cmux-dev\""}}`. And there is no
+`/api/v1/machines` route at all — the brief names it, `auth.Default()` has no such row, and the mux's
+`/` catch-all answers it with the SPA shell.
+
+### 6.3 The metrics vocabulary
+
+`GET /metrics` on the metrics ClusterIP (`10.43.81.240:8080`, reached with `--auth-metrics=none` from
+the Deployment args) exports five of the 24 families observability.md §1.2 documents:
+
+```
+cmxweb_build_info{commit="140462acbde261ac6090e333e7c877386fff78f7",version="v0.1.0"} 1
+cmxweb_cache_objects{resource="…"}            (the seven informer types)
+cmxweb_http_requests_total{method,route_group,status_class}
+cmxweb_http_request_duration_seconds{…}
+cmxweb_auth_events_total{mode,result}
+```
+
+After the login traffic in §7, the three §1.1 groups all appear, which is what §4.3's fix was for:
+
+```
+cmxweb_http_requests_total{method="GET",route_group="app",status_class="2xx"} 13
+cmxweb_http_requests_total{method="GET",route_group="app",status_class="4xx"} 4
+cmxweb_http_requests_total{method="GET",route_group="app",status_class="5xx"} 1
+cmxweb_http_requests_total{method="GET",route_group="metrics",status_class="2xx"} 4
+cmxweb_http_requests_total{method="GET",route_group="open",status_class="2xx"} 17
+cmxweb_http_requests_total{method="POST",route_group="open",status_class="2xx"} 2
+cmxweb_http_requests_total{method="PUT",route_group="app",status_class="4xx"} 2
+
+cmxweb_auth_events_total{mode="local",result="success"} 17
+cmxweb_auth_events_total{mode="token",result="success"} 1
+cmxweb_auth_events_total{mode="token",result="denied"}  1
+```
+
+The other 19 families belong to features that are still 501 scaffolds, so their absence is the route
+table restated, not a metrics bug.
+
+## 7. The dogfood: can anyone log in
+
+### 7.1 freeidp is reachable and its discovery validates
+
+```
+$ curl --cacert deploy/freeidp-ca.pem https://10.10.111.140/.well-known/openid-configuration
+http=200 tls=0        (ssl_verify_result 0 = the committed CA verifies the chain)
+{"issuer":"https://10.10.111.140","authorization_endpoint":"https://10.10.111.140/authorize",
+ "token_endpoint":"https://10.10.111.140/token","userinfo_endpoint":"https://10.10.111.140/userinfo",
+ "jwks_uri":"https://10.10.111.140/.well-known/jwks.json", … }
+```
+
+The reported `issuer` is the IP form the config pins, so `auth.oidc.issuer` matches discovery — the
+case the config comment warns about (validating the in-cluster hostname form fails every login) does
+not apply here.
+
+### 7.2 …but freeidp does not know this client
+
+```
+$ curl --cacert deploy/freeidp-ca.pem 'https://10.10.111.140/authorize?response_type=code&client_id=cmux-manager-web&redirect_uri=…&state=wp25test&code_challenge=…&code_challenge_method=S256'
+HTTP/2 401  {"error":"invalid_client"}
+
+$ curl --cacert deploy/freeidp-ca.pem -X POST https://10.10.111.140/token \
+    -d 'grant_type=authorization_code&code=bogus&client_id=cmux-manager-web&client_secret=REPLACE-ME&…'
+http=401  {"error":"invalid_client"}
+```
+
+`invalid_client` from both endpoints means the pair `cmux-manager-web` / `REPLACE-ME` is not a
+registered client — the manifest's `oidc-client-secret` is still the §11.4 placeholder and freeidp has
+never been given a real one for this app. So `GET /login` answers 302 to an `/authorize` that rejects
+the browser at the door: **the OIDC login cannot complete for any identity, admin or friend, until the
+real secret is seeded.** That is the answer to the brief's "is freeidp reachable and does its discovery
+validate against the committed CA" (yes to both) and the reason the answer to "can a non-admin complete
+OIDC login" is not yet.
+
+### 7.3 The non-admin login, with evidence
+
+Matrix G4 asks whether a non-admin identity can complete login. It has never been exercised in a
+browser, and the browser path is currently blocked by §7.2, so the credential was exercised through
+`POST /api/v1/login/local` — which `api.md` §2.4 says authorizes identically to a cookie session, and
+which is the endpoint a non-browser client uses. The `friend` account is the one §4.4 added to the
+roster (role `member`).
+
+```
+$ curl -c jar -X POST https://10.10.111.144/api/v1/login/local \
+       -H 'content-type: application/json' --data '{"username":"friend","password":"…"}'
+http=200  {"username":"friend","role":"member"}
+set-cookie: cmxweb_session=…; Path=/; Max-Age=43200; HttpOnly; Secure; SameSite=Lax
+```
+
+With that cookie, the role gates behave exactly as §2.6 specifies:
+
+| request | result |
+|---|---|
+| `GET /api/v1/version` | 200 `{"version":"v0.1.0","commit":"140462acbde261ac6090e333e7c877386fff78f7"}` |
+| `GET /api/v1/me` | 200 `{"id":"friend","username":"friend","source":"local","sub":"friend","role":"member"}` |
+| `GET /api/v1/sessions` | 200 — the real informer list (`cmux-dev-0`, `orca-dev-0`, the manager pod) |
+| `GET /api/v1/sessions/cmux-dev-0` | 200 — detail with resources, `connect.ssh`, etag |
+| `GET /api/v1/users` | **403** `{"error":{"code":"forbidden","message":"auth: role \"member\" is insufficient, \"admin\" required"}}` |
+| `GET /api/v1/audit` | **403** same |
+| `PUT /api/v1/config/env/FOUR` (no `X-Cmxweb`) | **403** `auth: missing X-Cmxweb header on a cookie-authenticated write` (§2.5's CSRF rule) |
+| `PUT /api/v1/config/env/FOUR` with `X-Cmxweb: 1` | **403** role `member` insufficient, `admin` required |
+
+The admin session behaves the same way one level up — `{"username":"admin","role":"admin"}` at login,
+`GET /api/v1/users` then answers 200 with both users and `tokenCount` — and the bearer path was
+checked alongside it, since the Secret now carries an `admin-token`:
+
+```
+GET /api/v1/me   Authorization: Bearer <admin-token>   → 200 {"id":"admin",…,"role":"admin","tokenCount":1}
+GET /api/v1/me   Authorization: Bearer <a wrong token> → 401 {"error":{"code":"unauthenticated",…}}
+```
+
+So: **a non-admin identity does complete login and gets exactly the role its roster entry names** —
+`member`, which reads everything and may mutate sessions but not config, users, or audit. What it does
+*not* have is a browser path, and that is §7.2's missing client secret plus §4.4's mode fix, not a
+missing role.
+
+One caveat worth stating plainly: sessions live in memory (`SessionStore`, v1 has no store), so the
+rollout that followed the config change logged out every session that existed before it. That is the
+documented v1 behaviour, not a WP25 regression.
+
+## 8. Verification commands and results
+
+```
+$ golangci-lint run ./...                     # direct, not `make lint-go` (its nested $(shell …) can exit 0 on a failed lint)
+golangci-lint-exit=0                          # no findings
+
+$ make render CMXW_IMAGE=10.10.111.134:5000/ade-sandbox/cmux-manager-web \
+      CMXW_IMAGE_DIGEST=5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390 \
+      CMXW_LB_IP=10.10.111.144
+5 manifest(s); version=v0.1.0 lb_ip=10.10.111.144 image=…@sha256:5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390
+
+$ make render-check CMXW_IMAGE=… CMXW_IMAGE_DIGEST=… CMXW_LB_IP=10.10.111.144
+ok: deploy/plain-yaml matches the templates
+
+$ kubectl -n ade-sandbox rollout status deployment/cmux-manager-web --timeout=240s
+deployment "cmux-manager-web" successfully rolled out
+```
+
+`make render-check` passes **with the release inputs**. With the Makefile's own defaults it cannot:
+line 65 pins `CMXW_LB_IP ?= 10.10.111.143`, and `render-check: render` re-renders before comparing, so
+running it bare rewrites the tree to `.143` and then reports its own rewrite as a stale tree. Fixing
+that is a one-line change in WP23's Makefile (§9).
+
+## 9. Follow-ups (things WP25 found and did not do)
+
+1. **Seed the real `oidc-client-secret` from freeidp** (register `cmux-manager-web` there). Until then
+   no browser can log in through OIDC, and `auth.mode: both` is what keeps the deploy usable.
+2. **`Makefile:65` `CMXW_LB_IP ?= 10.10.111.143`** — the address belongs to `svc/pgsi`; the default
+   should be `10.10.111.144` (WP23's file).
+3. **`docs/deployment.md` §1.4's `audience: api`** on the projected token is wrong for k3s and for
+   upstream kube alike (WP22's file); §6.5's address and `render-manifests.py`'s `DEFAULT_LB_IP` name
+   the same `.143` (WP22's file too).
+4. **`scripts/kaniko-build.sh`** renders an invalid Job (`subPath` under the PVC); `deploy/kaniko-job.yaml`
+   is the working copy and the script should be fixed to match, then this file deleted.
+5. **The registry volume is at capacity** (`/dev/sda 39.3G/39.3G`, `Err:28`). Two `_uploads` directories
+   from this build were removed; the registry needs GC and a capacity plan before the next push with
+   `--cache`.
+6. **`make verify` port-forwards `svc/cmxweb`**, which no manifest in this repo creates; the Service is
+   `cmux-manager-web` (WP23's target).
+7. **No render input for `admin-token`**: the live Secret carries a minted bearer token
+   (`sha256:7cde0a6fbe27fd81…`, value not in git) while the manifest keeps the documented empty string,
+   so `kubectl apply` of the manifest alone would log the token out. A `CMXW_ADMIN_TOKEN` render input
+   would close it.
+8. **The cert-manager leaf has an empty Subject/Issuer** (§5), so nothing in the repo can verify it.
+   Either ship the cert-manager CA alongside `deploy/freeidp-ca.pem` or document that the front-door
+   certificate is unverifiable with the repo's material.

@@ -24,6 +24,21 @@
 # wart: an IP in a manifest survives neither a pool change nor a renumber. The manager
 # DISCOVERS its own address from /status/loadBalancer/ingress at startup and renders any
 # pairing address it writes into a session from that value instead of a literal.
+#
+# spec.loadBalancerIP is a separate question and WP25's first deploy is what settled it. The
+# Certificate below renders its IP SAN from CMXW_LB_IP, and §6.5 + scripts/render-manifests.py
+# both named 10.10.111.143 for this app. A LoadBalancer that only *documents* its address gets
+# whatever MetalLB's auto-assign hands out, and the first apply proved the documented address was
+# never ours to take: 10.10.111.143 belongs to svc/pgsi in namespace pgsi, so the pool gave this
+# Service 10.10.111.144 and the certificate (SAN .143) disagreed with the address (.144) before a
+# browser ever connected. Requesting the address is what makes the render input load-bearing — the
+# Service asks for the same value the Certificate is drawn from, so the two cannot drift again —
+# and it is also how §6.5's "filled from the previous release's `kubectl get svc`" rule stops being
+# a comment: the value the render takes is now the value the Service insists on.
+#
+# The field itself is deprecated upstream (its meaning varies per implementation), which is why
+# MetalLB's own annotation is the other half of the answer: the pool annotation above is what the
+# live Service carries, and k3s's MetalLB honours spec.loadBalancerIP alongside it.
 apiVersion: v1
 kind: Service
 metadata:
@@ -40,6 +55,7 @@ metadata:
     metallb.io/ip-allocated-from-pool: "serv-net"
 spec:
   type: LoadBalancer
+  loadBalancerIP: "__LB_IP__"
   selector: {app: cmux-manager-web}
   ports:
     - {name: http,  port: 80,  targetPort: http,  protocol: TCP}

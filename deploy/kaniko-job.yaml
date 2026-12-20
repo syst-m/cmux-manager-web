@@ -1,0 +1,77 @@
+# deploy/kaniko-job.yaml — the kaniko build Job for WP25's first deploy.
+#
+# Why this file exists: `make push-local` → `scripts/kaniko-build.sh` (not a WP25 file) renders a
+# Job the API refuses — `subPath` sits under `volumes[].persistentVolumeClaim`, where it is not a
+# valid field (it belongs on the volumeMount), so kubectl answers
+# `strict decoding error: unknown field "spec.template.spec.volumes[1].persistentVolumeClaim.subPath"`
+# and the target never reaches the build. This file is that same Job with the field in the place
+# the API accepts it, so the deploy has a build path while the script is fixed by its owner.
+# Two more differences from the script, both learned from the sibling repo's build on this box:
+#
+#   --insecure / --insecure-pull   10.10.111.134:5000 is plain HTTP. Without these kaniko attempts
+#                                  an HTTPS handshake that never answers ("server gave HTTP
+#                                  response to HTTPS client"); --skip-tls-verify does not help.
+#   resources 4Gi                  a three-stage Dockerfile OOM-kills at the 2Gi default; the
+#                                  sibling build needed 4Gi with --snapshot-mode=redo to finish.
+#
+# The context is the RWO workspace PVC (workspace-cmux-dev-0, this host's /home/cmux/workspace),
+# so the Job carries nodeName: um760-1 — the node the PVC is attached to. That pin is a BUILD
+# constraint and must not appear in the runtime Deployment (§6.4 has no nodeSelector).
+# Not referenced by deploy/kustomize (which lists plain-yaml/ files explicitly): a build Job is
+# not a runtime manifest, and `kubectl apply -k` must not recreate it on every roll.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cmxweb-kaniko-v0.1.0
+  namespace: ade-sandbox
+  labels:
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/name: cmux-manager-web
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/name: cmux-manager-web
+    spec:
+      restartPolicy: Never
+      nodeName: um760-1
+      containers:
+        - name: executor
+          image: gcr.io/kaniko-project/executor:v1.24.0
+          args:
+            - "--dockerfile=Dockerfile"
+            - "--context=dir:///workspace/src/git/cmux-manager-web/.claude/worktrees/wp25"
+            - "--destination=10.10.111.134:5000/ade-sandbox/cmux-manager-web:v0.1.0"
+            - "--build-arg=VERSION=v0.1.0"
+            - "--build-arg=COMMIT=140462acbde261ac6090e333e7c877386fff78f7"
+            - "--label=org.opencontainers.image.revision=140462acbde261ac6090e333e7c877386fff78f7"
+            - "--label=org.opencontainers.image.version=v0.1.0"
+            - "--insecure"
+            - "--insecure-pull"
+            # cache=false on the first push, and this is not a style choice: the registry PVC is at
+            # capacity (39.3G/39.3G) and a cache-enabled push writes a ~150 MB golang-stage layer to
+            # the cache repo before it pushes the ~35 MB image, so the cache costs four times the
+            # artifact and is what runs the volume out. See docs/deploy-log.md.
+            - "--cache=false"
+            - "--snapshot-mode=redo"
+            - "--single-snapshot"
+          env:
+            - {name: TARGETOS,   value: linux}
+            - {name: TARGETARCH, value: amd64}
+            - {name: VERSION,    value: "v0.1.0"}
+            - {name: COMMIT,     value: "140462acbde261ac6090e333e7c877386fff78f7"}
+          volumeMounts:
+            - {name: src,   mountPath: /workspace/src, readOnly: true}
+            - {name: cache, mountPath: /cache, subPath: kaniko-cache}
+          resources:
+            requests: {cpu: 500m, memory: 1Gi}
+            limits:   {cpu: "2",  memory: 4Gi}
+      volumes:
+        - name: src
+          persistentVolumeClaim: {claimName: workspace-cmux-dev-0}
+        - name: cache
+          persistentVolumeClaim: {claimName: workspace-cmux-dev-0}

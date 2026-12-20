@@ -124,7 +124,7 @@ spec:
         - alert: CmuxManagerPrometheusQueriesFailing
           expr: |
             sum(rate(cmxweb_prometheus_query_errors_total[10m]))
-              / sum(rate(cmxweb_http_requests_total{route_group="api"}[10m])) > 0.5
+              / sum(rate(cmxweb_http_requests_total{route_group="app"}[10m])) > 0.5
           for: 10m
           labels: {severity: warning}
           annotations:
