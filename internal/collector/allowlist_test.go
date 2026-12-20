@@ -289,6 +289,67 @@ func TestAllowlistRejectsRenderedLookalikes(t *testing.T) {
 	}
 }
 
+// TestValidateNamedRejects is §11.2's half applied to the *named* path, and it is the mutation the
+// reviewer's stub found: `ValidateNamed` with its whole body replaced by `return nil` left the entire
+// suite green. The accept direction is covered (TestAllowlistRenderThenValidate) and Validate's
+// reject direction is covered (above) — this is the gate the named path actually runs on, refusing a
+// query whose *name* is not on the table.
+//
+// It has to hand over a RenderedQuery a caller assembled. Driving it through QueryNamed cannot reach
+// it: named.go renders first, and Render refuses an unknown name before ValidateNamed is ever
+// called — which is exactly why TestNamedUnknownName passes with the gate stubbed open. So the
+// byName check at allowlist.go has one test behind it and it is this one.
+func TestValidateNamedRejects(t *testing.T) {
+	list := DefaultAllowlist()
+
+	rejects := []struct {
+		why string
+		q   RenderedQuery
+	}{
+		{"a name that is not on the list at all", RenderedQuery{Name: "not_a_name", Expr: `up`}},
+		{"no name", RenderedQuery{Name: "", Expr: `up`}},
+		{"a listed name and no expression — what an empty render looks like", RenderedQuery{Name: "session_ready"}},
+		// The row that separates the two gates: a listed query's own text under a name that is not on
+		// the list. Validate admits the text (it is a template, and byExpr holds templates);
+		// ValidateNamed must refuse it, because identity is what the named path is checked on.
+		{"a name off the list carrying a listed query's own text",
+			RenderedQuery{Name: "build_info_renamed", Expr: tmplOf("build_info")}},
+		{"a name off the list carrying an oversized expression",
+			RenderedQuery{Name: "not_a_name", Expr: strings.Repeat("up", 2049)}},
+	}
+	for _, r := range rejects {
+		if err := list.ValidateNamed(r.q); !IsAllowlisted(err) {
+			t.Errorf("ValidateNamed(%q under name %q) — %s: %v, want the allowlist sentinel",
+				truncate(r.q.Expr, 48), r.q.Name, r.why, err)
+		}
+	}
+
+	// The structural half behind the named gate, with a *listed* name so membership cannot be what is
+	// being exercised. Without this a mutant that keeps the byName check and drops validateExpr — the
+	// obvious refinement of the stub above — survives both tables.
+	structural := []RenderedQuery{
+		{Name: "session_ready", Expr: strings.Repeat("x", 4097)}, // over the cap
+		{Name: "session_ready", Expr: `up; rate(x[5m])`},         // a statement separator
+		{Name: "session_ready", Expr: `sum(rate(`},               // unbalanced
+	}
+	for _, q := range structural {
+		if err := list.ValidateNamed(q); err == nil {
+			t.Errorf("ValidateNamed(%q under name %q) passed: validateExpr is not running behind the named gate",
+				truncate(q.Expr, 48), q.Name)
+		}
+	}
+
+	// The control: a name on the list with a rendered expression still passes. Without it the table
+	// above could pass on a gate that refuses everything.
+	rendered, err := list.Render("session_ready", "ade-sandbox", "cmux-dev-0")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if err := list.ValidateNamed(rendered); err != nil {
+		t.Errorf("ValidateNamed(Render(session_ready)): %v, want the named path's own legal query", err)
+	}
+}
+
 // tmplOf renders a table entry with benign arguments — the template syntax survives, so the
 // fixtures elsewhere can quote the raw form.
 func tmplOf(name string) string {
