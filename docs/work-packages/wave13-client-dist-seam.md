@@ -17,10 +17,13 @@ merged:
    action could plan forever and never execute). The client half is still open — the SPA's confirm
    click on a gated action still ends at the plan even though the same click on the same endpoint now
    executes. The user presses Confirm and nothing happens, forever.
-2. **Metric-name mismatch.** `web/src/api/client.ts` and `web/src/components/MachineDetail.tsx` ask for
-   `cpu` and `memory`; the endpoints expose `session_cpu` and `session_memory`, and no network or disk
-   metric exists at all. The metrics panel on the machine page is asking the API for names it will never
-   serve.
+2. **Metric-name mismatch.** The machine page asks for `cpu` and `memory`; the endpoints expose
+   `session_cpu` and `session_memory`, and no network or disk metric exists at all. The metrics panel is
+   asking the API for names it will never serve. *(Corrected after the merge: the wrong literals were in
+   `MachineDetail.tsx` and `web/src/test/fixtures.ts`, not in `client.ts` — `client.ts` takes the metric
+   name as a parameter and never hardcodes one, so the fixture and the page agreeing on the wrong pair
+   is the whole of it. The new test grades the page's names against `internal/collector/queries.go` so
+   neither can vouch for the other.)*
 
 ## When this runs
 
@@ -36,7 +39,10 @@ merged:
 
 - `web/src/api/client.ts` — hand-maintained (not tool-generated): every method spells its URL out in
   full, so this file *is* the endpoint index the SPA builds against
-- `web/src/components/MachineDetail.tsx` — the metric names it requests
+- `web/src/pages/MachineDetail.tsx` — the metric names it requests. *(Corrected after the merge: this
+  file named `web/src/components/MachineDetail.tsx` here and in "What this is", and that path does not
+  exist — `components/` has `MachineCard.tsx`, the page is in `pages/`. WP38 edited the real path and
+  reported the discrepancy rather than creating a second file; see the branch record.)*
 - `web/dist/**` — rebuild and commit. **Repo rule 7: `web/dist` is committed so the Dockerfile and CI
   need no Node toolchain.**
 - The e2e specs your change breaks. Most likely `e2e/journeys/04-machine-detail.spec.ts`,

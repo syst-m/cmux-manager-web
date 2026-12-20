@@ -25,6 +25,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp36-audit-actor` | `7076f74` | `76349ca` |
 | `wp39-ws-error-shape` | `74071c0` | `413c1ff` |
 | `wp37-allowlist-render` | `6c06a59` | `7a2485e` |
+| `wp38-client-dist-seam` | `7b0ba6d` | `947eaca` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -50,6 +51,16 @@ reject direction had nothing behind it. `TestNamedUnknownName` grades `Render`, 
 `6c06a59` adds `TestValidateNamedRejects`, which hands the gate a `RenderedQuery` a caller
 assembled — the only way in. The tip recorded above is the second commit, so the verification of the
 first still names a real object.
+
+`wp38-client-dist-seam` carries one accepted scope deviation and one error in the package file itself.
+The deviation is `internal/api/sessions.go`: on neither the owned list nor the do-not-touch list, and
+the change is two comment lines. The `writeGate` doc block said "web/src/api/client.ts does not send
+it yet (recorded in FOLLOW-UPS)" and shipping the client fix without editing that sentence would have
+left the source describing a state it had just ended. The agent flagged the file rather than editing it
+silently, which is what the deviation clause is for. The package-file error is mine: it names
+`web/src/components/MachineDetail.tsx`, twice, and that file does not exist — the page is
+`web/src/pages/MachineDetail.tsx`. The agent edited the real path and reported the discrepancy instead
+of creating a second file beside the first; the package file is corrected now.
 
 `wp28-api-readpath` carries one orchestrator-authored resolution rather than a follow-on commit.
 `internal/api/stubs_test.go` conflicted because WP28 and WP29 deleted rows from opposite bases:
