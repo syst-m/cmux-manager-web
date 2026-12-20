@@ -212,7 +212,19 @@ func stripCustomMethod(path string) string {
 // Lookup returns the row a request matched. The bool is false for a path the table does not
 // describe, which is a 404 and not an auth decision; the table's completeness is enforced at
 // startup by Register, so false here means the mux and the table disagree.
+//
+// It takes two passes, because the mux does: the first answers the rows as written, and the
+// second gives the `/` row the catch-all role ServeMux already gives it (F-02). A deep link the
+// client routes on its own — /machines/x, /settings — is served by the pattern `/`'s handler, and
+// without the second pass Lookup misses, AuthenticateGroup answers RouteError, and the gate hands
+// an unauthenticated request straight to handleSPA: `/` gated, `/machines/x` not. So a miss under
+// a top-level segment that no row claims resolves to the root row. A miss under a *claimed*
+// segment (/api/v1/typo, /healthz/x, /api/v1/sessions/a/b) stays a miss: that path can only have
+// been an endpoint, and RouteError is still the routing answer that turns the mux's hit on `/`
+// into handleSPA's JSON 404.
 func (t Table) Lookup(method, path string) (Route, bool) {
+	// First pass: the rows as written. matchPath's `len > 1` guard keeps the `/` row from
+	// answering anything here — that is what stops it from taking /api/v1/version's role with it.
 	for _, r := range t {
 		if r.Method != "" && !strings.EqualFold(r.Method, method) {
 			continue
@@ -221,7 +233,42 @@ func (t Table) Lookup(method, path string) (Route, bool) {
 			return r, true
 		}
 	}
-	return Route{}, false
+	// Second pass: the root row, if the table has one (it does; a table built without it keeps
+	// Lookup's old shape). Build the claimed top-level segment set on the way.
+	var root Route
+	haveRoot := false
+	claimed := make(map[string]bool)
+	for _, r := range t {
+		// No method filter here: a segment is claimed by the table no matter which verb owns its
+		// row, and "PROPFIND /healthz" resolving to the shell row would be the same bypass with a
+		// different verb. Only the root row itself answers the request's method — which it always
+		// does, being the table's one method-less `/` row.
+		p := muxPath(r.Path)
+		if p == "/" {
+			root, haveRoot = r, true
+		}
+		if seg := firstSegment(p); seg != "" {
+			claimed[seg] = true
+		}
+	}
+	if !haveRoot {
+		return Route{}, false
+	}
+	if seg := firstSegment(path); seg != "" && claimed[seg] {
+		return Route{}, false
+	}
+	return root, true
+}
+
+// firstSegment is the path's first non-empty segment: "/assets/" → "assets", "/api/v1/x" → "api",
+// "/" → "". It is both sides of Lookup's claimed-set test — applied to a row's path to build the
+// set, applied to a request path to ask whether any row claims it.
+func firstSegment(path string) string {
+	seg := strings.TrimPrefix(path, "/")
+	if i := strings.IndexByte(seg, '/'); i >= 0 {
+		seg = seg[:i]
+	}
+	return seg
 }
 
 // GroupFor returns the group a request matched; it is Lookup's one-word form for callers that only
@@ -252,7 +299,9 @@ func matchPath(pattern, path string) bool {
 		// catch-all, but the table's `/` row is the SPA shell, and letting it match
 		// /api/v1/version would make Lookup answer the shell's row (no role) for an endpoint that has
 		// its own row and its own role. The mux still routes those paths — to `/`, whose handler
-		// answers them — and auth.RouteError is what turns that into a 404 instead of a 500.
+		// answers them — and auth.RouteError is what turns that into a 404 instead of a 500. Lookup
+		// restores the catch-all in its second pass, which is what makes deep links (/machines/x)
+		// resolve to the shell row while /api/v1/typo under a claimed segment stays a miss.
 		return len(pattern) > 1 && strings.HasPrefix(path, pattern)
 	}
 	ps := strings.Split(strings.Trim(pattern, "/"), "/")

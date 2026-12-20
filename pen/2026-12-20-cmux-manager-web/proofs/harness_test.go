@@ -973,7 +973,11 @@ func TestEvidence_AuthTableAndSessionKindChecks(t *testing.T) {
 		{"GET", "/api/v1/sessions/cmux-dev/extra", "", "", false},
 		{"POST", "/healthz", "", "", false}, // method-constrained rows do not match other verbs
 		{"DELETE", "/api/v1/version", "", "", false},
-		{"GET", "/secrets", "", "", false},
+		// "/secrets" used to be pinned here as not-found. It was the F-02 bypass the penetration
+		// pass recorded and this row froze: a path under no claimed top-level segment resolves to
+		// the `/` row as of WP41 item 5, gated as the shell is — Lookup's second pass. The row
+		// now pins the fixed behaviour instead of the bug.
+		{"GET", "/secrets", auth.GroupApp, "", true},
 		{"GET", "/api/v1/config/history", auth.GroupApp, auth.RoleAdmin, true},
 	}
 	for _, tc := range cases {

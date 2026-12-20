@@ -292,6 +292,42 @@ func TestTableLookupRootRowDoesNotSwallowTheAPI(t *testing.T) {
 	}
 }
 
+func TestTableLookupDeepLinksResolveToTheRootRow(t *testing.T) {
+	// F-02, the auth half. Lookup answers the mux: a path the mux routes to `/` — a client-side
+	// route the SPA resolves itself — resolves to the `/` row, gated as GroupApp like the shell it
+	// comes from. Without it, Lookup missed, AuthenticateGroup answered RouteError, and the gate
+	// handed an anonymous deep link straight to handleSPA.
+	table := Default()
+	for _, p := range []string{"/machines", "/machines/sess-1", "/settings", "/deep/nested/link"} {
+		r, ok := table.Lookup(http.MethodGet, p)
+		if !ok || r.Path != "/" {
+			t.Errorf("Lookup(GET, %q) = %+v, ok=%v, want the SPA shell row", p, r, ok)
+			continue
+		}
+		if r.Group != GroupApp {
+			t.Errorf("Lookup(GET, %q).Group = %q, want app (the shell row's group)", p, r.Group)
+		}
+		if r.Role != "" {
+			t.Errorf("Lookup(GET, %q).Role = %q, want none (the shell row carries no role)", p, r.Role)
+		}
+	}
+	// Any verb: the root row is method-less, so a deep link is gated whatever it arrives as.
+	if _, ok := table.Lookup(http.MethodHead, "/machines/sess-1"); !ok {
+		t.Error(`Lookup(HEAD, "/machines/sess-1") = not found, want the method-less shell row`)
+	}
+	// The claimed-segment half: a miss under a top-level segment some row claims can only have been
+	// an endpoint, and stays RouteError — the same paths TestTableLookupMethodRules pins, re-asked
+	// as the deep-link test's contrast, plus the PROPFIND case where no row claims anything.
+	for _, p := range []string{"/api/v1/definitely-not-a-route", "/api/v1/sessions/a/b", "/healthz/x", "/metrics/x"} {
+		if r, ok := table.Lookup(http.MethodGet, p); ok {
+			t.Errorf("Lookup(GET, %q) = %+v, want not found (a claimed segment's typo is a routing answer)", p, r)
+		}
+	}
+	if _, ok := table.Lookup("PROPFIND", "/healthz"); ok {
+		t.Error(`Lookup("PROPFIND", "/healthz") = found, want not found (healthz is claimed by the table even under a verb no row answers)`)
+	}
+}
+
 func TestTableGroupFor(t *testing.T) {
 	table := Default()
 	for _, tc := range []struct {
