@@ -19,6 +19,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp29-ws-kube` | `ca44a08` | `d613075` |
 | `wp32-secrets-informer` | `6855581` | `8b9aeeb` |
 | `wp33-e2e-components` | `e1c51f9` | `e2d0f7c` |
+| `wp28-api-readpath` | `26bdf61` | `6d7886e` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -29,3 +30,11 @@ default and F-07's structural auditing each broke a file the brief put on the do
 (`cmd/cmxweb/config.go`, `e2e/fixtures/kube.json`, `e2e/journeys/09-audit.spec.ts`). Both are
 recorded as instructed deviations in [wave10-pen-remediation.md](wave10-pen-remediation.md) and
 the decision log, not folded into the agent's own commit.
+
+`wp28-api-readpath` carries one orchestrator-authored resolution rather than a follow-on commit.
+`internal/api/stubs_test.go` conflicted because WP28 and WP29 deleted rows from opposite bases:
+WP28 branched from `9718174`, before WP29's merge, so its copy still carried the three `/ws/*` rows
+main had already removed, while main still carried the 18 rows WP28 had implemented. The base table
+had 23 rows, the two packages implemented 21 of them between them, and the two survivors are the
+query routes. The reasoning is in the merge message; the case it is the worked example for the
+ownership rule's claim that a shared table is a seam and needs one owner.

@@ -164,7 +164,11 @@ plus F-01's JWKS half and the contract deltas WP27 reported but never recorded.
 **Merge status:** WP31 (`a16e1c1`, tip `d5ed751`), WP30 (`6b6a479`, tip `f76947a`) plus its
 client-secret follow-on (`1476dbc`), and WP29 (`d613075`, tip `ca44a08`) are merged — each verified
 on the branch and on the merged result, not off its report; see
-[merged-branches](merged-branches.md). **WP28 is the only package still running.**
+[merged-branches](merged-branches.md). **WP28 (`6d7886e`, tip `26bdf61`) is the last to land, and wave
+11 is closed.** Its merge is the one the wave's whole partition was arranged around: `stubs_test.go`
+conflicted because WP28 and WP29 each deleted rows from the same table on opposite bases, and the
+resolution is the union — two rows left, `query` and `query_range`. The merge also turned up the wave's
+only cross-package break, recorded in the queued list below and fixed in the same session.
 
 The seams and their single owners, and one that forced a merge:
 
@@ -219,8 +223,18 @@ Still queued for this wave, in dependency order:
 - **The contract/client/dist/e2e seam** for the endpoints WP28 and WP29 make real: `api/openapi.yaml`
   deltas, the generated client, the committed `web/dist/`, and the e2e journeys that currently assert
   501s for routes that no longer return them.
-- **`stubs_test.go` union** — WP29 deleted the three `/ws/*` rows from a table WP28 owns, and WP28
-  will delete its own 18 rows from the same base. The resolution is the union, not either side.
+- **`stubs_test.go` union** — done at the merge. The base table had 23 rows; WP28 deleted 18 and
+  WP29 deleted the three `/ws/*` rows from the same base, so the union leaves two (`query`,
+  `query_range`). The resolution also corrects WP28's own header comment, which still listed the
+  three ws streams as pending WP29 because its copy predates that merge.
+- **Spec 13's three pinned 501s** — found by running `make e2e` on the merged tree, not on either
+  branch. `13-confirm-dialog.spec.ts` (WP33) asserted that `sessions/{name}/restart` and
+  `secrets/{key}:reveal` answer 501, and that the dialog therefore renders its `Plan unavailable —`
+  arm; WP28 implemented both, so three of its tests failed with `Expected: 501, Received: 200` and a
+  missing `.hint`. Spec 08 was in WP28's own rewrite list and moved with the code; spec 13 was
+  WP33's, and WP28 had no brief reason to touch it. This is the class of break file ownership cannot
+  prevent — two packages sharing no file, breaking each other through a response body one of them
+  changed — and it is why the gate runs on the merge rather than on the branch.
 - **`Chip` / `Drawer` / `SegmentedBar`: wire them in, or delete them.** All three are specified in
   `docs/design.md` (§290, §292, §297) and named in its `components.html` variant sheet at `:363`;
   all three are implemented and unit-tested; none is imported by any page. `SegmentedBar`'s class
