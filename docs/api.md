@@ -21,6 +21,10 @@ UI gating: [ux](ux.md) — none restated here. **`verified`** = observed on the 
   truth**: the CI gate **`openapi-check`** regenerates the SPA client from it and fails on
   drift, so a handler and the spec cannot disagree at merge time. Handlers: `internal/api`,
   DTOs: `internal/api/dto`.
+- **Request body cap:** a request body is read to at most **1 MiB**. The spec previously stated no
+  cap, which left the shape of the failure to the handler: an unbounded read on a `PUT` body turns a
+  1 GB request into a 1 GB allocation on a single-replica pod. Over the cap the body is not
+  decodable, so the endpoint answers 400 `invalid_request` (§1.3) rather than consuming the body.
 - **Versioning:** additive within v1 (new optional fields, endpoints, enum values); removal or
   semantic change requires `/api/v2` as a new prefix, never a header.
 
@@ -49,6 +53,7 @@ fingerprint, not the value (§12.3).
 
 | code | HTTP | Meaning |
 |---|---|---|
+| `invalid_request` | 400 | Malformed, empty, or oversized body, or a bad query parameter (§1.1's cap, §2.2's callback) |
 | `unauthenticated` | 401 | No/invalid credentials (§2.6) |
 | `forbidden` | 403 | Authenticated, insufficient role |
 | `not_found` / `session_not_found` | 404 | Unknown resource |
@@ -57,7 +62,49 @@ fingerprint, not the value (§12.3).
 | `rate_limited` | 429 | §14 |
 | `dry_run_required` | 428 | Mutating call refused without explicit confirmation |
 | `metrics_unavailable` | 503 | Proxy itself broken — only `/api/v1/query*` (§11.3) |
-| `internal` | 500 | Catch-all |
+| `internal` | 500 | Catch-all — see the message rule below |
+| `not_implemented` | 501 | Declared route with no handler body yet (the M2 scaffold marker) |
+
+`invalid_request` and `not_implemented` were missing from this table until WP31 while the handlers
+emitted both — `invalid_request` being by count the most-emitted code in `internal/api`. The 501
+code was a known gap: `internal/api/response.go` flagged that "the spec has no concept of an
+unimplemented endpoint, because the spec describes the finished product" and recorded the omission
+rather than dressing the stub up as `internal`. It is recorded here now.
+
+The 404 row carries two spellings and the handlers use one of them. Every 404 the code writes —
+including an unknown session — goes through the shared `notFound` helper and emits `not_found`;
+`session_not_found` appears in the spec's per-path 404 descriptions and nowhere in the Go source.
+Which of the two is intended is unresolved and filed as a follow-up rather than guessed here: the
+spec's session paths say `session_not_found`, the code says `not_found`, and this row has always
+listed both, so narrowing it to either one is a decision the next wave should make once and then
+apply to all ten session-path descriptions at once.
+
+**The 500 message is fixed.** A 500's `message` is the string `"internal error"`, full stop, and the
+underlying error is written to the server log under the `requestId` this body already quotes. It used
+to pass any error's text through verbatim, so a kube cache miss naming informer paths or a collector
+failure naming the upstream Prometheus URL handed a read-only caller the server's internal topology —
+a class of failure the caller cannot act on, from a caller that may not be allowed to know it. The
+auth classes (401/403/404) still pass their text through, because those are the messages a caller can
+do something with ("token expired", "no such session").
+
+#### 1.3.1 The `X-Cmxweb-Request-Id` response header
+
+The `requestId` above is not only in the error body. The router mints one per request, before routing
+is decided, and echoes it as the **`X-Cmxweb-Request-Id`** response header on every response it
+writes — 200, 302, 304, 401, 500 — so a call that *succeeded* is correlatable with the audit log and
+the app log too, which the body-only spelling could not do. The spec declares it once, as
+`components.headers.RequestID`.
+
+- **Minted shape:** `req_` plus 8 hex characters (`req_01JH2Z7C`). It is an id, not a token — nothing
+  authorises with it.
+- **A client may supply its own**, and have it echoed, so a script can correlate its own call. That is
+  honoured only when the value is **at most 64 bytes** and is a valid HTTP header field value
+  (RFC 9110's field-value grammar). 64 bytes admits any UUID or hex form with room to spare.
+- **Anything else is replaced, not echoed.** A longer value, or one carrying CR/LF or any octet a
+  header field cannot hold, is discarded and a fresh id minted. Echoing a client-supplied value
+  verbatim let any caller put arbitrary content — response splitting via CR/LF on a lax server,
+  megabyte-long values — into a response header that the client's own next request could bounce back.
+  The rule makes the echo path symmetric: what comes back out is always a well-formed request id.
 
 ### 1.4 Pagination
 
@@ -156,6 +203,34 @@ Three deliberate details:
   prefers the CRD — reviewable in git; dynamic registration is the fallback. The `client_id` is
   config (`--oidc-client-id`), not code.
 
+#### 2.2.1 The `returnTo` parameter
+
+§2.6's 401 row says the SPA's behaviour on a 401 is "Redirect `/login`, **remember intended path**".
+The parameter that carries that path is `GET /login`'s **`returnTo`**, and the callback's `Location` is
+whatever it held. The spec declared `GET /login` with `parameters: []` for three waves while the
+handler read the query parameter and stored it verbatim — so the value that aims the entire flow, and
+that the callback then redirects the browser and its new session cookie to, existed in the code and not
+in the contract.
+
+It is now declared, with the validation the handler applies to it. The rule is a **whitelist**, and the
+value is never rejected — it is redirected home:
+
+| Input | Result |
+|---|---|
+| empty or omitted | `/` |
+| does not start with `/` (`evil.example/x`) | `/` — not root-relative, so no scheme test is needed |
+| `//host` (protocol-relative) | `/` — `//host/x` is a scheme-relative URL to *another* host |
+| contains a backslash | `/` — browsers treat `\` as `/`, so `\evil.example` is a different origin |
+| contains a control character or DEL | `/` |
+| a path in the auth route table (with `{…}` and trailing `*` as wildcards) | the value itself |
+| anything else | `/` |
+
+The last two rows are the conservative half of the trade. Because the whitelist is the auth route
+table, an **SPA deep link** (`/sessions`, `/settings`) is not in it, so a `returnTo` naming one lands
+on `/` rather than on the deep link. Widening the set to the SPA's own routes is a follow-up if the
+SPA starts sending `returnTo`; the security property — the callback can only ever redirect to a path
+this binary serves — is what the table buys, and it costs deep links to get it.
+
 ### 2.3 Login: local credentials (bootstrap/fallback)
 
 Secret `cmux-manager-web-credentials` (**assumed** name) holds local users with bcrypt hashes
@@ -163,6 +238,20 @@ and roles — the always-working floor: freeidp down, wrong CA bundle, mid-`/reg
 still works. `POST /api/v1/login/local` with `{"username": "alice", "password": "…"}`; failed
 attempts are rate-limited per (username, IP) (§14). The two sources merge into one users table
 from v1.1; in v1 roles resolve per request from the Secret / freeidp group claim.
+
+Responses: **200** `LoginResult` (the credential's own summary — `username`, `role` — plus the
+`cmxweb_session` cookie in the same response, which is what lets a non-browser client confirm which
+identity it got); **400** `invalid_request` for a body that is empty, over §1.1's cap, or not the
+declared JSON; **401** for bad credentials; **429** `rate_limited` from the limiter below; **501**
+`not_implemented` when no session store is configured.
+
+**Which IP the rate-limit key uses.** The key is the lowercased username plus the client address. The
+address is the *peer* address; `X-Forwarded-For` is consulted only when the direct peer is inside a
+configured trusted-proxy CIDR, and with no proxies configured it is **never** trusted. Trusting the
+header unconditionally made the key per-request — a caller could send a different `X-Forwarded-For` on
+every attempt and so draw the bucket of the account it was attacking without ever filling its own.
+Behind a proxy, the first `X-Forwarded-For` entry is used; the client chooses that header, so it is
+only meaningful when the peer that appended it is one we believe.
 
 ### 2.4 API tokens (scripts)
 
@@ -272,6 +361,23 @@ Params: `filter` (repeatable: `runtime=cmux`, `state=running`, `drift=true`), `s
 
 `connect` is inlined in the list deliberately — the Connect panel on the list page costs zero
 extra requests. Full detail (conditions, volumes, full resources) is only on `/sessions/{id}`.
+
+**Both halves of `connect` are validated before they are put in the response.** They are cluster data
+the API server hands back and the list writes straight back out, so a forged value would be echoed at
+every reader of the list. A pod whose address does not parse gets no `ssh` endpoint rather than an
+endpoint built from whatever string the cache held, and the `ws` URL is built only from a name and a
+namespace that are both in the DNS-label character set — a name carrying a `;`, a quote or a space
+would otherwise reshape the host every caller renders. A value that fails validation drops that half
+of the pair, exactly as an absent address already made it null; the pair itself stays optional.
+
+**`runtime` is `cmux` or `orca`, and can be `""`.** It is read from the pod's `app.kubernetes.io/name`
+label's leading segment (the container image is the fallback only for a pod with no name label at all).
+Two cases the classifier used to leave open are now settled: the name is case-folded first, so
+`CMUX-x` classifies as `cmux` rather than being rejected — a runtime label differing from its lowercase
+twin only in case is a typo of it, not a different machine — and the manager's own pod is excluded by
+*prefix*, so `cmux-manager-web-2` is the manager and not a cmux machine an ssh endpoint gets offered
+to. A pod that classifies as neither carries `""`; the field is required, so an unclassified pod is an
+empty string rather than an absent field.
 
 ### 4.2 `GET /api/v1/sessions/{id}` — detail [v1]
 
@@ -810,6 +916,14 @@ Buckets are keyed by **subject** — the cookie session's user or the Bearer tok
 token gets its own buckets, so a script cannot drain a human's budget and neither can be
 drained to hide the other's abuse. Exceeding any limit is 429 `rate_limited` with
 `Retry-After` (§1.3).
+
+> **Contract vs code, recorded by WP31.** `Retry-After` is what the contract promises on a 429 and the
+> handlers do not currently send it — the only 429 the code reaches today is `POST /api/v1/login/local`'s
+> (§2.3), and that path writes the error envelope without the header. The spec is the document at fault
+> here only in the sense that it is right and the code is behind it: a 429 without `Retry-After` tells a
+> client to back off without saying for how long, which is the half of the response the header exists to
+> carry. Filed as a Go fix rather than a spec edit — deleting the promise would be the wrong way to
+> reconcile the two.
 
 | Surface | Limit (default) | Why this limit |
 |---|---|---|
