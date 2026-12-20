@@ -20,8 +20,11 @@
 #   E2E_PORT        the HTTP port cmxweb listens on (default 8090; must be free)
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
 #   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way)
-#   E2E_CHECK_ONLY=1 run the leaked-process check (§0) and exit — start nothing, build nothing
-#   E2E_KILL_LEAKED=1 kill leaked processes the check finds, instead of only reporting them
+#   E2E_CHECK_ONLY=1 run the leaked-process check (§0) and exit — start nothing, build nothing.
+#       Report-only: killing under --check-only would turn a question into an action.
+#   E2E_KILL_LEAKED=0 report the leaked processes of *this* checkout instead of killing them
+#       (default 1 — see §0; `make e2e` always builds its own server, so a server from this checkout
+#       that outlived a finished run is a leak, and the check is now scoped to this checkout's paths)
 
 set -euo pipefail
 # Monitor mode, and it is the leak fix, not a cosmetic flag.
@@ -74,13 +77,33 @@ fail() {
 # makes a leak diagnosable from the log alone: the command line carries the checkout path the server
 # was started from, so a server from a worktree that no longer exists names itself.
 #
-# Report-only by default. A server on the port is not always a leak — Playwright's
-# `reuseExistingServer: !CI` makes a warm local server the *intended* state, and killing it here would
-# break the fast path the config documents. `E2E_KILL_LEAKED=1` opts in to killing what it finds, and
-# `E2E_CHECK_ONLY=1` runs this and nothing else, which is the one command an agent asks when it wants
-# the answer without starting anything.
+# The pattern is scoped to *this* checkout (WP43). `pgrep -f` matches the whole command line, so
+# `[b]in/cmxweb serve` matched every checkout's e2e server and every recipe shell whose argv contained
+# the pattern: a sibling worktree's server showed up as a leak in this run's log. The bracket trick
+# only keeps the script from matching *itself* — it says nothing about which tree the match came from.
+#
+# The scoping is done on argv *tokens*, not on a substring of the command line. `pgrep -a` prints
+# "pid argv…", so the fields below are the command line's own words: a leak is a process whose argv
+# has this ROOT's binary at $2 (with `serve` at $3) or this ROOT's fake API at $3 under `node`. A
+# whole-line match cannot make that distinction, and the difference is not hypothetical — the first
+# version of this check asked whether the line *contained* the path, and `make e2e`'s own wrapper
+# shell carries the entire expanded recipe text in its argv (the preflight's pgrep pattern is one of
+# the things in it). That wrapper is the run's own grandparent, so the check killed the process that
+# was invoking it: `make: *** [e2e] Terminated`, after every test had already passed. A path prefix
+# is not identity; `$cmux-manager-web/bin/cmxweb` must not read as a match for
+# `$cmux-manager-web-wp43-e2e-logs/bin/cmxweb`, and a mention must not read as an exec.
+#
+# Killing is the default now that `make e2e` always builds its own server (3f54d53 kills this
+# checkout's leftovers by absolute path before it runs, and that loop matches cmxweb only — the node
+# process is this check's to clean). A server from this checkout that survived a finished run is a
+# leak worth killing; one from another checkout is not yours to kill, so it is never matched.
+# `E2E_KILL_LEAKED=0` restores report-only for the case where a warm server is the *intended* state —
+# Playwright's `reuseExistingServer` fast path — and `E2E_CHECK_ONLY=1` always reports only, since a
+# check that answers a question should not also act on it.
 leaked_pids() {
-  pgrep -a -f '[b]in/cmxweb serve|[f]ake-kube-api\.mjs' 2>/dev/null || true
+  pgrep -a -f 'cmxweb serve|fake-kube-api\.mjs' 2>/dev/null | awk -v root="$ROOT" '
+    ($2 == root "/bin/cmxweb" && $3 == "serve") || ($2 == "node" && $3 == root "/e2e/fake-kube-api.mjs")
+  ' || true
 }
 LEAKED="$(leaked_pids)"
 if [ -n "$LEAKED" ]; then
@@ -88,11 +111,15 @@ if [ -n "$LEAKED" ]; then
     [ -n "$line" ] || continue
     printf 'e2e/server: LEAKED from an earlier run: %s\n' "$line" >&2
   done <<<"$LEAKED"
-  if [ "${E2E_KILL_LEAKED:-0}" = "1" ]; then
+  if [ "${E2E_CHECK_ONLY:-0}" = "1" ]; then
+    printf 'e2e/server: reported only (E2E_CHECK_ONLY=1)\n' >&2
+  elif [ "${E2E_KILL_LEAKED:-1}" = "1" ]; then
     while read -r pid _rest; do
       [ -n "$pid" ] && { kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; }
     done <<<"$LEAKED"
-    printf 'e2e/server: killed the leaked processes above (E2E_KILL_LEAKED=1)\n' >&2
+    printf 'e2e/server: killed the leaked processes above (E2E_KILL_LEAKED defaults to 1; 0 to report only)\n' >&2
+  else
+    printf 'e2e/server: reported only (E2E_KILL_LEAKED=0)\n' >&2
   fi
 fi
 if [ "${E2E_CHECK_ONLY:-0}" = "1" ]; then

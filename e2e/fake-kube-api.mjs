@@ -18,8 +18,12 @@
  *   GET /api/v1/namespaces/<ns>/<resource>/<name>   one object (the read path is cache-only, so
  *       cmxweb never asks — but a fake that answers lists and 404s every GET turns a future direct
  *       read into a confusing failure, and this costs three lines)
- *   …plus the cluster-scoped spellings (/api/v1/pods, /api/v1/pods/<name>), because a factory built
- *      without the namespace option must not turn into a 404 the moment someone drops WithNamespace.
+ *   GET /api/v1/namespaces/<ns>/pods/<name>/log     the pods/log subresource, which is what
+ *       kube.PodLogs opens for GET /api/v1/sessions/<id>/logs and for /ws/logs alike. Its lines are
+ *       synthesized rather than read from the fixture — see the block above servePodLogs.
+ *   …plus the cluster-scoped spellings (/api/v1/pods, /api/v1/pods/<name>, /api/v1/pods/<name>/log),
+ *      because a factory built without the namespace option must not turn into a 404 the moment
+ *      someone drops WithNamespace.
  *   ?watch=true → the event stream, in the shape client-go v0.37's reflector actually requires.
  *
  * The watch is the part that cannot be faked lazily, and the reason is WatchList. From client-go 0.30
@@ -126,6 +130,126 @@ function resourceList(group) {
       verbs: ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete'],
     })),
   };
+}
+
+// ——— the pods/log subresource —————————————————————————————————————————————————————————
+//
+// `GET /api/v1/namespaces/{ns}/pods/{name}/log` is what internal/kube's PodLogs opens for both halves
+// of the logs page: the REST tail (GET /api/v1/sessions/{id}/logs) and the /ws/logs stream. The fake
+// had every other subresource-shaped path except this one, so the tail answered 500 and the stream
+// answered with §13.2's `log_unavailable` error frame — the journey graded the page and never noticed
+// that no fixture stood behind the endpoint at all.
+//
+// Where the lines come from: kube.json carries no log collection, and a real API server has none
+// either — the object store never holds pod logs, the node's container runtime does. So the fake
+// synthesizes them, deterministically per (pod, container): the stamps count up from the pod's own
+// startTime and the text names the container, so a page that read the wrong container's log shows the
+// wrong text instead of an empty table.
+//
+// The wire shape is the API server's: `text/plain`, one record per line, newline separated. With
+// timestamps=true — which both cmxweb readers ask for — each record is prefixed `<RFC3339> `, and
+// that prefix is the only source for the ts the DTO carries: sessions.go's parseLogLine and ws.go's
+// wsParseLogLine both cut it and require it to parse as time.RFC3339, and a record whose prefix does
+// not parse keeps its whole text with no metadata. The stamp therefore carries microseconds, the form
+// CRI emits.
+const LOG_LINES = 24;
+const LOG_LINE_INTERVAL_MS = 5_000;
+
+/** The synthetic log for one (pod, container), oldest first. */
+function syntheticLog(pod, container) {
+  const anchor = Date.parse(pod?.status?.startTime ?? pod?.metadata?.creationTimestamp ?? '2026-12-15T09:00:00Z') || 0;
+  const lines = [];
+  for (let i = 1; i <= LOG_LINES; i++) {
+    // toISOString() lands on milliseconds; the CRI form carries microseconds.
+    const ts = new Date(anchor + i * LOG_LINE_INTERVAL_MS).toISOString().replace(/\.\d{3}Z$/, '.000000Z');
+    const text =
+      i % 11 === 0
+        ? `ERROR ${container}: sshd: bad packet length`
+        : i % 7 === 0
+          ? `WARN ${container}: heartbeat missed, link degraded`
+          : i % 5 === 0
+            ? `INFO ${container}: config reloaded, serving ${i} keys`
+            : `INFO ${container}: heartbeat seq=${i}`;
+    lines.push({ ts, text });
+  }
+  return lines;
+}
+
+/**
+ * The records one log request serves, after the query parameters the API server honours:
+ *   tailLines    the last N records (0 or absent: all of them)
+ *   sinceSeconds only records at or after now − N. The fixture's log predates any small window, so
+ *                a recent `since` legitimately answers with an empty log — which is what a real API
+ *                server does for a container that has been quiet since before the window opened.
+ *   timestamps   the `<RFC3339> stdout ` prefix; false leaves the bare text
+ * `previous=true` is not modelled: a synthetic log has no previous container, so the same records
+ * answer either way.
+ */
+function logRecords(pod, container, query) {
+  let records = syntheticLog(pod, container);
+  const tail = Number.parseInt(query.get('tailLines') ?? '', 10);
+  if (Number.isFinite(tail) && tail > 0) records = records.slice(-tail);
+  const since = Number.parseFloat(query.get('sinceSeconds') ?? '');
+  if (Number.isFinite(since) && since > 0) {
+    const cutoff = Date.now() - since * 1000;
+    records = records.filter((r) => Date.parse(r.ts) >= cutoff);
+  }
+  const stamps = (query.get('timestamps') ?? 'true') !== 'false';
+  return records.map((r) => (stamps ? `${r.ts} stdout ${r.text}` : r.text));
+}
+
+/**
+ * Answer one pods/log read. Without `follow=true` the whole body goes out with a Content-Length and
+ * the response ends — the REST tail reads until the stream closes. With it the body is chunked, the
+ * records go out once, and the socket stays open: the API server then tails the container's log as it
+ * grows, and this fake has no growth to tail, so the connection is the only live thing on it.
+ * internal/api/ws.go's pump scans the stream until it closes, which is why the socket must not end
+ * by itself — an ended stream would be read as "the container finished".
+ */
+function servePodLogs(res, pod, query) {
+  const containers = pod?.spec?.containers ?? [];
+  const asked = (query.get('container') ?? '').trim();
+  const container = asked || containers[0]?.name || '';
+  if (!container || !containers.some((c) => c.name === container)) {
+    return json(res, 404, {
+      kind: 'Status',
+      apiVersion: 'v1',
+      status: 'Failure',
+      message: `container "${container}" not found in pod "${pod?.metadata?.name}"`,
+      reason: 'NotFound',
+      details: { kind: 'pod', id: pod?.metadata?.name, name: container },
+      code: 404,
+    });
+  }
+
+  let lines = logRecords(pod, container, query);
+  // limitBytes: the API server caps the *tail* of the output, so a cap that cuts mid-record drops
+  // the partial leading record rather than serving half a line. internal/api always sends one
+  // (maxLogBytes), and the synthetic log is far below it — this is here because the parameter is
+  // part of the subresource's contract, not because the fixtures trigger it.
+  const limit = Number.parseInt(query.get('limitBytes') ?? '', 10);
+  if (Number.isFinite(limit) && limit > 0) {
+    // Truncating the *tail* of the output, as the API server does: the leading record may come back
+    // partial, and a reader that cannot parse its timestamp prefix keeps the whole line as text
+    // rather than losing it (sessions.go's parseLogLine is written for exactly that case). The log is
+    // ASCII, so a character slice is a byte slice.
+    let body = lines.join('\n') + (lines.length ? '\n' : '');
+    if (Buffer.byteLength(body) > limit) body = body.slice(Buffer.byteLength(body) - limit);
+    lines = body.split('\n').filter((line) => line !== '');
+  }
+
+  if (query.get('follow') === 'true') {
+    res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Transfer-Encoding': 'chunked' });
+    res.flushHeaders();
+    openSockets.add(res);
+    res.on('close', () => openSockets.delete(res));
+    res.write(lines.join('\n') + (lines.length ? '\n' : ''));
+    return;
+  }
+
+  const payload = lines.join('\n') + (lines.length ? '\n' : '');
+  res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(payload) });
+  res.end(payload);
 }
 
 const VER = { major: '1', minor: '29', gitVersion: 'v1.29.0', platform: 'linux/amd64', goVersion: 'go1.21.6', buildDate: '2024-01-01T00:00:00Z', commit: 'e021b60f20e6b7d1b8a1a1b1c1d1e1f1a1b1c1d1' };
@@ -264,23 +388,28 @@ function handle(req, res, host, port) {
   }
   if (req.method === 'GET' && path === '/apis/apps/v1') return json(res, 200, resourceList('apps'));
 
-  // ——— lists and single objects ———
-  // /api/v1/namespaces/<ns>/<resource>[/<name>] and the apps spelling, plus the cluster-scoped
+  // ——— lists, single objects and subresources ———
+  // /api/v1/namespaces/<ns>/<resource>[/<name>[/<sub>]] and the apps spelling, plus the cluster-scoped
   // spellings. The namespace is validated rather than ignored: a request for a namespace the fixtures
   // do not model should say so instead of returning ade-sandbox's contents.
-  const nsPath = /^(?:\/api\/v1|\/apis\/apps\/v1)\/namespaces\/([^/]+)\/([a-z]+)(?:\/([^/]+))?$/.exec(path);
-  const clusterPath = /^(?:\/api\/v1|\/apis\/apps\/v1)\/([a-z]+)(?:\/([^/]+))?$/.exec(path);
+  //
+  // <sub> exists for exactly one subresource today, pods/log — the one kube.PodLogs opens. Anything
+  // else in that position (status, eviction, …) falls through to the 404 below rather than being read
+  // as part of the name.
+  const nsPath = /^(?:\/api\/v1|\/apis\/apps\/v1)\/namespaces\/([^/]+)\/([a-z]+)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
+  const clusterPath = /^(?:\/api\/v1|\/apis\/apps\/v1)\/([a-z]+)(?:\/([^/]+))?(?:\/([^/]+))?$/.exec(path);
 
   let group;
   let resource;
   let namespace;
   let name;
+  let subresource;
 
   if (nsPath) {
-    [, namespace, resource, name] = nsPath;
+    [, namespace, resource, name, subresource] = nsPath;
     group = path.startsWith('/api/v1') ? 'core' : 'apps';
   } else if (clusterPath) {
-    [, resource, name] = clusterPath;
+    [, resource, name, subresource] = clusterPath;
     group = path.startsWith('/api/v1') ? 'core' : 'apps';
     namespace = NAMESPACE;
   } else {
@@ -304,6 +433,15 @@ function handle(req, res, host, port) {
   const items = itemsFor(resource);
   if (watch) return openWatch(req, res, group, entry, items, sendInitialEvents);
   if (name === undefined) return json(res, 200, listBody(group, entry, items));
+
+  // The pod must exist before its log is read, and the check is the same one the object path below
+  // makes — a log request for an unknown pod is a 404 about the pod, not an empty log.
+  if (subresource !== undefined) {
+    if (subresource !== 'log' || resource !== 'pods') return notFound(res, path);
+    const pod = items.find((item) => item?.metadata?.name === name);
+    if (!pod) return notFound(res, path);
+    return servePodLogs(res, pod, url.searchParams);
+  }
 
   const object = items.find((item) => item?.metadata?.name === name);
   if (!object) return notFound(res, path);
