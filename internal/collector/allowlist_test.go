@@ -358,12 +358,15 @@ func tmplOf(name string) string {
 }
 
 // TestValidLabelValue is the shape the Render guard applies: alphanumerics plus ._- , 1 to 63
-// characters. Note what it is NOT: §1.4's pattern requires the value to start and end
-// alphanumeric, but this guard has no leading-character check — "-a" and "_" pass. Harmless
-// for the injection property it exists for (neither can smuggle a quote or a brace), and the
-// asymmetry is recorded in the WP11 FOLLOW-UPS rather than silently tightened here.
+// characters — Kubernetes' own label-value character set. Note what it is NOT: a DNS-1123 *name*
+// must start and end alphanumeric, but a label *value* need not, so this guard has no
+// leading-character check and "-a", "_" and "." pass. WP37's follow-up queue read that as a
+// missing check; WP42 kept it, because the property the guard exists for is injection and the
+// character set already gives it — neither can smuggle a quote or a brace — while a leading-
+// character rule would reject values Kubernetes itself accepts. The test is the record of that
+// decision: the good list is the one that would change.
 func TestValidLabelValue(t *testing.T) {
-	good := []string{"a", "cmux-dev-0", "ade_sandbox", "a.b_c", "Zz9", "-a", "_", strings.Repeat("a", 63)}
+	good := []string{"a", "cmux-dev-0", "ade_sandbox", "a.b_c", "Zz9", "-a", "_", ".", strings.Repeat("a", 63)}
 	for _, v := range good {
 		if !validLabelValue(v) {
 			t.Errorf("validLabelValue(%q) = false", v)

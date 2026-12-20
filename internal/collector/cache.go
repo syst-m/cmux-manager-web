@@ -9,18 +9,20 @@ import (
 // InstantTTL (15s) and range results for RangeTTL (60s, "keyed by query+window").
 //
 // It is a plain TTL map rather than a cache library because the keys are already canonical — the
-// full URL query string, so two callers asking the same question collide on one entry and two
-// callers asking different windows never share one.
+// query string the caller asked for, built by cacheKey in prometheus.go, so two callers asking the
+// same question collide on one entry and two callers asking different windows never share one.
 //
 // Expired entries are swept on write instead of by a background goroutine. A collector with a
 // goroutine needs a lifecycle (start, stop, and a reason to exist between requests); sweeping on
 // write bounds the map at "one entry per distinct query per TTL".
 //
-// The audit's F-04 showed that bound is not a bound: the key includes the full query string, and
-// `time` is caller-supplied, so 60 requests with 60 distinct windows mint 60 entries — and the
-// proof drove it to hundreds. maxCacheEntries is the hard cap; put evicts soonest-to-expire
-// entries (an LRU approximation: equal TTLs put the oldest insert first) once the cap is passed,
-// so the map is bounded by count rather than by query cardinality.
+// The audit's F-04 showed that bound is not a bound: the key names the window, so 60 requests with
+// 60 distinct windows mint 60 entries — and the proof drove it to hundreds. maxCacheEntries is the
+// hard cap; put evicts soonest-to-expire entries (an LRU approximation: equal TTLs put the oldest
+// insert first) once the cap is passed, so the map is bounded by count rather than by query
+// cardinality. WP42 took the same defect from the other end: while the key also carried the
+// client's own `time=` stamp, the "one entry per distinct query" bound was per distinct query *per
+// nanosecond*, which is why the instant cache held entries nothing ever read.
 const maxCacheEntries = 1024
 
 type cache struct {

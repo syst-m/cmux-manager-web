@@ -131,9 +131,10 @@ type RenderedQuery struct {
 // the result as a RenderedQuery: allowlisted by its name, its arguments checked below.
 //
 // The arguments are validated before substitution, not after: an unvalidated session name is how
-// `{"} OR rate(x[5m])` turns a parameter into a query, and the label-value pattern below is the
-// same one api.md §1.4 gives the session id. Nothing needs to re-check the rendered text against
-// the table afterwards — that is the category error the type exists to end.
+// `{"} OR rate(x[5m])` turns a parameter into a query, and the label-value pattern below is
+// Kubernetes' own (cited to api.md §1.4 here until WP42 found §1.4 to be Pagination). Nothing needs
+// to re-check the rendered text against the table afterwards — that is the category error the type
+// exists to end.
 func (a *Allowlist) Render(name, namespace, session string) (RenderedQuery, error) {
 	q, ok := a.byName[name]
 	if !ok {
@@ -264,8 +265,28 @@ func validateExpr(expr string) error {
 	return nil
 }
 
-// validLabelValue is the Kubernetes label-value shape api.md §1.4 gives a session id: alphanumerics
-// with dashes, dots and underscores, 1-63 characters.
+// validLabelValue is the guard Render applies to the namespace and session it substitutes into a
+// template: the Kubernetes label-value shape — alphanumerics plus `-` `.` `_`, 1-63 characters —
+// which is Kubernetes' own IsValidLabelValue character set, ASCII subset.
+//
+// Two things it is deliberately not.
+//
+// It is not api.md §1.4's rule. This guard cited §1.4 until WP42 opened §1.4, found Pagination,
+// and found that no document in docs/ states a label-value shape at all: the rule came from the
+// Kubernetes grammar and the citation was the thing that was wrong, not the rule. The shape stays
+// as it is; the sentence that belongs in api.md is handed to the doc owner (§11.2 is where it fits,
+// next to the allowlist rule the guard protects).
+//
+// It has no leading-character rule, and should not grow one. DNS-1123 *names* must begin and end
+// alphanumeric; label *values* need not, so `-a`, `_` and `.dev` are legal here exactly as they are
+// legal to Kubernetes. The guard's job is injection, and the character set already closes that: it
+// admits no quote, brace, space or bracket, so nothing can close a selector and open a new one
+// whatever the first character is. A leading-character check would reject values Kubernetes accepts
+// and buy nothing the set does not.
+//
+// It does reject what Kubernetes allows — any UTF-8 up to 63 characters — on purpose: the arguments
+// it guards are ASCII session ids and namespaces, and a multi-byte argument into a PromQL selector
+// is not one this proxy has ever been asked for.
 func validLabelValue(v string) bool {
 	if v == "" || len(v) > 63 {
 		return false
