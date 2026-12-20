@@ -1218,10 +1218,22 @@ kubectl -n freeidp edit oauthclients.freeidp.io cmux-manager-web     # client_se
 curl -sSk --cacert freeidp-ca.pem \
   -H 'Content-Type: application/json' \
   -d '{"client_name":"cmux-manager-web","redirect_uris":["https://10.10.111.143/oidc/callback"],
-       "token_endpoint_auth_method":"client_secret_post","grant_types":["authorization_code","refresh_token"],
+       "token_endpoint_auth_method":"client_secret_basic","grant_types":["authorization_code","refresh_token"],
        "response_types":["code"]}' \
   https://10.10.111.140/register
 ```
+
+`client_secret_basic`, not `client_secret_post`. This document said `post` while the code sent
+neither form: `Exchange` posted `client_id` in the form body with **no secret at all**, because
+`auth.OIDCConfig` had no `ClientSecret` field to read — the credential the manifest mounted was
+dead config, and the app behaved as a public client whatever this page claimed. `Exchange` now
+calls `SetBasicAuth(client_id, client_secret)` and drops `client_id` from the body when it does,
+which is the `basic` shape; with no secret configured it sends `client_id` alone and authenticates
+as `none`. The rule is send-the-secret-iff-one-is-configured, and it is
+what lets freeidp move this row from `public`/`none` to `confidential`/`client_secret_basic`
+without a coordinated release: freeidp rejects a `none` client that presents a secret *and* a
+`confidential` client that presents none, so the conditional is correct in both row states instead
+of correct-today.
 
 Then write the new secret into `cmux-manager-web-auth` and restart per §11.3. Register a
 *second* client, cut over, and delete the old one if you want zero downtime — freeidp's
