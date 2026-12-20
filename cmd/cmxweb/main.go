@@ -249,7 +249,15 @@ func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.L
 	// this is its fix. The variable is tokenStore, not store, so it does not shadow the internal/store
 	// package the way st avoids it above.
 	tokenStore := auth.NewMemoryTokenStore()
-	localCfg := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, nil, logger).Local
+	// seedCfg is the same mapping the block below repeats with the real token store, read once for the
+	// one field it needs before the Secret is fetched. authConfig can now fail — it resolves the OIDC
+	// client secret, and a named-but-unreadable file is a startup error — so the error is handled at
+	// both call sites rather than at one.
+	seedCfg, err := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, nil, logger)
+	if err != nil {
+		return api.Deps{}, err
+	}
+	localCfg := seedCfg.Local
 	if secret, err := kubeClient.GetSecret(cfg.Auth.Local.SecretName); err == nil {
 		if ts, err := auth.TokenStoreFromSecretData(secret.Data); err == nil {
 			tokenStore = ts
@@ -271,7 +279,10 @@ func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.L
 			slog.String("error", err.Error()))
 	}
 
-	authCfg := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, tokenStore, logger)
+	authCfg, err := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, tokenStore, logger)
+	if err != nil {
+		return api.Deps{}, err
+	}
 	authCfg.Local = localCfg
 	// The router's envelope is the one error shape on the wire, from the gate too (auth.Config's
 	// documented seam for exactly this).

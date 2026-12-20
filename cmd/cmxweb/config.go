@@ -286,10 +286,59 @@ func (c config) kubeConfig() (kube.Config, error) {
 	}, nil
 }
 
+// oidcClientSecret resolves the two `client_secret_*` keys into the secret value auth.OIDCRP sends to
+// the token endpoint. Until now both keys were declared here, the manifest carried one and the
+// Deployment mounted the file, and nothing read either — auth.OIDCConfig had no field to put it in, so
+// the pod mounted a credential it never presented.
+//
+// Precedence: the file outranks the env var. The mount is the form the manifest actually uses
+// (deploy/templates/10-config.yaml.tmpl:66 names /etc/cmxweb/auth/oidc-client-secret, which is how the
+// oauthclients.freeidp.io CRD's Secret lands in the pod), so a deploy that mounted one has provisioned
+// one and gets to be the answer; `client_secret_env` is the fallback for a deploy that injects the value
+// as an environment variable instead — a systemd run, or a Secret projected with `valueFrom`. Picking
+// the higher-precedence source beats the alternative: with both set and no rule, which secret a run
+// authenticates with depends on struct field order.
+//
+// Error policy: a file that is named and unreadable is a startup error, not a degraded start. That is
+// the F-05 rule applied correctly — F-05's fix broke every off-pod run because a *pod-only path had
+// been baked in as the global default*, so a laptop inherited a path it could not read and the new hard
+// error fired on a config nobody wrote. Here defaultConfig() leaves both keys empty (the manifest names
+// the path, exactly as it names ca_file), so this error can only fire on a path an operator actually
+// typed. The failure it prevents is the silent one: an empty secret turns a confidential client into a
+// public one, which freeidp answers with ErrClientAuthFailed — the same "configured but silently
+// weakened" shape as F-05's discarded CA error. An env var that is named but unset is *not* an error:
+// applyEnv's own rule is that an empty env value writes nothing, and an unset variable names no secret
+// rather than naming an unreadable one.
+//
+// The value is trimmed of surrounding whitespace. A mounted file ends in a newline as a file artifact,
+// and a trailing "\n" inside the Basic-auth password is an auth failure no one can see in a log.
+func (c config) oidcClientSecret() (string, error) {
+	if path := strings.TrimSpace(c.Auth.OIDC.ClientSecretFile); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return "", fmt.Errorf("cmxweb: auth.oidc.client_secret_file %s: %w", path, err)
+		}
+		return strings.TrimSpace(string(data)), nil
+	}
+	if name := strings.TrimSpace(c.Auth.OIDC.ClientSecretEnv); name != "" {
+		return strings.TrimSpace(os.Getenv(name)), nil
+	}
+	return "", nil
+}
+
 // authConfig maps the auth block plus the resolved token store. The two mode strings arrive already
 // resolved (flag > env > file happened in loadFile/applyEnv/flags.applyTo), and auth.New validates them
 // — an invalid mode is a startup error there, which is what api.md §2.1 requires.
-func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore, logger *slog.Logger) auth.Config {
+//
+// It returns an error for one reason: resolving the OIDC client secret reads a file, and a named file
+// that cannot be read is a startup error (see oidcClientSecret). Every other field in the block is a
+// string copy that cannot fail.
+func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore,
+	logger *slog.Logger) (auth.Config, error) {
+	secret, err := c.oidcClientSecret()
+	if err != nil {
+		return auth.Config{}, err
+	}
 	oidcCfg := auth.OIDCConfig{
 		Issuer:           c.Auth.OIDC.Issuer,
 		AuthorizationURL: c.Auth.OIDC.AuthorizationURL,
@@ -297,6 +346,7 @@ func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore, 
 		UserInfoURL:      c.Auth.OIDC.UserInfoURL,
 		JWKSURL:          c.Auth.OIDC.JWKSURL,
 		ClientID:         c.Auth.OIDC.ClientID,
+		ClientSecret:     secret,
 		CABundle:         c.Auth.OIDC.CAFile,
 		RedirectURL:      redirectURL(c.Auth.OIDC.RedirectBase),
 		Scopes:           c.Auth.OIDC.Scopes,
@@ -313,7 +363,7 @@ func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore, 
 		Local:       localCfg,
 		Tokens:      tokens,
 		Logger:      logger,
-	}
+	}, nil
 }
 
 // collectorConfig maps the prometheus block. The namespace comes from the kube block so the metrics and
