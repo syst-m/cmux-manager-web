@@ -56,7 +56,8 @@ spec:
     spec:
       # automount off (§1.4): the kubelet-legacy token never expires and is readable by
       # anything that can exec into the pod. The token arrives via the projected volume
-      # below instead — expirationSeconds 3600, audience api — a 1-hour bound token.
+      # below instead — expirationSeconds 3600 and no pinned audience, both explained there;
+      # §1.4's `audience: api` is the one part of that sentence WP25 had to drop.
       automountServiceAccountToken: false
       serviceAccountName: cmux-manager-web
       securityContext:
@@ -68,7 +69,7 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web:v0.1.0
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:5ce4a51e290f2228a45fb25e8a630563ffc193e9bcb0ea3d33bf5d56875a4390
           # --auth-metrics=none: /metrics carries no credential. That is safe only because the
           # scrape lands on the ClusterIP Service, never on the LoadBalancer (§6.5,
           # observability §1.1) — it keeps the metrics surface off the LAN without handing
@@ -135,10 +136,18 @@ spec:
           projected:
             defaultMode: 0400
             sources:
+              # No `audience:` here, and WP25's first deploy is the reason. With §1.4's
+              # `audience: api` the kubelet mints a token whose only aud is "api"; k3s's
+              # kube-apiserver accepts `https://kubernetes.default.svc.cluster.local` and `k3s`,
+              # so that token is correctly signed and still refused — every informer gets
+              # `failed to list *v1.Pod: Unauthorized`, the pod never syncs a cache, /readyz stays
+              # false, and the CrashLoopBackOff reads like an RBAC bug from outside. (RBAC bugs
+              # answer 403 Forbidden; 401 is authentication, which is why the Role was not the
+              # problem.) Omitting the field makes the kubelet ask the serving API server for its
+              # own audience, which is right on k3s and on upstream kube alike.
               - serviceAccountToken:
                   path: token
                   expirationSeconds: 3600
-                  audience: api
               - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
         - name: tmp
           emptyDir: {}
