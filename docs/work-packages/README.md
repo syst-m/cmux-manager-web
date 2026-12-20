@@ -148,6 +148,44 @@ ways over work that is mostly one-line changes, where the risk sits entirely in 
 Merged as a fast-forward to `b9361be`: the agent's `01fd25c`, then `3091529` and `b9361be`, both the
 orchestrator's and both recorded in [merged-branches.md](merged-branches.md).
 
+## Wave 11 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave11-api-readpath](wave11-api-readpath.md) | `internal/api/sessions.go`+test, `config.go`+test, `users.go`+test, `internal/api/stubs_test.go`, `e2e/journeys/04,05,06,07,08,10` | strong |
+| [wave11-ws-kube](wave11-ws-kube.md) | `internal/api/ws.go`+test, `internal/kube/**`, `go.mod`+`go.sum`, `docs/licenses/go-dependencies.txt` | strong |
+| [wave11-jwks](wave11-jwks.md) | `internal/auth/**`, `pen/2026-12-20-cmux-manager-web/proofs/f01_test.go`+`last-run.txt` | strong |
+| [wave11-contract](wave11-contract.md) | `api/openapi.yaml` `api/embed.go` `docs/api.md` | strong |
+
+Base `main` @ `9718174` (M1 closed the same session). This wave is the M3-and-beyond half of the
+remaining stub surface: 18 of the 21 stub handlers go to WP28, the 3 WebSocket endpoints to WP29,
+plus F-01's JWKS half and the contract deltas WP27 reported but never recorded.
+
+The seams and their single owners, and one that forced a merge:
+
+- **`internal/api` is one seam, not three.** `stubs_test.go:43`'s `TestNotImplementedStubs` is a
+  single table of `{method, path}` rows each asserting a 501, so *every* stub implemented this wave
+  must have its row deleted there. Two agents editing one table is the collision the ownership rule
+  exists for, so all of `internal/api` except `ws.go` goes to **WP28** — 18 handlers across three
+  files, at the top of the size range, with a stated priority order and permission to stop early.
+- **`ws.go` travels with `internal/kube`.** `kube.Client.Exec` is `Exec(ctx, ExecRequest) error` — it
+  dials the SPDY stream and discards it — so `/ws/exec` cannot be built without changing the kube
+  API, and that change is a co-design between the two files. **WP29** owns both, plus F-07's
+  `write.go:258` exec-audit half that WP27 reported but was forbidden to fix.
+- **`go.mod` goes to WP29** (promoting `gorilla/websocket` from indirect), and with it
+  `docs/licenses/go-dependencies.txt` — the exact file WP27 left stale because its brief named
+  `golangci-lint run ./...` and not `make lint`. WP29's brief names `make lint` and forbids
+  `make lint-go`.
+- **`api/openapi.yaml` goes to WP31**, scoped to *not* touch response schemas for the endpoints
+  WP28/WP29 are implementing this wave, since those shapes are in flux in other worktrees and a
+  snapshot of them is stale by merge time.
+
+Every brief this wave carries `make e2e` in its Definition of Done, including the two that change no
+e2e spec — which is the WP27 lesson applied deliberately rather than rediscovered: *a package's gate
+list must include every gate its merge can break.* WP28 additionally owns the six spec files that
+**assert the 501s it is removing**, because a handler implemented without updating its spec is the
+WP27 failure mode repeated.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
