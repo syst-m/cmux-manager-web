@@ -244,6 +244,34 @@ Still queued for this wave, in dependency order:
   call, not a test task: rendering three unused components into three pages is a design change
   wearing a testing brief.
 
+## Wave 13 packages
+
+Four of the five are the wave-11 queue, unblocked the moment their files lost their owners. The fifth
+is the fix the merge itself produced.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave13-ws-reachability](wave13-ws-reachability.md) | `internal/api/middleware.go`, `internal/api/ws_test.go`, `e2e/journeys/06-terminal.spec.ts` (conditionally) | standard |
+| [wave13-audit-actor](wave13-audit-actor.md) | `internal/api/leases.go` `audit.go` `dto/dto.go` (by regeneration), `api/openapi.yaml`, `docs/api.md`, their tests | standard |
+| [wave13-allowlist-render](wave13-allowlist-render.md) | `internal/collector/allowlist.go` `named.go` `prometheus.go` + their tests | standard |
+| [wave13-client-dist-seam](wave13-client-dist-seam.md) | `web/src/api/client.ts`, `web/src/components/MachineDetail.tsx`, `web/dist/**`, the specs those changes move | standard |
+
+Plus the fix in flight, not a package file: branch `fix-spec13-post-merge`, owning
+`e2e/journeys/13-confirm-dialog.spec.ts` alone.
+
+All four are verified disjoint — no file appears in two owned lists, and none of them needs
+`internal/api/sessions.go`, which is where wave 11's largest file sits. The partition rule that
+mattered here is the one about **files that stop being contested only when their package merges**:
+`middleware.go` was WP28's, `dto/dto.go` and `api/openapi.yaml` were WP31's, `allowlist.go` was
+WP29's. Each of the three queued fixes was written down as "waiting on wave 11" and each became
+available at a different merge, which is why they are four packages now rather than one wave-11
+package that never shipped.
+
+`wave13-client-dist-seam` is deliberately **last and serial**. `web/dist` is a committed artifact (repo
+rule 7), so rebuilding it before its sibling merges land produces a bundle that is stale on arrival —
+and `make e2e` serves that committed bundle rather than `web/src`, which is how a client fix with no
+rebuild passes the suite while changing nothing the browser sees.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
