@@ -141,10 +141,12 @@ which is how a failing `make lint-go` was read as green once already.
 
 ## Hands forward
 
-- `kube.Informers` has six fields; `Synced()` returns six keys; `cmxweb_cache_objects` loses the
-  `object="secrets"` series. Anything that enumerates the metric's labels (the Grafana dashboard in
-  `deploy/`, `docs/observability.md` §1.2) must be checked for a hard-coded `secrets` label — if it
-  queries that series, it now renders empty, and that is a real consequence to fix in this package.
+- `kube.Informers` has six fields; `Synced()` returns six keys; `cmxweb_cache_objects` (whose label
+  is `resource`, per `docs/observability.md:72`) loses the `resource="secrets"` series. Checked:
+  `deploy/grafana/cmux-manager-sessions.json` does not query that metric at all (zero occurrences of
+  `cmxweb_cache_objects`), and observability.md §1.2's row describes the metric generically rather
+  than enumerating resources, so neither needs an edit. The consumers are the metric itself and
+  `/readyz`'s body — both come from `Synced()`, which you are changing.
 - `kube.Client.GetSecret` is now a network call, not a cache read. `internal/api/sessions.go:498`
   is the only read-path caller and it already handles the error; the reveal endpoint's latency
   changes from a map lookup to an API round-trip on an admin-only, audited route.
