@@ -18,7 +18,8 @@ import (
 )
 
 // OIDCConfig is the relying-party configuration api.md §2.2 describes: the freeidp endpoints, the
-// client id from --oidc-client-id, and the CA bundle from --oidc-ca.
+// client id from --oidc-client-id, the client secret the two `client_secret_*` keys name, and the CA
+// bundle from --oidc-ca.
 //
 // The issuer is the IP form `https://10.10.111.140` and not the in-cluster DNS name — freeidp signs
 // with the IP issuer, so validating `iss` against a name it never signs with fails every login. The
@@ -35,6 +36,21 @@ type OIDCConfig struct {
 	// via the oauthclients.freeidp.io CRD (preferred, reviewable in git) or RFC 7591 dynamic
 	// registration as the fallback.
 	ClientID string
+	// ClientSecret is the confidential-client credential for the token endpoint: RFC 6749 §2.3.1's
+	// client password, presented as HTTP Basic auth. It is empty for a public client — the row
+	// freeidp's oauthclients.freeidp.io registry holds for cmux-manager-web today — and cmd/cmxweb
+	// fills it from `auth.oidc.client_secret_file` / `client_secret_env`, the two keys the deploy
+	// manifest has been carrying (and the Deployment mounting at /etc/cmxweb/auth/oidc-client-secret)
+	// since the manifest was written while nothing here read them.
+	//
+	// Exchange sends it *iff it is non-empty*, and that condition is the whole design rather than a
+	// detail. freeidp's token endpoint rejects a `none` client that presents a secret and rejects a
+	// `confidential` client that presents none (internal/oidc/endpoints.go:2591-2597 and its mirror at
+	// :2640), so the two states that authenticate are (row `none`, sends nothing) and (row
+	// `confidential`, sends the secret) — and every unconditional choice is correct in exactly one of
+	// them. Sending one exactly when one is configured is correct in both, permanently, which is what
+	// lets freeidp flip its row to `confidential` without a coordinated release.
+	ClientSecret string
 	// CABundle is --oidc-ca: a mounted PEM bundle, not a boolean.
 	CABundle string
 	// RedirectURL is the absolute callback URL registered with the IdP; defaults to
@@ -83,13 +99,17 @@ func (c OIDCConfig) Validate() error {
 // set an --oidc-* flag.
 func oidcConfigured(c OIDCConfig) bool {
 	return c.Issuer != "" || c.AuthorizationURL != "" || c.TokenURL != "" ||
-		c.UserInfoURL != "" || c.JWKSURL != "" || c.ClientID != "" ||
+		c.UserInfoURL != "" || c.JWKSURL != "" || c.ClientID != "" || c.ClientSecret != "" ||
 		c.CABundle != "" || c.RedirectURL != "" || len(c.Scopes) > 0
 }
 
 // OIDCRP is the authorization-code-with-PKCE relying party. The SPA is a public client: no client
 // secret exists in the browser and the token exchange is server-side, so the browser holds only the
 // session cookie (api.md §2.2).
+//
+// That leaves the RP's own credential at the token endpoint as a separate question, and PKCE does not
+// answer it — it is answered by OIDCConfig.ClientSecret, which the deploy fills from the two
+// `client_secret_*` config keys and Exchange presents only when one is set.
 //
 // The PKCE pair, the authorize URL, the state store, the token exchange and the ID-token
 // verification are all implemented. The M2/M3 split that used to be documented here — "Verify decodes
@@ -305,13 +325,22 @@ func (a *Audience) UnmarshalJSON(b []byte) error {
 }
 
 // Exchange posts the authorization code with its verifier to the token endpoint (RFC 7636 §4.5).
+//
+// Client authentication rides on the request in one of two shapes, chosen by whether a client secret
+// is configured (see OIDCConfig.ClientSecret for why the condition, not the choice, is the design):
+// with a secret, RFC 6749 §2.3.1's client password — the `client_secret_basic` form, an Authorization
+// header built by SetBasicAuth — and no `client_id` in the body, because the header already names the
+// client and sending it twice is how a body/header disagreement becomes a silent `invalid_client`;
+// without one, the public-client form, `client_id` in the body and no header at all.
 func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", rp.redirectURL())
-	form.Set("client_id", rp.cfg.ClientID)
 	form.Set("code_verifier", codeVerifier)
+	if rp.cfg.ClientSecret == "" {
+		form.Set("client_id", rp.cfg.ClientID)
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rp.cfg.TokenURL,
 		strings.NewReader(form.Encode()))
@@ -320,6 +349,9 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	if rp.cfg.ClientSecret != "" {
+		req.SetBasicAuth(rp.cfg.ClientID, rp.cfg.ClientSecret)
+	}
 
 	resp, err := rp.client.Do(req)
 	if err != nil {

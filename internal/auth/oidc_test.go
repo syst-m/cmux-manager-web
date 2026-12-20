@@ -584,6 +584,85 @@ func TestOIDCRPExchange(t *testing.T) {
 	}
 }
 
+// TestOIDCRPExchangeClientAuth pins which client credential the /token request carries, and that it
+// carries exactly one shape.
+//
+// The two rows are the two registration states freeidp's oauthclients.freeidp.io registry can hold for
+// this client, and the table asserts the *pairing* rather than each field on its own: with a secret, an
+// Authorization header and no client_id in the body; without one, client_id in the body and no
+// Authorization header at all. The pairing is the load-bearing part. freeidp rejects a `none` client
+// that presents a secret (internal/oidc/endpoints.go:2591-2597) and rejects a `confidential` client
+// that presents none (its mirror at :2640), so an implementation that always sent the secret — which a
+// test asserting only "the header appears when one is configured" would accept — passes today and
+// breaks every login the moment the row is flipped to confidential-with-a-different-value, and an
+// implementation that never sends it is broken in the other half. Checking the header string rather than
+// r.BasicAuth() is deliberate: it also catches a header built from the secret alone, or from the wrong
+// client id, which decodes to a valid-looking Basic credential freeidp still rejects.
+func TestOIDCRPExchangeClientAuth(t *testing.T) {
+	const secret = "s3cr3t-value"
+	for _, tc := range []struct {
+		name string
+		// the config's secret, the Authorization header it must produce, and the client_id the body must
+		// carry ("" = the header names the client, so the body must not repeat it)
+		secret     string
+		wantAuth   string
+		wantBodyID string
+	}{
+		{
+			name:       "secret configured → RFC 6749 §2.3.1 Basic auth, no client_id in the body",
+			secret:     secret,
+			wantAuth:   "Basic " + base64.StdEncoding.EncodeToString([]byte("cmxweb:"+secret)),
+			wantBodyID: "",
+		},
+		{
+			name:       "no secret → public-client form, client_id in the body and no header",
+			secret:     "",
+			wantAuth:   "",
+			wantBodyID: "cmxweb",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotAuth, gotBody string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAuth = r.Header.Get("Authorization")
+				b, _ := io.ReadAll(r.Body)
+				gotBody = string(b)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"access_token":"at-1","token_type":"Bearer"}`))
+			}))
+			defer srv.Close()
+
+			cfg := DefaultOIDCConfig()
+			cfg.ClientID = "cmxweb"
+			cfg.ClientSecret = tc.secret
+			cfg.TokenURL = srv.URL
+			if _, err := mustRP(t, cfg).Exchange(context.Background(), "code", "verifier"); err != nil {
+				t.Fatalf("Exchange: %v", err)
+			}
+			if gotAuth != tc.wantAuth {
+				t.Errorf("Authorization header = %q, want %q", gotAuth, tc.wantAuth)
+			}
+			form, err := url.ParseQuery(gotBody)
+			if err != nil {
+				t.Fatalf("exchange body %q is not a form: %v", gotBody, err)
+			}
+			if got := form.Get("client_id"); got != tc.wantBodyID {
+				t.Errorf("body client_id = %q, want %q", got, tc.wantBodyID)
+			}
+			// The rest of the form is the same in both rows — the credential shape must not disturb it.
+			for _, tc := range []struct{ key, want string }{
+				{"grant_type", "authorization_code"},
+				{"code", "code"},
+				{"code_verifier", "verifier"},
+			} {
+				if got := form.Get(tc.key); got != tc.want {
+					t.Errorf("%s = %q, want %q", tc.key, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestOIDCRPExchangeFailures(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"

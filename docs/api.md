@@ -192,7 +192,14 @@ Three deliberate details:
 
 - **The SPA is a public client.** PKCE, no client secret in the browser; the token exchange is
   server-side and the browser never holds an OIDC token — only the session cookie. A leaked SPA
-  bundle is then not a credential. Secret-bearing calls are server-side only.
+  bundle is then not a credential. Secret-bearing calls are server-side only, and which shape the
+  server uses at `/token` follows the registration rather than the code: with a secret configured
+  (`auth.oidc.client_secret_file` / `client_secret_env`) it presents RFC 6749 §2.3.1 HTTP Basic,
+  `client_secret_basic`, and omits `client_id` from the body; without one it posts `client_id` in
+  the body, `client_secret_post`, and sends no `Authorization` header. Sending both is how a
+  body/header disagreement becomes a silent `invalid_client`, and freeidp rejects a `none` client
+  that presents a secret as firmly as it rejects a `confidential` one that presents none — so the
+  conditional is what lets the row move from one to the other without a coordinated release.
 - **Issuer validation is against the IP form** `https://10.10.111.140`, not the in-cluster DNS
   name — freeidp signs with the IP issuer, and validating `iss` against a name it never signs
   with fails every login. TLS is self-signed, so the server trusts the freeidp CA via
