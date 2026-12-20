@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Validate api/openapi.yaml: duplicate keys, dangling $refs, missing operationIds.
+"""Validate api/openapi.yaml: duplicate keys, dangling $refs, missing operationIds,
+missing `required` lists on the paginated envelopes.
 
 WP4's document is hand-authored against docs/api.md this wave (there is no
 generator until wave 2 — see `make openapi`), and `make openapi-check` is the
-gate the CI lint job runs. Three checks, and between them the failure classes a
+gate the CI lint job runs. Four checks, and between them the failure classes a
 hand-authored document actually produces:
 
   1. Duplicate keys anywhere in the document. Legal YAML, silently lossy —
@@ -16,6 +17,16 @@ hand-authored document actually produces:
   3. Missing `operationId`s — and duplicate ones. docs/api.md names every
      endpoint by operationId; the typed client (wave 2) and the audit trail both
      key off it.
+  4. Missing `required` on a paginated envelope. Every object schema that carries
+     a `nextCursor` must declare a `required` list naming its own array property,
+     `nextCursor` and `totalCount` — the shape `SessionList` and `EventList` set
+     and docs/api.md §1.4 states flatly ("responses carry `nextCursor` (null when
+     exhausted) and `totalCount`"). The check exists because five envelopes declared
+     no list at all and the gate stayed green: `internal/api/dto/generate.py` gives
+     every non-required field `,omitempty`, so those five dropped `totalCount` from
+     the body whenever the list was empty (0 is the zero value) and `nextCursor`
+     whenever the page was exhausted (nil pointer) — the two fields a client needs
+     in order to know *why* the list is empty. See check_pagination's docstring.
 
 Two layers, because the runner's Python is not guaranteed to have PyYAML:
 
@@ -24,7 +35,7 @@ Two layers, because the runner's Python is not guaranteed to have PyYAML:
     loaded tree, every `paths:` entry's methods and operationIds read from the
     parsed mappings, plus what the scan structurally cannot see (a mapping written
     where a scalar belongs, a tab inside a nested block);
-  * the line scan (stdlib) — the same three checks by indent walk, for the case
+  * the line scan (stdlib) — the same checks by indent walk, for the case
     where PyYAML is not importable.
 
 The scan runs always, but its findings only *gate* when the parse layer is absent.
@@ -85,6 +96,13 @@ KEY_LINE = re.compile(r"""^(?P<key>.+?):(?P<value>\s.*|)$""")
 # repo's own spec, both of them prose lines that happen to end in a colon.
 BLOCK_SCALAR = re.compile(r"^[|>][-+]?[0-9]*$")
 REF_RE = re.compile(r"\$ref:\s*['\"]?([^'\"\s]+)['\"]?\s*$")
+# Property names inside a flow mapping written on one line (`properties: {name: step, in: query}`),
+# for the schema-shape bookkeeping in scan(). The parse layer reads the real tree and needs none of
+# this; this exists so the stdlib-only path can answer "does this envelope name its array property"
+# at all. It over-collects (a nested `{type: array}` contributes `type`), which is harmless here —
+# the only name the check looks for is `nextCursor`, and a schema that spells that anywhere in its
+# properties block is a cursor-shaped one.
+FLOW_KEYS = re.compile(r"([A-Za-z_][A-Za-z0-9_.-]*):")
 
 
 class DuplicateKey(Exception):
@@ -158,9 +176,10 @@ def scan(text: str) -> tuple[list[str], dict]:
 
     `facts` carries what check_scan needs to work without a parser: the declared
     components children and path keys (so `$ref`s resolve), each path's methods with
-    their operationIds, and every `$ref` target. The findings are the line-accurate
-    structural ones — duplicate keys, unparseable keys, tabs in indentation, paths
-    with no method, missing and duplicate operationIds.
+    their operationIds, every `$ref` target, and the shape of each schema (its property
+    names and whether it declares `required`) for the pagination check. The findings are
+    the line-accurate structural ones — duplicate keys, unparseable keys, tabs in
+    indentation, paths with no method, missing and duplicate operationIds.
 
     Three contexts have to be told apart, and this function is mostly the code that
     tells them apart: a *block scalar's* content (prose — no keys), a *flow
@@ -174,12 +193,18 @@ def scan(text: str) -> tuple[list[str], dict]:
     findings: list[str] = []
     facts: dict = {
         "paths": {}, "components_children": {}, "refs": [], "operation_ids": {},
+        "schema_shapes": {},
     }
     stack: list[list] = []  # entries: [indent, set-of-keys-seen-at-this-level]
     in_paths = False
     current_path: "str | None" = None
     current_family: "str | None" = None
     current_method: "str | None" = None
+    # The schema whose keys are being read, and the shape recorded for it. `properties_block`
+    # holds the schemas whose `properties:` key opened a block (so their property names arrive at
+    # one indent deeper) rather than inline on the same line.
+    current_schema: "str | None" = None
+    properties_block: set = set()
     block_at: "int | None" = None  # indent of the key whose block scalar is still open
     flow_depth = 0                 # nesting depth of open `{`/`[` collections
 
@@ -252,12 +277,15 @@ def scan(text: str) -> tuple[list[str], dict]:
         elif body_col == 0:
             in_paths = key == "paths"
             current_path, current_family, current_method = None, None, None
+            current_schema = None
         elif body_col == 2 and in_paths and key.startswith("/"):
             current_path, current_family, current_method = key, None, None
+            current_schema = None
             facts["paths"].setdefault(current_path, {"methods": [], "line": no})
         elif body_col == 2:
             current_path, current_method = None, None
             current_family = key if key in COMPONENT_FAMILIES else None
+            current_schema = None
             if current_family:
                 facts["components_children"].setdefault(current_family, set())
         elif body_col == 4 and current_path is not None and key in METHODS:
@@ -267,6 +295,32 @@ def scan(text: str) -> tuple[list[str], dict]:
             )
         elif body_col == 4 and current_family is not None:
             facts["components_children"].setdefault(current_family, set()).add(key)
+            if current_family == "schemas":
+                current_schema = key
+                facts["schema_shapes"].setdefault(
+                    key, {"line": no, "properties": set(), "required": False}
+                )
+
+        # ---- schema shape (the pagination check's stdlib-only source) -----
+        #
+        # Two facts per schema feed check_scan: does it have a `nextCursor` property, and does it
+        # declare a `required` list. Both are readable off the indent — a schema is the key at
+        # column 4 under `schemas:`, its `required:` and `properties:` keys sit at column 6, and
+        # the property names sit at column 8, or inside the flow text when `properties:` is written
+        # inline (`properties: {a: 1}`). The parse layer reads the real tree and is exact; this is
+        # what the degraded path can honestly claim without one.
+        if key is not None and not inside_flow and current_schema is not None and body_col > 4:
+            shape = facts["schema_shapes"][current_schema]
+            if body_col == 6:
+                if key == "required":
+                    shape["required"] = True
+                elif key == "properties":
+                    if value.startswith("{"):
+                        shape["properties"].update(FLOW_KEYS.findall(value))
+                    else:
+                        properties_block.add(current_schema)
+            elif body_col == 8 and current_schema in properties_block:
+                shape["properties"].add(key)
 
         if (
             current_path is not None and current_method is not None
@@ -333,6 +387,18 @@ def check_scan(facts: dict) -> list[str]:
         ok, what = ref_ok(ref, facts)
         if not ok:
             findings.append(f"{no}: dangling $ref {ref!r} — nothing named {what}")
+
+    # The pagination check, scan edition. The parse layer (check_pagination) also verifies *which*
+    # names the list carries; the scan records only whether the key exists, because a `required:`
+    # written as a block sequence (`required:\n  - items`) has no value on the key's own line to
+    # read. Presence is the half of the rule that regressed, and it is the half available here.
+    for name, shape in (facts.get("schema_shapes") or {}).items():
+        if "nextCursor" not in shape["properties"] or shape["required"]:
+            continue
+        findings.append(
+            f'{shape["line"]}: schema {name!r} declares nextCursor but no `required` list — '
+            f"a paginated envelope must name its array property, nextCursor and totalCount"
+        )
     return findings
 
 
@@ -381,6 +447,54 @@ def walk_refs(node) -> list[str]:
     return out
 
 
+def check_pagination(doc) -> list[str]:
+    """Every paginated envelope must declare which of its fields are always on the wire.
+
+    The rule the two correct envelopes (`SessionList`, `EventList`) set, and the one
+    docs/api.md §1.4 states flatly — "responses carry `nextCursor` (null when exhausted) and
+    `totalCount`", with no per-endpoint exception — is that a list response names all three of
+    its fields in `required`. Five envelopes declared no list at all while `make lint` stayed
+    green, and the cost is exactly what `generate.py` then does with a non-required field: it
+    tags it `,omitempty`, so `totalCount` disappears from the body whenever the list is empty
+    (0 is the zero value) and `nextCursor` disappears whenever the page is exhausted (nil
+    pointer). A client reading an audit list that answers `{}` cannot tell "no entries" from
+    "the server forgot the field" — which is the difference the two fields exist to encode.
+
+    The check: for every object schema with a `nextCursor` property, `required` must exist and
+    must name the schema's *own* array property plus `nextCursor` plus `totalCount`. The array
+    property is named per resource on purpose — `items`, `tokens`, `users`, `revisions` — so the
+    check reads each schema's property set rather than assuming `items`.
+    """
+    findings: list[str] = []
+    for name, schema in ((doc.get("components") or {}).get("schemas") or {}).items():
+        if not isinstance(schema, dict):
+            continue
+        props = schema.get("properties")
+        if not isinstance(props, dict) or "nextCursor" not in props:
+            continue  # not a paginated envelope — allOf shapes included
+        must = {k for k, v in props.items() if isinstance(v, dict) and v.get("type") == "array"}
+        must.add("nextCursor")
+        if "totalCount" in props:
+            must.add("totalCount")
+        required = schema.get("required")
+        if required is None:
+            findings.append(
+                f"schema {name!r}: paginated (declares nextCursor) but no `required` list — "
+                f"expected [{', '.join(sorted(must))}]"
+            )
+            continue
+        if not isinstance(required, list):
+            findings.append(f"schema {name!r}: `required` is {type(required).__name__}, want a list")
+            continue
+        missing = sorted(must - {str(r) for r in required})
+        if missing:
+            findings.append(
+                f"schema {name!r}: `required` omits {', '.join(missing)} — a paginated envelope "
+                f"names its array property, nextCursor and totalCount"
+            )
+    return findings
+
+
 def check_document(doc) -> list[str]:
     """Every check that needs the loaded document, run once over it.
 
@@ -426,6 +540,9 @@ def check_document(doc) -> list[str]:
         ok, what = ref_ok_doc(ref, doc)
         if not ok:
             findings.append(f"dangling $ref {ref!r} — nothing named {what}")
+
+    # --- paginated envelopes: the `required` list (§1.4) --------------------
+    findings.extend(check_pagination(doc))
 
     return findings
 

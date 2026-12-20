@@ -378,9 +378,9 @@ type ConfigRevision struct {
 }
 
 type ConfigHistoryResponse struct {
-	Revisions  []ConfigRevision `json:"revisions,omitempty"`
-	NextCursor *string          `json:"nextCursor,omitempty"`
-	TotalCount int64            `json:"totalCount,omitempty"`
+	Revisions  []ConfigRevision `json:"revisions"`
+	NextCursor *string          `json:"nextCursor"`
+	TotalCount int64            `json:"totalCount"`
 }
 
 type ConfigDiffResponseChanges struct {
@@ -419,9 +419,9 @@ type LeaseTTLRequest struct {
 }
 
 type LeaseListResponse struct {
-	Items      []Lease `json:"items,omitempty"`
-	NextCursor *string `json:"nextCursor,omitempty"`
-	TotalCount int64   `json:"totalCount,omitempty"`
+	Items      []Lease `json:"items"`
+	NextCursor *string `json:"nextCursor"`
+	TotalCount int64   `json:"totalCount"`
 }
 
 type SessionActionResultPVC struct {
@@ -478,9 +478,9 @@ type User struct {
 }
 
 type UserListResponse struct {
-	Users      []User  `json:"users,omitempty"`
-	NextCursor *string `json:"nextCursor,omitempty"`
-	TotalCount int64   `json:"totalCount,omitempty"`
+	Users      []User  `json:"users"`
+	NextCursor *string `json:"nextCursor"`
+	TotalCount int64   `json:"totalCount"`
 }
 
 type RoleChangeRequest struct {
@@ -510,9 +510,9 @@ type TokenCreateResult struct {
 }
 
 type TokenListResponse struct {
-	Tokens     []ApiToken `json:"tokens,omitempty"`
-	NextCursor *string    `json:"nextCursor,omitempty"`
-	TotalCount int64      `json:"totalCount,omitempty"`
+	Tokens     []ApiToken `json:"tokens"`
+	NextCursor *string    `json:"nextCursor"`
+	TotalCount int64      `json:"totalCount"`
 }
 
 type LoginLocalRequest struct {
@@ -545,9 +545,9 @@ type AuditEntry struct {
 }
 
 type AuditListResponse struct {
-	Items      []AuditEntry `json:"items,omitempty"`
-	NextCursor *string      `json:"nextCursor,omitempty"`
-	TotalCount int64        `json:"totalCount,omitempty"`
+	Items      []AuditEntry `json:"items"`
+	NextCursor *string      `json:"nextCursor"`
+	TotalCount int64        `json:"totalCount"`
 }
 
 type QueryResponseData struct {

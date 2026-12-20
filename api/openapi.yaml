@@ -2229,6 +2229,7 @@ components:
         target: {type: string, description: Env key or file name.}
     ConfigHistoryResponse:
       type: object
+      required: [revisions, nextCursor, totalCount]
       properties:
         revisions: {type: array, items: {$ref: "#/components/schemas/ConfigRevision"}}
         nextCursor: {type: ["string", "null"]}
@@ -2277,6 +2278,7 @@ components:
         ttl: {$ref: "#/components/schemas/Duration"}
     LeaseListResponse:
       type: object
+      required: [items, nextCursor, totalCount]
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/Lease"}}
         nextCursor: {type: ["string", "null"]}
@@ -2336,6 +2338,7 @@ components:
         lastSeenAt: {$ref: "#/components/schemas/Timestamp"}
     UserListResponse:
       type: object
+      required: [users, nextCursor, totalCount]
       properties:
         users: {type: array, items: {$ref: "#/components/schemas/User"}}
         nextCursor: {type: ["string", "null"]}
@@ -2373,6 +2376,7 @@ components:
             token: {type: string, example: "cmxweb_…"}
     TokenListResponse:
       type: object
+      required: [tokens, nextCursor, totalCount]
       properties:
         tokens: {type: array, items: {$ref: "#/components/schemas/ApiToken"}}
         nextCursor: {type: ["string", "null"]}
@@ -2413,6 +2417,7 @@ components:
         userAgent: {type: ["string", "null"]}
     AuditListResponse:
       type: object
+      required: [items, nextCursor, totalCount]
       properties:
         items: {type: array, items: {$ref: "#/components/schemas/AuditEntry"}}
         nextCursor: {type: ["string", "null"]}
