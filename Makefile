@@ -290,15 +290,10 @@ first-paint-check:
 #   4. the port. playwright decides whether to reuse a server *before* it runs server.sh, so a server
 #      already on the port is adopted unbuilt and the run grades whatever binary is resident while
 #      still printing a pass count (see e2e/playwright.config.ts's reuseExistingServer comment — three
-#      greens have been retracted for exactly that). The target now kills its own checkout's leftover
-#      e2e servers first, matched on the absolute binary path so a sibling worktree's server is never
-#      collateral. Two rules inside that loop, both learned by shipping a broken version:
-#        - the recipe's own shell is excluded by pid. `pgrep -f <pattern>` matches every process whose
-#          argv *contains* the pattern, and the recipe shell's argv is the recipe. Writing `self=$$` in
-#          a recipe does not work — make consumes one pair, the shell receives a lone `$`, and a single
-#          `$` is a literal dollar, not the pid — so the comparison never matched and the loop killed its
-#          own parent: the target printed one line and died with "Terminated". `$$$$` is what reaches the
-#          shell as `$$`.
+#      greens have been retracted for exactly that). The target reaps its own checkout's leftovers
+#      first — e2e/lib/reap.sh, described below — so a sibling worktree's server is never collateral
+#      and the probe below sees the truth. One rule inside the probe, learned by shipping a broken
+#      version:
 #        - the probe reads curl's own answer and defaults it with `${code:-000}` rather than appending
 #          `|| echo 000`. `-w '%{http_code}'` already prints `000` on a refused connection *and* exits
 #          non-zero, so the `||` branch ran too and produced `000000`, which made every free port look
@@ -307,6 +302,27 @@ first-paint-check:
 #      another checkout is not the binary under test, and E2E_PORT is how two runs get their own port.
 #      Occupancy is probed with curl because this box has no `ss`, `lsof`, or `fuser` — a missing `ss`
 #      reads as "no sockets" and has already fooled one run into thinking a port was free.
+#
+# The reaping at both ends is one script with one owner: e2e/lib/reap.sh (WP47). It kills this
+# checkout's leftover `cmxweb serve` and `fake-kube-api.mjs` processes — matched on argv *tokens*,
+# not substrings, so a wrapper shell that merely quotes the pattern cannot be fooled — and it
+# sweeps the /tmp/cmxweb-e2e.* directories, judged by the server.pid record each run writes: any
+# recorded pid still alive means a live run (another checkout's included — liveness is not scoped
+# by tree), and a dead record means the dir belongs to a dead run. The preflight is the old story:
+# leftovers must die before the port probe, or the probe refuses a port its own tree is holding.
+# The postflight is the new one, and it is where the accumulation actually was: Playwright's
+# webServer teardown kills server.sh without its children, the EXIT trap never fires — a trap is a
+# signal handler — and every run leaked 1 fake-kube-api + 1 cmxweb + 1 scratch dir; measured on
+# 2026-12-21, that mechanism had left 68 directories on this box. The reaper is silent when there
+# is nothing to reap, so a clean run does not narrate its own cleanliness.
+#
+# The old preflight loop carried a `self=$$$$` guard so the recipe would not kill the recipe's own
+# shell: `pgrep -f` matches the wrapper's argv, which is the whole recipe, and `self=$$` in a
+# recipe is a literal dollar, not the pid — `$$$$` is what reaches the shell as `$$`. The guard
+# retires with the loop: the killer is now a separate process whose argv is just the helper's
+# path, and the token match protects even a process whose argv *does* quote the pattern. Both
+# lessons stay on the record where the failure was paid for — this comment, and the §0 header of
+# e2e/server.sh.
 e2e:
 	@test -d e2e || { echo "FAIL: e2e/ is absent — the e2e framework (WP12) owns it"; exit 1; }
 	@test -f e2e/playwright.config.ts || { echo "FAIL: e2e/playwright.config.ts missing — the e2e framework (WP12) owns it"; exit 1; }
@@ -318,12 +334,8 @@ e2e:
 	fi; \
 	test -x "$$bin" || { echo "FAIL: no Chromium for Playwright at $$bin — run 'cd web && npx playwright install chromium'"; exit 1; }; \
 	echo "e2e: chromium $$bin"; \
+	bash "$(CURDIR)/e2e/lib/reap.sh" "$(CURDIR)" kill; \
 	port=$${E2E_PORT:-8090}; \
-	self=$$$$; \
-	for pid in $$(pgrep -f "$(CURDIR)/bin/cmxweb serve --config /tmp/cmxweb-e2e" 2>/dev/null); do \
-		[ "$$pid" = "$$self" ] && continue; \
-		kill "$$pid" 2>/dev/null >/dev/null && echo "e2e: stopped leftover e2e server pid $$pid" || true; \
-	done; \
 	i=0; code=000; \
 	while [ $$i -lt 10 ]; do \
 		code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$$port/healthz" 2>/dev/null); \
@@ -336,7 +348,9 @@ e2e:
 		echo "FAIL: re-run with E2E_PORT=<a free port> so the run builds and starts its own binary."; exit 1; \
 	fi; \
 	echo "e2e: port $$port free"; \
-	cd web && E2E_REUSE=0 npx playwright test --config ../e2e/playwright.config.ts
+	cd web && E2E_REUSE=0 npx playwright test --config ../e2e/playwright.config.ts; rc=$$?; \
+	bash "$(CURDIR)/e2e/lib/reap.sh" "$(CURDIR)" kill || true; \
+	exit $$rc
 
 ## e2e-shots: the same run with E2E_SHOTS=1, refreshing the committed images in e2e/artifacts/.
 # `make e2e` writes nothing git tracks (test-results/ and playwright-report/ are ignored), so the

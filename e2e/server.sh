@@ -14,17 +14,24 @@
 #   - exits non-zero, with the captured logs, if the build fails, the fake API fails to start, or
 #     /readyz never answers. It never exits 0 while not serving, and never serves while not ready —
 #     a framework that reports green when nothing ran is worse than no framework.
-#   - kills every process it started on every exit path, and kills it *completely* (see cleanup).
+#   - kills every process it started on every exit path, and kills it *completely* (see cleanup);
+#   - records every pid it started in the scratch dir's `server.pid`, one per line. The record is
+#     the owner mark e2e/lib/reap.sh reads: the trap only fires on signals a handler can receive,
+#     and Playwright's webServer teardown does not always let it fire — so what a killed run left
+#     behind is reaped by its **record**, by whoever calls the reaper. `make e2e` does, before and
+#     after the run (see the e2e: target).
 #
 # Env:
 #   E2E_PORT        the HTTP port cmxweb listens on (default 8090; must be free)
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
-#   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way)
-#   E2E_CHECK_ONLY=1 run the leaked-process check (§0) and exit — start nothing, build nothing.
-#       Report-only: killing under --check-only would turn a question into an action.
-#   E2E_KILL_LEAKED=0 report the leaked processes of *this* checkout instead of killing them
-#       (default 1 — see §0; `make e2e` always builds its own server, so a server from this checkout
-#       that outlived a finished run is a leak, and the check is now scoped to this checkout's paths)
+#   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way). A
+#       kept dir of a live run is spared by the reaper's pid check; of a dead run it is reaped.
+#   E2E_CHECK_ONLY=1 run the leftover check (§0: this checkout's processes *and* every scratch dir
+#       on the box) and exit — start nothing, build nothing. Report-only: killing under
+#       --check-only would turn a question into an action.
+#   E2E_KILL_LEAKED=0 report the leftover processes of *this* checkout instead of killing them
+#       (default 1 — see §0; `make e2e` always builds its own server, so anything from this
+#       checkout that outlived a finished run is a leak)
 
 set -euo pipefail
 # Monitor mode, and it is the leak fix, not a cosmetic flag.
@@ -67,63 +74,45 @@ fail() {
   exit 1
 }
 
-# ——— 0. the leak check ————————————————————————————————————————————————————————————————
+# ——— 0. the leftover check —————————————————————————————————————————————————————————————
 # Every process this script starts is recorded in PIDS_TO_KILL and killed by its trap — for the run
 # that is running now. It says nothing about a server left behind by a run that *died*, and WP12
 # produced exactly that: four processes from a deleted worktree, still listening, found in `ps` a day
-# later because nothing in the suite ever looked.
+# later because nothing in the suite ever looked. So the suite looks on every start — and now also
+# after every run, from the `make e2e` target's postflight.
 #
-# So the suite now looks, on every start. `pgrep -a` prints pid + full command line, which is what
-# makes a leak diagnosable from the log alone: the command line carries the checkout path the server
-# was started from, so a server from a worktree that no longer exists names itself.
+# Both ends run the same script: **e2e/lib/reap.sh**, which owns the whole question. Its header
+# carries the design; in short, it reaps in two halves:
 #
-# The pattern is scoped to *this* checkout (WP43). `pgrep -f` matches the whole command line, so
-# `[b]in/cmxweb serve` matched every checkout's e2e server and every recipe shell whose argv contained
-# the pattern: a sibling worktree's server showed up as a leak in this run's log. The bracket trick
-# only keeps the script from matching *itself* — it says nothing about which tree the match came from.
+#   - processes — this checkout's leftover `cmxweb serve` and `fake-kube-api.mjs`, matched on argv
+#     *tokens* against this ROOT. The scoping history is WP43's: `pgrep -f` matches the whole
+#     command line, so the first version of this check matched every checkout's server and every
+#     recipe shell whose argv quoted the pattern — and killed the very wrapper that invoked it
+#     (`make: *** [e2e] Terminated`, after every test had passed). A path prefix is not identity:
+#     `$cmux-manager-web/bin/cmxweb` must not read as a match for
+#     `$cmux-manager-web-wp43-e2e-logs/bin/cmxweb`, and a mention must not read as an exec. A
+#     process from another checkout is not yours to kill; it is never matched.
+#   - scratch directories — every `/tmp/cmxweb-e2e.*` on the box, judged by the `server.pid` this
+#     script writes below, not by age: any recorded pid still alive means a live run (another
+#     checkout's included — liveness is not scoped by tree, so a live run is never collateral),
+#     and a dead record means the dir belongs to a dead run.
 #
-# The scoping is done on argv *tokens*, not on a substring of the command line. `pgrep -a` prints
-# "pid argv…", so the fields below are the command line's own words: a leak is a process whose argv
-# has this ROOT's binary at $2 (with `serve` at $3) or this ROOT's fake API at $3 under `node`. A
-# whole-line match cannot make that distinction, and the difference is not hypothetical — the first
-# version of this check asked whether the line *contained* the path, and `make e2e`'s own wrapper
-# shell carries the entire expanded recipe text in its argv (the preflight's pgrep pattern is one of
-# the things in it). That wrapper is the run's own grandparent, so the check killed the process that
-# was invoking it: `make: *** [e2e] Terminated`, after every test had already passed. A path prefix
-# is not identity; `$cmux-manager-web/bin/cmxweb` must not read as a match for
-# `$cmux-manager-web-wp43-e2e-logs/bin/cmxweb`, and a mention must not read as an exec.
-#
-# Killing is the default now that `make e2e` always builds its own server (3f54d53 kills this
-# checkout's leftovers by absolute path before it runs, and that loop matches cmxweb only — the node
-# process is this check's to clean). A server from this checkout that survived a finished run is a
-# leak worth killing; one from another checkout is not yours to kill, so it is never matched.
-# `E2E_KILL_LEAKED=0` restores report-only for the case where a warm server is the *intended* state —
-# Playwright's `reuseExistingServer` fast path — and `E2E_CHECK_ONLY=1` always reports only, since a
-# check that answers a question should not also act on it.
-leaked_pids() {
-  pgrep -a -f 'cmxweb serve|fake-kube-api\.mjs' 2>/dev/null | awk -v root="$ROOT" '
-    ($2 == root "/bin/cmxweb" && $3 == "serve") || ($2 == "node" && $3 == root "/e2e/fake-kube-api.mjs")
-  ' || true
-}
-LEAKED="$(leaked_pids)"
-if [ -n "$LEAKED" ]; then
-  while IFS= read -r line; do
-    [ -n "$line" ] || continue
-    printf 'e2e/server: LEAKED from an earlier run: %s\n' "$line" >&2
-  done <<<"$LEAKED"
-  if [ "${E2E_CHECK_ONLY:-0}" = "1" ]; then
-    printf 'e2e/server: reported only (E2E_CHECK_ONLY=1)\n' >&2
-  elif [ "${E2E_KILL_LEAKED:-1}" = "1" ]; then
-    while read -r pid _rest; do
-      [ -n "$pid" ] && { kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true; }
-    done <<<"$LEAKED"
-    printf 'e2e/server: killed the leaked processes above (E2E_KILL_LEAKED defaults to 1; 0 to report only)\n' >&2
-  else
-    printf 'e2e/server: reported only (E2E_KILL_LEAKED=0)\n' >&2
-  fi
+# The old inline version of the process check needed a `self=$$$$` guard against the recipe's own
+# shell because it ran `pgrep` inside the recipe. The reaper does not: it is a separate process,
+# and the token match cannot be fooled by a wrapper quoting the pattern anyway. Killing is the
+# default now that `make e2e` always builds its own server; `E2E_KILL_LEAKED=0` restores
+# report-only for the case where a warm server is the *intended* state — Playwright's
+# `reuseExistingServer` fast path — and `E2E_CHECK_ONLY=1` always reports only, since a check that
+# answers a question should not also act on it.
+if [ ! -f "$ROOT/e2e/lib/reap.sh" ]; then
+  log "e2e/lib/reap.sh not found under $ROOT — wrong checkout?"
+  exit 1
 fi
+REAP_MODE=kill
+[ "${E2E_CHECK_ONLY:-0}" = "1" ] && REAP_MODE=report
+[ "${E2E_KILL_LEAKED:-1}" = "0" ] && REAP_MODE=report
+bash "$ROOT/e2e/lib/reap.sh" "$ROOT" "$REAP_MODE"
 if [ "${E2E_CHECK_ONLY:-0}" = "1" ]; then
-  [ -n "$LEAKED" ] || printf 'e2e/server: no leaked cmxweb/fake-kube-api processes\n' >&2
   exit 0
 fi
 
@@ -154,6 +143,14 @@ fi
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/cmxweb-e2e.XXXXXX")" || { echo "e2e/server: mktemp failed" >&2; exit 1; }
 [ "${E2E_KEEP_LOGS:-0}" = "1" ] && log "scratch dir: $SCRATCH"
 
+# The owner record e2e/lib/reap.sh reads (see the header's contract note). One pid per line,
+# appended as each process starts: this shell's first, then the fake API's, then the server's.
+# Any line still alive means the run is alive and the dir must not be swept; every line dead
+# means the dir belongs to a dead run and is stale. The trap deletes the dir on the paths it can
+# be told about — this record is what the paths it cannot be told about (SIGKILL) leave behind.
+: > "$SCRATCH/server.pid"
+printf '%s\n' "$$" >>"$SCRATCH/server.pid"
+
 kill_job() {
   # Kill one recorded job *and everything under it*. `set -m` gave it a process group whose PGID is
   # its PID, so `kill -- -PID` signals the group; the plain `kill PID` is the fallback for a shell
@@ -183,6 +180,7 @@ PIDS_TO_KILL=()
 node "$ROOT/e2e/fake-kube-api.mjs" 0 "$ROOT/e2e/fixtures/kube.json" \
   > "$SCRATCH/fake-api.log" 2>&1 &
 PIDS_TO_KILL+=("$!")
+printf '%s\n' "$!" >>"$SCRATCH/server.pid"
 
 # Poll for the READY line rather than sleeping a fixed amount: the port is ephemeral, so the URL is
 # only knowable from the process's own output, and a fixed sleep is either slow or racy.
@@ -273,6 +271,7 @@ log "starting cmxweb serve on $BASE_URL"
 "$BIN" serve --config "$CONFIG_FILE" > "$SCRATCH/cmxweb.log" 2>&1 &
 CMXWEB_PID="$!"
 PIDS_TO_KILL+=("$CMXWEB_PID")
+printf '%s\n' "$CMXWEB_PID" >>"$SCRATCH/server.pid"
 
 READY=""
 for _ in $(seq 1 300); do
