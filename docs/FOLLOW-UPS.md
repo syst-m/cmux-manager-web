@@ -440,7 +440,8 @@ silently substitutes the in-cluster config. So the empty-`Host` result described
 from the path the citation quotes; the guard is defense in depth for a case measurement says never
 fires, and the live defect sits beside it. That half is F23. Evidence: `internal/kube/client.go`
 (the kubeconfig branch of `RESTConfig`) and `internal/kube/client_test.go` (the new case beside the
-unparseable-file assertion).
+unparseable-file assertion). WP63 later landed the precondition that catches F23's live half
+(`validateKubeconfig`, wave 22) and corrected the guard comment the entry's own quote preserves.
 
 ### F23 — a parseable kubeconfig that is not a kubeconfig silently becomes the in-cluster config
 
@@ -460,8 +461,107 @@ in-cluster config has a host and passes the empty-`Host` check.
 > a working config"*); WP59 checked, found the premise false, and the measurement reaches the
 > register through the wave-21 merge, the report not being in the tree.
 
-**Status: Open.** Found by WP59, numbered by WP61: the report proposed it as F22, and F22 is the
-`REPLACE-ME` finding above — the register's highest number — so the entry took the next open one.
+**Status: Closed** — in WP63, wave 22. The kubeconfig branch of `RESTConfig()` now runs
+`validateKubeconfig` *before* `BuildConfigFromFlags`: the same `clientcmd.LoadFromFile` parse the
+builder performs, done up front — the file must name at least one cluster and its current-context
+must resolve to a context naming an existing cluster — so the substitution cannot happen silently; a
+parseable non-kubeconfig is rejected naming the file and never its contents. WP63 re-verified the
+premise against the client-go v0.37.1 source (`merged_client_builder.go:96-127`) and re-measured ten
+shapes in both environments: the substituted host appears under a fake
+`KUBERNETES_SERVICE_HOST`/`PORT` and the error path under cleared ones, with a hostless config and
+nil error for none of the ten. The regression test sets the two variables to a fake value rather
+than clearing them — clearing them proves only the error path — and was observed failing before the
+fix, naming the substituted host. WP59's `cfg.Host == ""` guard is kept as defense in depth and its
+comment now carries the measured account. Evidence: `internal/kube/client.go` (`validateKubeconfig`,
+the kubeconfig branch of `RESTConfig`) and `internal/kube/client_test.go`
+(`TestRESTConfigCatchesTheInClusterSubstitution`).
+
+### F28 — `validateKubeconfig`'s clusters check cannot be the reason a file is rejected
+
+`internal/kube/client.go:118` rejects a kubeconfig when `len(cfg.Clusters) == 0`. Softening that
+predicate to a never-true form (`< 0`) changes no test outcome, and the reason is structural rather
+than a gap in the test: whenever `Clusters` is empty, either `CurrentContext` is empty or
+unresolvable — and the context check at `:121` fires — or the context names a cluster that is absent
+from the empty map, and the check at `:125` fires. The clusters check therefore never causes a
+rejection on its own; its only effect is the wording of the message (*"not a kubeconfig: no clusters
+defined"* rather than *"no cluster for the current context"*).
+
+**Status: Open.** Found by the orchestrator's mutation of WP63's merged branch. The package's own
+two mutations (deleting the call, and neutering the parse-error branch) both fail the new test, so
+the precondition as a whole is guarded — this is one redundant predicate inside a function that is
+otherwise tested, not an untested function.
+
+**Why it matters:** it is the second consecutive wave in which a package adds a check that cannot be
+the discriminator — WP59's `cfg.Host == ""` guard was proven unreachable in wave 21, and WP63
+replaced its premise and then added a second unreachable check beside it. A package that is asked to
+add a guard should ask which input only that guard rejects.
+
+## 6 · Web SPA
+
+### F25 — the spec-grading rows for `/logout` need a `noCsrf` flag the EXPECT table only offered one other write
+
+`client.test.ts`'s EXPECT rows are graded against `api/openapi.yaml` through `hasParam`
+(`web/src/api/client.test.ts:95`): each row's `idem`/`dry`/`confirm` columns assert whether the
+operation *declares* `Idempotency-Key`, `dryRun` and `confirm` as parameters, and the `noCsrf` flag
+(`:130`) asserts the absence of a declared `X-Cmxweb`. `POST /api/v1/logout`'s description says
+cookie-authenticated callers send `X-Cmxweb: 1` — but the operation declares **no `parameters:`
+block at all**, the same omission `login/local` carries. So the logout row can only be written
+`noCsrf: true` (`:155`), and the table's *"The one write"* comment (`:124`), which named
+`POST /login/local` as the single unmarked write, had to be rewritten to name both. The package
+file says nothing about the EXPECT table; the flag and the comment fix are the code's own tripwires
+talking, and the register entry is that a spec which describes CSRF in prose while declaring no
+parameter for it forces the row's shape.
+
+> **Pointed at by** `web/src/api/client.test.ts:124-130` — *"A write the spec does \*not\* mark
+> with `X-Cmxweb`: `POST /login/local` …"* — the comment before the correction named one route; the
+> logout row made it two.
+
+**Status: Open.** Found by WP62, wave 22, while adding the `logout` row.
+
+### F26 — the package's ownership list omits the two files its own tripwires force
+
+*"Nothing outside the owned files changed"* (`docs/work-packages/wave22-web-logout.md:132`) — but
+the package also commands an `api` method (`:124`'s Definition of done: *"`web/src/api/client.ts`
+exports a `logout()`"*), and `api`'s shape is pinned in two files the **You own** list (`:68-76`)
+never names: `web/src/api/client.test-d.ts`, whose
+`Methods = Expect<Equals<keyof Declared, keyof typeof api>>` (`:149`) is a compile error the moment
+`api` gains a member — so `Declared` must gain `logout` and the per-method assertion must line up;
+and `web/src/test/harness.tsx`, whose stub route table answers any unknown URL with a 404 envelope
+that throws — `client.test.ts` loops `CALLS` over every method, so `'POST /api/v1/logout'` must be
+one row of it. Both edits are one line each and neither is discretionary, but the ownership map and
+the tripwires disagree, and a package that says *edit only these files* while grading itself on the
+files it listed breaks on its own tripwires unless the tripwire files are on the list. (The same
+section's *"client.ts gets a named export"* (`:36`) also read loosely: the file's convention — one
+member per row of the path catalog — and `Record<keyof typeof api, …>` make `api.logout()` the
+form; a standalone named export would have failed both tripwires.)
+
+> **Pointed at by** `docs/work-packages/wave22-web-logout.md:132` — *"two mutations confirmed applied
+> and confirmed failing; nothing outside the owned files changed."*
+
+**Status: Open.** Found by WP62, wave 22. The edit is made; the entry is the standing claim that a
+package's ownership list must cover the files its own verification pins.
+
+### F27 — two of the premise table's greps do not reproduce
+
+The package cut against `35d5b7f` and vouches that *"Every location above was opened against
+`35d5b7f`"* (`:119`). Two of the four rows in its premise table do not hold there. `:19` claims
+`grep -rn 'logout\|signOut\|sign-out' web/src --include='*.ts*'` is **zero hits**; it returns two —
+`web/src/App.test.tsx:7` (*"a 500 on `/api/v1/me` is an error, not a sign-out"*) and `:103` (the
+test name `'a 401 on the identity read is a sign-out…'`) — both the English phrase "sign-out" in a
+B1 comment and test name, never an implementation. `:22` claims
+`grep -n 'export function' web/src/App.tsx` yields `App:51`, `loadOrWait:171`, `Sidebar:178`,
+`Topbar:215`, `Tabbar:250`; the four latter are module-private — the grep returns exactly one line,
+`App:51`. Both conclusions survive: there is no client function, no logout test, and the component
+inventory was right to the line. But the table claims the greps produce those outputs, and the
+commands disagree with the claims — the same shape this register already documents twice: a count
+nobody re-measures decays into a claim (the Counts section below), and here a claim that was wrong
+on the day it was written.
+
+> **Pointed at by** `docs/work-packages/wave22-web-logout.md:19` — *"**zero hits.** No client
+> function, no component, no test."* — and `:22` — *"`App:51`, `loadOrWait:171`, `Sidebar:178`,
+> `Topbar:215`, `Tabbar:250`."*
+
+**Status: Open.** Found by WP62, wave 22, by re-running both greps against `35d5b7f`.
 
 ---
 
