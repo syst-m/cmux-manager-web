@@ -40,16 +40,27 @@ No shared sequence. If you add a component test file, it does not take a number.
 1. **Apply WP40's hand-forward exactly.** Three parts, all of them already written for you in
    `docs/work-packages/wave14-api-contract.md`'s Hand forward section — read that file, do not re-derive
    the shape:
+   *(Corrected after merge: that section never contained the TypeScript this package says it did. Its
+   line 103 reads only "The exact `confirm` parameter declaration, quoted…" and nothing in the repo or
+   in docs/ holds a snippet — so "read that file, do not re-derive the shape" pointed at nothing, and
+   the package's own prose was in fact the only specification. The fix was specified exactly enough to
+   apply; the citation was the defect, not the instruction.)*
    - `web/src/api/client.ts:3` — the comment says "the spec's 46 paths / 48 operations"; the spec now
      declares 49 paths / 51 operations. Correct it.
    - `web/src/api/client.test.ts` — add `confirm: boolean` to the `Expectation` interface and the
      `hasParam(e.specPath, e.verb, 'confirm')` assertion beside the existing `dryRun` one, then set
      `confirm: true` on the 13 write rows and `false` on every other row. The exact snippet is in the
-     hand-forward.
+     hand-forward. *(13 true / 32 false across a 45-row table, confirmed after merge against the 13
+     `#/components/parameters/Confirm` references api/openapi.yaml declares.)*
    - `web/src/api/types.ts` — WP40 says it needs nothing for `confirm` (it already types
      `confirm?: boolean` and `client.ts` already sends it). Verify that claim rather than trusting it:
      check the 13 named methods really do send `?confirm=true`, and if any does not, that is a finding
      to report, not a thing to silently patch.
+     *(Corrected after merge: the claim holds — types.ts needs nothing — but the parenthetical mislocates
+     the reason. `confirm?: boolean` is not in `types.ts` at all; it is `WriteBodyOptions.confirm` at
+     `client.ts:252`, and all 13 write methods spread `...opts` into `write()`, which is the only place
+     `confirm` reaches the query string. So types.ts needs nothing because the field was never there,
+     not because it is already typed there.)*
 
    The grading here is the test's: once `confirm` is in the `Expectation` interface, every row that
    claims `confirm: true` is checked against the spec, so a row that lies about its own operation fails.
@@ -64,7 +75,10 @@ No shared sequence. If you add a component test file, it does not take a number.
 
    Make the decision and take the cheaper branch that is *correct*: for each of the three, either find
    the page where it belongs and use it there (WP24's mockups in `docs/ui-options/` are the reference for
-   what it was built for), or delete the component and its test. Keep-or-delete per component is yours,
+   what it was built for), or delete the component and its test.
+   *(Corrected after merge: `docs/ui-options/` does not exist — the mockups are in `docs/mockups/`, and
+   design.md:363 confirms `docs/mockups/components.html` is the variant sheet this sentence means.)*
+   Keep-or-delete per component is yours,
    and it is legitimate to keep one and delete two — say which and why, per component, in the report.
    Do not leave a fourth wave's queue holding this.
 
