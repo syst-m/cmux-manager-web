@@ -99,10 +99,20 @@ document itself had never been written.
 
 ## Status
 
-**Pre-implementation (wave 1).** The design set is written and this scaffold is in place —
-Dockerfile, Makefile, CI, the verification scripts. `cmd/`, `internal/`, `api/`, `web/`, and
-`deploy/` are being built in parallel work packages; until they merge, the gates above that read
-those trees fail loudly by design.
+**M3 in progress.** M0–M2 are closed and every gate passes on `main`: `go test ./...` green across
+14 packages, `make lint` green, `make dist-check` green, and `make e2e` at 47 Playwright tests
+passing. The web suite is 288 vitest tests across 38 files; Go coverage is 82.4%, both re-measured
+on the merged tree and tabulated in [docs/testing/matrix.md](docs/testing/matrix.md).
+
+The app is deployed to the `ade-sandbox` namespace and serving at `https://10.10.111.144/`. Login
+is the one thing that does not work end-to-end yet: freeidp has no `cmux-manager-web` client row,
+so the OIDC exchange cannot be verified and the `redirect_base` fix is held behind it.
+
+Milestone-by-milestone state lives in the §9 table of [docs/plan.md](docs/plan.md), which is
+re-derived rather than carried forward; the wording this paragraph replaced — "Pre-implementation
+(wave 1)" — had been stale for about twenty waves, for the same reason the `Lines` column in
+[docs/README.md](docs/README.md) was stale: nothing in the gate ties either number to the tree, so
+both moved only when someone remembered to move them.
 
 ## License
 
