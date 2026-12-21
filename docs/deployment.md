@@ -714,10 +714,18 @@ spec:
           projected:
             defaultMode: 0400
             sources:
+              # No `audience:` here, and WP25's first deploy is the reason. With §1.4's
+              # `audience: api` the kubelet mints a token whose only aud is "api"; k3s's
+              # kube-apiserver accepts `https://kubernetes.default.svc.cluster.local` and `k3s`,
+              # so that token is correctly signed and still refused — every informer gets
+              # `failed to list *v1.Pod: Unauthorized`, the pod never syncs a cache, /readyz stays
+              # false, and the CrashLoopBackOff reads like an RBAC bug from outside. (RBAC bugs
+              # answer 403 Forbidden; 401 is authentication, which is why the Role was not the
+              # problem.) Omitting the field makes the kubelet ask the serving API server for its
+              # own audience, which is right on k3s and on upstream kube alike.
               - serviceAccountToken:
                   path: token
                   expirationSeconds: 3600
-                  audience: api
               - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
         - name: tmp
           emptyDir: {}
