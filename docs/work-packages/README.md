@@ -640,6 +640,68 @@ package that found it. And the debugger's pass over `internal/kube` found that
 `client_test.go:143` assertion pinning the untrimmed `"  sa-token\n"` is what has been protecting
 it.
 
+## Wave 20 packages
+
+Two packages, and both of them are wave 19's hand-forward — the wave contains no invented work,
+because the previous wave handed forward exactly two named defects and inventing a third to fill a
+quota is how a wave ends up with two agents whose work gets discarded.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave20-token-file](wave20-token-file.md) | `internal/kube/client.go`, `internal/kube/client_test.go`, `docs/deployment.md` | standard |
+| [wave20-offgroup-session](wave20-offgroup-session.md) | `internal/auth/auth.go`, `internal/auth/auth_test.go`, `e2e/journeys/14-login-form.spec.ts` | standard |
+
+**Both worktrees sit on `568c5c8`, the commit that cut the packages, not on the `2e9a45e` their
+headers name.** The packages were authored against `2e9a45e` and committed in `568c5c8`; branching
+a worktree from the commit that *contains* the brief is what makes the brief readable inside the
+worktree, which wave 19 learned the hard way when WP55's agent had to `git show` its own package
+file to read it.
+
+**The `e2e/journeys/**` seam narrows rather than repeats.** Wave 19 gave one package the whole
+directory because two agents in it produce two merges whose published test counts disagree. Here
+WP58 owns exactly one spec — `14-login-form.spec.ts`, the file its own fix flips — and WP57 owns no
+e2e at all, so the count stays single-owner without a package having to monopolise fourteen files.
+The rest of `e2e/journeys/**` is on WP58's do-not-touch list by name, with the instruction that a
+breakage there is a finding to report, not a licence to edit.
+
+**Prioritisation between the two was settled with a fact, not a guess.** `deploy/plain-yaml/10-config.yaml:55`
+sets `mode: both`, so the live deployment never exercises off-mode: the `ModeOff` defect is real but
+confined to the e2e G4 profile, while the `BearerTokenFile` bug is live-production and is the reason
+`https://10.10.111.144/` has been serving a frozen dashboard with a dead write path for eighteen
+hours while reporting itself healthy. That ranks WP57 above WP58 on value, which is worth recording
+because the two are otherwise indistinguishable in size and both are one-file fixes.
+
+**Ports.** WP57 gets `E2E_PORT=8160` (also claiming 8161), WP58 gets `8162` (also 8163) — the pair
+form is wave 16's rule, since `Makefile:311` derives the off-profile server's port as `E2E_PORT + 1`
+and any run therefore needs two free ports, not one.
+
+**Closed.** WP57 merged via `ecc6047` (tip `4c626cc`), WP58 via `2879679` (tip `6c4bc6c`), on top of
+`47003c2`, which corrects WP57's own package file: it cited the stale `audience: api` as
+`docs/deployment.md:719` when it is at `:720`, and the agent caught the off-by-one in its report
+rather than implementing past it. The gate was run on the merged tree — `go test ./...` exit 0,
+`make lint` exit 0 with `0 issues.`, `E2E_PORT=8170 make e2e` exit 0 with `51 passed (25.3s)`,
+`make dist-check` exit 0 with the tree clean afterwards. The e2e run is the only proof of WP58's
+spec flip: its worktree verification was Go-only, and a flipped assertion only proves itself against
+a live off-profile server, where test 51 — *the minted session authenticates* — is what passes.
+
+WP58's mutation set got a third mutation that its author had not tried. Its own two reverted the
+session lookups; the third replaced the branch's fallback `Anonymous()` with the zero `Subject{}`,
+which is a different property — that the fallback is the *anonymous subject* and not merely an
+error-free one. It fails both WP58's new test and the pre-existing `TestOffModeAnonymousOnAGatedRoute`,
+which is the corroboration that the new test's control case is load-bearing rather than decorative.
+Each mutation was grep-confirmed applied before its result was believed, and the file restored
+byte-identically (md5-verified) afterwards.
+
+Two follow-ups came out of the wave, neither yet packaged. WP57 reports that the `__IMAGE__`
+contract comment and the `CmuxManagerScrapeDown` comment exist in `docs/deployment.md` but not in
+`deploy/templates/30-deployment.yaml.tmpl` — doc→template drift in the opposite direction from the
+`audience:` fix — and separately that a byte-level gate on `docs/deployment.md`'s embedded manifests
+should be its own package, because such a gate conflicts with the `*labels` anchor convention every
+sibling block shares. And WP58 asks whether `TestOffModeAnonymousOnAGatedRoute`'s comment
+("authenticate() ignores credentials entirely") deserves the same sentence-level treatment it gave
+test 3's parenthetical; it left the file alone and flagged the call rather than deciding it inside a
+package that owns the test but not its prose.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
