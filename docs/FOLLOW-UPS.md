@@ -312,7 +312,44 @@ warning names the config key and the mounted file, never the value). `TestOIDCRP
 carries the placeholder row and asserts the public-client shape as a pair, and
 `TestNewOIDCRPPlaceholderSecretWarning` pins the warning's text.
 
-## 3 · API contract and handlers
+### F51 — a rejected authorisation code is reported as a server error, because the token endpoint's body is discarded
+
+`Exchange` reads the response body only on the success path. On a non-200 it records the status code
+and drops the body:
+
+> **Pointed at by** `internal/auth/oidc.go:455-457` — *"if resp.StatusCode != http.StatusOK { return
+> nil, fmt.Errorf(\"auth: oidc: token exchange: unexpected status %d\", resp.StatusCode) }"*.
+
+So the three things RFC 6749 §5.2 puts in that body — `invalid_grant` (the code is spent, expired, or
+was never issued: a **normal** outcome for a replayed or stale callback), `invalid_client` (our
+credentials are wrong: a **deployment** fault needing an operator), and `server_error` (the IdP itself
+is broken) — arrive at the caller as one indistinguishable untyped `fmt.Errorf`. `WriteAuthError` then
+routes it through `auth.Status`/`auth.Code`, which have no type to work with and fall through to
+`500 internal`, and its own `if status == http.StatusInternalServerError { message = "internal error" }`
+overwrites the message — so even the status code the app *did* learn is lost to the client.
+
+Observed on the deployed app rather than inferred: `GET /login/callback` with a valid `state` and a
+bogus `code` answers `500 {"error":{"code":"internal","message":"internal error","requestId":"…"}}`,
+while the same request with a wrong `state` correctly answers
+`401 {"error":{"code":"invalid_state", …}}`. The state check is right; the exchange's error path is the
+half that cannot tell a user error from a server one.
+
+**Why this is worth more than a wording fix.** The wrong-secret case is the one that held M3 open for two
+waves, and its symptom through this path is a generic 500 naming nothing but `internal` — an operator
+facing a bad `client_secret_file` and a user facing a stale callback see the same response. The fix is
+to read the body on the non-200 path, parse §5.2's `error` field, and return a typed auth error so
+`auth.Status`/`auth.Code` can answer `400 invalid_grant` (and `invalid_client` distinctly) instead of
+falling through. `docs/api.md` §1.3's table needs a row for it: the table covers `invalid_request` 400
+for "§2.2's callback" but names no code for a code the IdP rejected.
+
+`internal/auth/oidc_test.go:857` **demonstrates the discard rather than catching it** — the row feeds a
+body of `{"error":"invalid_grant"}` with a 400 and asserts only the string
+`"auth: oidc: token exchange: unexpected status 400"`, so the test pins the loss instead of pinning the
+`error` field. A test that asserted the parsed `invalid_grant` would fail today, which is the point.
+
+**Status: Open**, filed by the orchestrator while probing the deployed app for M3's second half. Not
+delegatable into wave 24: `internal/auth/oidc.go` is not a wave-24 file, and the fix pairs with an
+`docs/api.md` §1.3 row that wave 24's ownership assigns elsewhere.
 
 ### F12 — the metrics example named a metric the allowlist does not serve
 
