@@ -90,7 +90,7 @@ func (r *Router) handleSession(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	_ = writeDTO(w, req, http.StatusOK, r.sessionDetail(pod))
+	_ = writeDTO(w, req, http.StatusOK, r.sessionDetail(req.Context(), pod))
 }
 
 // ——— the fifteen §4.3-§6 and §12 routes (WP28) ———
@@ -298,7 +298,7 @@ func (r *Router) handleSessionDrift(w http.ResponseWriter, req *http.Request) {
 		WriteAuthError(w, req, err)
 		return
 	}
-	fields, drifted := r.comparePodToTemplate(pod, ss)
+	fields, drifted := r.comparePodToTemplate(req.Context(), pod, ss)
 	_ = writeDTO(w, req, http.StatusOK, dto.DriftResponse{
 		SessionID:     pod.Name,
 		Drifted:       drifted > 0,
@@ -352,7 +352,7 @@ func (r *Router) handleSessionConfig(w http.ResponseWriter, req *http.Request) {
 			body.Env[key] = cm.Data[key]
 		}
 	}
-	body.SecretRefs = append(body.SecretRefs, r.sessionDetail(pod).SecretRefs...)
+	body.SecretRefs = append(body.SecretRefs, r.sessionDetail(req.Context(), pod).SecretRefs...)
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
@@ -573,7 +573,7 @@ func (r *Router) handleSessionKeys(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
-	name, secret := r.authorizedKeySecret(pod)
+	name, secret := r.authorizedKeySecret(req.Context(), pod)
 	_ = writeDTO(w, req, http.StatusOK, authorizedKeysBody(name, secret))
 }
 
@@ -628,7 +628,7 @@ func (r *Router) handleSessionKeysAuthorized(w http.ResponseWriter, req *http.Re
 			"publicKey is not an OpenSSH public key (§6.2)")
 		return
 	}
-	secretName, secret := r.authorizedKeySecret(pod)
+	secretName, secret := r.authorizedKeySecret(req.Context(), pod)
 	if secret == nil {
 		notFound(w, req, "secret", sshKeySecretName)
 		return
@@ -705,7 +705,7 @@ func (r *Router) handleSessionHostKeyRegenerate(w http.ResponseWriter, req *http
 	if !ok {
 		return
 	}
-	secretName, secret := r.hostKeySecret(pod)
+	secretName, secret := r.hostKeySecret(req.Context(), pod)
 	if secret == nil {
 		notFound(w, req, "secret", hostKeySecretName)
 		return
@@ -785,7 +785,7 @@ func (r *Router) handleSessionSecretReveal(w http.ResponseWriter, req *http.Requ
 			"reason must be at least %d characters (§12.2)", minRevealReason)
 		return
 	}
-	name, value, ok := r.revealSecret(pod, key)
+	name, value, ok := r.revealSecret(req.Context(), pod, key)
 	if !ok {
 		notFound(w, req, "secret", key)
 		return
@@ -853,7 +853,7 @@ func (r *Router) sessionSummary(pod *corev1.Pod) dto.SessionSummary {
 
 // sessionDetail projects a cached Pod onto dto.SessionDetail — the summary plus everything §4.2 says
 // belongs only on the detail page.
-func (r *Router) sessionDetail(pod *corev1.Pod) dto.SessionDetail {
+func (r *Router) sessionDetail(ctx context.Context, pod *corev1.Pod) dto.SessionDetail {
 	out := dto.SessionDetail{SessionSummary: r.sessionSummary(pod)}
 	if pod.Status.PodIP != "" {
 		ip := pod.Status.PodIP
@@ -881,7 +881,7 @@ func (r *Router) sessionDetail(pod *corev1.Pod) dto.SessionDetail {
 		}
 		out.Volumes = append(out.Volumes, vol)
 		if v.Secret != nil {
-			out.SecretRefs = append(out.SecretRefs, r.secretRef(pod.Namespace, v.Secret.SecretName))
+			out.SecretRefs = append(out.SecretRefs, r.secretRef(ctx, pod.Namespace, v.Secret.SecretName))
 		}
 		if v.ConfigMap != nil {
 			out.ConfigMapRefs = append(out.ConfigMapRefs, v.ConfigMap.Name)
@@ -893,7 +893,7 @@ func (r *Router) sessionDetail(pod *corev1.Pod) dto.SessionDetail {
 				out.ConfigMapRefs = append(out.ConfigMapRefs, ef.ConfigMapRef.Name)
 			}
 			if ef.SecretRef != nil {
-				out.SecretRefs = append(out.SecretRefs, r.secretRef(pod.Namespace, ef.SecretRef.Name))
+				out.SecretRefs = append(out.SecretRefs, r.secretRef(ctx, pod.Namespace, ef.SecretRef.Name))
 			}
 		}
 	}
@@ -1127,12 +1127,12 @@ func podPersistence(pod *corev1.Pod) dto.SessionPersistence {
 // secretRef projects a Secret onto dto.SecretRef — name, fingerprint, byte length, last modified —
 // which is §12.3's redaction rule applied to a reference: the value never appears, so an ETag over a
 // Secret-bearing response cannot become a per-value oracle.
-func (r *Router) secretRef(namespace, name string) dto.SecretRef {
+func (r *Router) secretRef(ctx context.Context, namespace, name string) dto.SecretRef {
 	ref := dto.SecretRef{Name: name}
 	if r.deps.Kube == nil || name == "" {
 		return ref
 	}
-	secret, err := r.deps.Kube.GetSecret(name)
+	secret, err := r.deps.Kube.GetSecret(ctx, name)
 	if err != nil || (namespace != "" && secret.Namespace != namespace) {
 		return ref
 	}
@@ -1979,7 +1979,7 @@ func ownerStatefulSet(pod *corev1.Pod) string {
 // all compared fields are reported, not only the differing ones ("the grace period appears with equal
 // values"), with driftedFields counting the differences; the paths are §4.5's own spelling; and the
 // §12.3 secrets rule applies, so a Secret comparison is fingerprint-vs-fingerprint.
-func (r *Router) comparePodToTemplate(pod *corev1.Pod, ss *appsv1.StatefulSet) ([]dto.DriftField, int64) {
+func (r *Router) comparePodToTemplate(ctx context.Context, pod *corev1.Pod, ss *appsv1.StatefulSet) ([]dto.DriftField, int64) {
 	fields := []dto.DriftField{}
 	var drifted int64
 	report := func(path string, committed, live any) {
@@ -2019,7 +2019,7 @@ func (r *Router) comparePodToTemplate(pod *corev1.Pod, ss *appsv1.StatefulSet) (
 	// endpoints cannot disagree about a fingerprint. v1 has one copy of each Secret to read, so these
 	// entries always report equal — their presence is what makes the rule visible in the body instead of
 	// only in a comment.
-	for _, ref := range r.sessionDetail(pod).SecretRefs {
+	for _, ref := range r.sessionDetail(ctx, pod).SecretRefs {
 		report("secrets."+ref.Name+".fingerprint", ref.Fingerprint, ref.Fingerprint)
 	}
 	return fields, drifted
@@ -2217,7 +2217,7 @@ func secretAttachments(pod *corev1.Pod) []string {
 // that carries any of keys. The named match is the documented location and always wins; the content match
 // covers the older shapes clusters actually run, where the same material lives in a single <session>-auth
 // Secret instead of the dedicated one §6.1 and §6.3 name.
-func (r *Router) findSecret(pod *corev1.Pod, want string, keys ...string) (string, *corev1.Secret) {
+func (r *Router) findSecret(ctx context.Context, pod *corev1.Pod, want string, keys ...string) (string, *corev1.Secret) {
 	if r.deps.Kube == nil {
 		return "", nil
 	}
@@ -2226,12 +2226,12 @@ func (r *Router) findSecret(pod *corev1.Pod, want string, keys ...string) (strin
 		if name != want {
 			continue
 		}
-		if secret, err := r.deps.Kube.GetSecret(name); err == nil {
+		if secret, err := r.deps.Kube.GetSecret(ctx, name); err == nil {
 			return name, secret
 		}
 	}
 	for _, name := range names {
-		secret, err := r.deps.Kube.GetSecret(name)
+		secret, err := r.deps.Kube.GetSecret(ctx, name)
 		if err != nil {
 			continue
 		}
@@ -2245,13 +2245,13 @@ func (r *Router) findSecret(pod *corev1.Pod, want string, keys ...string) (strin
 }
 
 // authorizedKeySecret resolves §6.1's cmux-ssh-key for a session.
-func (r *Router) authorizedKeySecret(pod *corev1.Pod) (string, *corev1.Secret) {
-	return r.findSecret(pod, sshKeySecretName, sshPublicKeyKey)
+func (r *Router) authorizedKeySecret(ctx context.Context, pod *corev1.Pod) (string, *corev1.Secret) {
+	return r.findSecret(ctx, pod, sshKeySecretName, sshPublicKeyKey)
 }
 
 // hostKeySecret resolves §6.3's cmux-ssh-host-key, including the legacy single-key shape.
-func (r *Router) hostKeySecret(pod *corev1.Pod) (string, *corev1.Secret) {
-	return r.findSecret(pod, hostKeySecretName, hostPublicKeyKey, hostPrivateKeyKey, legacyHostKeyKey)
+func (r *Router) hostKeySecret(ctx context.Context, pod *corev1.Pod) (string, *corev1.Secret) {
+	return r.findSecret(ctx, pod, hostKeySecretName, hostPublicKeyKey, hostPrivateKeyKey, legacyHostKeyKey)
 }
 
 // authorizedKey parses one authorized_keys line into dto.AuthorizedKey. An unparseable line returns the
@@ -2378,7 +2378,7 @@ func hostKeyPatch(secret *corev1.Secret, private, public string) ([]byte, error)
 // ("secrets/anthropic_api_key:reveal" → "key": "ANTHROPIC_API_KEY") and web/src/pages/Secrets.tsx puts a
 // Secret name in it, so the lookup tries both, in the order the route's noun implies: a Secret attached to
 // the session with that name first, then a data key of that name on any attached Secret.
-func (r *Router) revealSecret(pod *corev1.Pod, key string) (name, value string, ok bool) {
+func (r *Router) revealSecret(ctx context.Context, pod *corev1.Pod, key string) (name, value string, ok bool) {
 	if r.deps.Kube == nil || key == "" {
 		return "", "", false
 	}
@@ -2387,7 +2387,7 @@ func (r *Router) revealSecret(pod *corev1.Pod, key string) (name, value string, 
 		if !strings.EqualFold(name, key) {
 			continue
 		}
-		secret, err := r.deps.Kube.GetSecret(name)
+		secret, err := r.deps.Kube.GetSecret(ctx, name)
 		if err != nil {
 			continue
 		}
@@ -2396,7 +2396,7 @@ func (r *Router) revealSecret(pod *corev1.Pod, key string) (name, value string, 
 		}
 	}
 	for _, name := range names {
-		secret, err := r.deps.Kube.GetSecret(name)
+		secret, err := r.deps.Kube.GetSecret(ctx, name)
 		if err != nil {
 			continue
 		}

@@ -31,11 +31,9 @@ func IsNotFound(err error) bool {
 	return errors.Is(err, ErrNotFound) || apierrors.IsNotFound(err)
 }
 
-// secretReadTimeout bounds one GetSecret round trip. The kube package has no deadline of its own —
-// write.go's reads inherit the HTTP handler's context — and GetSecret keeps the name-only signature
-// internal/api's :reveal handler calls it with, so the context is built here rather than taken. Ten
-// seconds is the repo's other guard constant of the same shape (cmd/cmxweb's readHeaderTimeout and
-// internal/api's wsWriteTimeout); the one upstream request with a documented timeout is the
+// secretReadTimeout caps one GetSecret round trip, layered over the context the caller supplies.
+// Ten seconds is the repo's other guard constant of the same shape (cmd/cmxweb's readHeaderTimeout
+// and internal/api's wsWriteTimeout); the one upstream request with a documented timeout is the
 // Prometheus collector's 5s.
 const secretReadTimeout = 10 * time.Second
 
@@ -103,18 +101,15 @@ func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
 // struct." The caller reduces the object to a fingerprint and a byte length; a handler that
 // serialises a corev1.Secret has leaked every value in it.
 //
-// The context is built here rather than inherited. write.go's convention is a ctx parameter from
-// the HTTP handler, and GetSecret would follow it — except the signature is a package contract:
-// cmd/cmxweb's startup read and internal/api's :reveal handler both call it by name alone, and
-// internal/api is not this package's to change. A body that creates its own context makes
-// contextcheck mark GetSecret ctx-consuming and demand the same of its whole call chain (it
-// reports sessionDetail→secretRef→GetSecret at the handler in internal/api). The linter's
-// documented escape is a nolint directive on the declaration, which is why the fix lives here
-// and not in the file it gets flagged from.
-//
-// nolint:contextcheck
-func (c *Client) GetSecret(name string) (*corev1.Secret, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), secretReadTimeout)
+// The context comes from the caller (WP41 item 8): write.go's convention — a ctx parameter from the
+// HTTP handler — finally holds here too. It used to be built from context.Background() under a
+// // nolint:contextcheck, because cmd/cmxweb's startup read and internal/api's read helpers called
+// it by name alone and the generated context made contextcheck demand ctx all the way down the call
+// chain. Both callers can now supply one — the request's context in internal/api, the signal
+// context in cmd/cmxweb — and secretReadTimeout caps the caller's context rather than replacing it,
+// so the bound survives and the cancellation reaches the wire.
+func (c *Client) GetSecret(ctx context.Context, name string) (*corev1.Secret, error) {
+	ctx, cancel := context.WithTimeout(ctx, secretReadTimeout)
 	defer cancel()
 
 	secret, err := c.clientset.CoreV1().Secrets(c.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})

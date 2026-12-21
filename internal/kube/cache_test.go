@@ -288,7 +288,7 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 			return c.GetConfigMap("ade-agent-env")
 		}},
 		{"secrets", "ade-agent-env", func(c *Client) (metav1.Object, error) {
-			return c.GetSecret("ade-agent-env")
+			return c.GetSecret(t.Context(), "ade-agent-env")
 		}},
 		{"persistentvolumeclaims", "home-sess-one", func(c *Client) (metav1.Object, error) {
 			return c.GetPersistentVolumeClaim("home-sess-one")
@@ -309,7 +309,7 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 		{"pods", func(c *Client) error { _, err := c.GetPod("nope"); return err }},
 		{"services", func(c *Client) error { _, err := c.GetService("nope"); return err }},
 		{"configmaps", func(c *Client) error { _, err := c.GetConfigMap("nope"); return err }},
-		{"secrets", func(c *Client) error { _, err := c.GetSecret("nope"); return err }},
+		{"secrets", func(c *Client) error { _, err := c.GetSecret(t.Context(), "nope"); return err }},
 		{"persistentvolumeclaims", func(c *Client) error {
 			_, err := c.GetPersistentVolumeClaim("nope")
 			return err
@@ -364,7 +364,7 @@ func TestGetSecretReadsTheAPIRatherThanTheCache(t *testing.T) {
 		// empty and only a call that goes to the API can find this Secret.
 		client := newTestClient(t, Config{}, secretWithData(ns, name, value))
 
-		secret, err := client.GetSecret(name)
+		secret, err := client.GetSecret(t.Context(), name)
 		if err != nil {
 			t.Fatalf("GetSecret on an unstarted client: %v — a GetSecret that reads the cache misses "+
 				"here, because the informer has never run", err)
@@ -379,7 +379,7 @@ func TestGetSecretReadsTheAPIRatherThanTheCache(t *testing.T) {
 		// are the ones GetSecret itself put on the wire.
 		cs.ClearActions()
 
-		secret, err := client.GetSecret(name)
+		secret, err := client.GetSecret(t.Context(), name)
 		if err != nil {
 			t.Fatalf("GetSecret on a started client: %v", err)
 		}
