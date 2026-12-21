@@ -29,6 +29,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"io"
 	"log/slog"
 	"math/big"
@@ -843,6 +844,18 @@ func TestNewOIDCRPPlaceholderSecretWarning(t *testing.T) {
 	}
 }
 
+// TestOIDCRPExchangeFailures covers the two 200-shaped failures: a token body that parses but names
+// no access token, and a token body that does not parse. The non-200 rejections moved to
+// TestOIDCRPExchangeRejection, which asserts more than a message prefix — F51's defect was a
+// rejection whose §5.2 body was discarded, and the row here used to pin the discard:
+//
+//	{"400 from the IdP", `{"error":"invalid_grant"}`, http.StatusBadRequest,
+//	 "auth: oidc: token exchange: unexpected status 400"},
+//
+// The old row fed the body and asserted only that the status code appeared in the message. It never
+// asked whether the IdP's `error` value survived, so a fix that read the body and threw it away
+// again would still have passed it. The pinned-loss row is replaced there by a table over the three
+// OAuth error codes and the malformed-body cases.
 func TestOIDCRPExchangeFailures(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
@@ -854,9 +867,6 @@ func TestOIDCRPExchangeFailures(t *testing.T) {
 	}{
 		{"ok but empty access_token", `{"token_type":"Bearer"}`, http.StatusOK, "auth: oidc: token exchange: empty access_token"},
 		{"bad json", `not json`, http.StatusOK, "auth: oidc: token exchange: decode:"},
-		{"400 from the IdP", `{"error":"invalid_grant"}`, http.StatusBadRequest, "auth: oidc: token exchange: unexpected status 400"},
-		{"401 from the IdP", `{}`, http.StatusUnauthorized, "auth: oidc: token exchange: unexpected status 401"},
-		{"500 from the IdP", `{}`, http.StatusInternalServerError, "auth: oidc: token exchange: unexpected status 500"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -882,6 +892,139 @@ func TestOIDCRPExchangeFailures(t *testing.T) {
 	cancel()
 	if _, err := mustRP(t, c).Exchange(ctx, "code", "verifier"); err == nil {
 		t.Error("Exchange with a cancelled context = nil error, want the transport failure")
+	}
+}
+
+// TestOIDCRPExchangeRejection is F51's guard, and it replaces the pinned-loss row the old
+// TestOIDCRPExchangeFailures table carried for `{"error":"invalid_grant"}` at a 400.
+//
+// Three properties are asserted per rejection, because each was independently broken:
+//
+//   - **typed**: the error is an *AuthError, so auth.Status/auth.Code branch on it. A bare
+//     fmt.Errorf fell through both to 500/internal — a bogus code answered the user a server
+//     fault and the operator no way to tell their cases apart.
+//   - **the fact survives**: the IdP's `error` value appears in the message. This is the
+//     anti-collapse row-set — invalid_grant, invalid_client and server_error each name their own
+//     value here, and a fix that read the body but discarded the `error` field would pass the old
+//     row and die here naming the missing value. After the loop the surviving messages are also
+//     checked distinct, so the three codes cannot silently become one string again.
+//   - **the fact is bounded**: an over-long error_description is truncated on a rune boundary
+//     under maxOAuthErrorDescriptionBytes, and an `error` value that is not code-shaped (a prose
+//     sentence) does not ride into the message — the §1.3 rule that an error echoing a rejected
+//     body echoes the fingerprint, not the value.
+//
+// Rows where the IdP says nothing parseable — no body, `{}`, non-JSON, prose in `error` — fall
+// back to the exact pre-F51 message, so the lossy case keeps its old wording and the typed
+// rejection is the only new text.
+func TestOIDCRPExchangeRejection(t *testing.T) {
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	rows := []struct {
+		name   string
+		body   string
+		status int
+		// wantOAuth is the §5.2 `error` value that must survive into the message; empty means the
+		// IdP said nothing parseable and the pre-F51 fallback message is asserted exactly.
+		wantOAuth string
+		// wantDesc is the error_description that must survive (already under the cap); empty means
+		// the body carried none and the message must be the code alone.
+		wantDesc string
+	}{
+		{
+			"invalid_grant with a description",
+			`{"error":"invalid_grant","error_description":"Code expired or was already used."}`,
+			http.StatusBadRequest, "invalid_grant", "Code expired or was already used.",
+		},
+		{
+			"invalid_grant alone",
+			`{"error":"invalid_grant"}`,
+			http.StatusBadRequest, "invalid_grant", "",
+		},
+		{
+			"invalid_client with a description",
+			`{"error":"invalid_client","error_description":"Unknown client."}`,
+			http.StatusUnauthorized, "invalid_client", "Unknown client.",
+		},
+		{
+			// The row F51 was observed on: an IdP 500 arrives here as a 500 only because the bare
+			// fmt.Errorf fell through auth.Status. Typed, an IdP outage mid-callback is this
+			// user's failed login — 401/unauthenticated — and the surviving server_error says
+			// whose fault it is.
+			"server_error from an IdP that answers 500",
+			`{"error":"server_error"}`,
+			http.StatusInternalServerError, "server_error", "",
+		},
+		{
+			// The cap: 400 runes of description arrive; 160 plus an ellipsis come back, cut on a
+			// rune boundary — every é is two bytes, so a byte cut would strand half of one.
+			"an over-long description is truncated on a rune boundary",
+			`{"error":"invalid_grant","error_description":"` + strings.Repeat("é", 400) + `"}`,
+			http.StatusBadRequest, "invalid_grant", strings.Repeat("é", maxOAuthErrorDescriptionBytes) + "…",
+		},
+		{"400 with no body at all", ``, http.StatusBadRequest, "", ""},
+		{"401 with an empty JSON object", `{}`, http.StatusUnauthorized, "", ""},
+		{"400 with a non-JSON body", `not json`, http.StatusBadRequest, "", ""},
+		{
+			// `error` wearing prose: longer than maxOAuthErrorCodeBytes, so description-shaped and
+			// not code-shaped — it falls back rather than echoing an unbounded string.
+			"prose in the error member is not a code",
+			`{"error":"Our token service is unhappy about this authorization code"}`,
+			http.StatusBadRequest, "", "",
+		},
+	}
+	msgs := make(map[string]string)
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := cfg
+			c.TokenURL = srv.URL
+			_, err := mustRP(t, c).Exchange(context.Background(), "code", "verifier")
+			var ae *AuthError
+			if !errors.As(err, &ae) {
+				t.Fatalf("Exchange error %T (%v) is not an *AuthError — the rejection fell through to 500/internal", err, err)
+			}
+			if got := Status(err); got != http.StatusUnauthorized {
+				t.Errorf("Status = %d, want 401: the exchange's rejection must ride §1.3's unauthenticated row", got)
+			}
+			if got := Code(err); got != "unauthenticated" {
+				t.Errorf("Code = %q, want unauthenticated", got)
+			}
+			msg := err.Error()
+			switch {
+			case tc.wantOAuth == "":
+				want := "auth: oidc: token exchange: unexpected status " + strconv.Itoa(tc.status)
+				if msg != want {
+					t.Errorf("message = %q, want the exact pre-F51 fallback %q: the IdP said nothing parseable and no fact may be claimed", msg, want)
+				}
+				return
+			default:
+				want := "auth: oidc: token exchange: the token endpoint rejected the code: " + tc.wantOAuth
+				if tc.wantDesc != "" {
+					want += ": " + tc.wantDesc
+				}
+				if !strings.HasSuffix(msg, want) {
+					t.Errorf("message = %q, want it to end with %q — the surviving value is %q (with description %q)",
+						msg, want, tc.wantOAuth, tc.wantDesc)
+				}
+				if strings.Contains(msg, "unexpected status") {
+					t.Error(`the fallback swallowed the surviving error value — the body was read and the fact discarded`)
+				}
+				msgs[tc.name] = msg
+			}
+		})
+	}
+	// The anti-collapse assertion the table implies: every row that names an OAuth error must
+	// yield a distinct message. One shared string across them is the original defect's shape.
+	seen := make(map[string]bool, len(msgs))
+	for _, m := range msgs {
+		seen[m] = true
+	}
+	if len(seen) != len(msgs) {
+		t.Errorf("the OAuth rows produced %d distinct messages from %d rows — the three codes collapsed into one string again", len(seen), len(msgs))
 	}
 }
 
