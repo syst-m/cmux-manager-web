@@ -30,7 +30,12 @@ describe('TerminalPage', () => {
 
   it('reads the connect info and renders the bar with the host, port and known-hosts guidance', async () => {
     const m = mount(`/machines/${fx.SESSION}/terminal`, page);
+    // The lazy xterm's Suspense fallback is the page's skeleton: the page is
+    // skeleton until the lazy module resolves and the fallback is replaced.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('.term-mock')).toBeNull();
     await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
     expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET /api/v1/sessions/${fx.SESSION}/connect`]);
     expect(m.container.querySelector('h1')?.textContent).toBe(fx.SESSION);

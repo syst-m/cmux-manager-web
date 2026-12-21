@@ -9,10 +9,20 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Machines } from './Machines';
 import * as fx from '../test/fixtures';
-import { click, mountAndLoad, resetStores, setSelect, setValue, text } from '../test/harness';
+import { click, mount, mountAndLoad, resetStores, setSelect, setValue, text } from '../test/harness';
 
 describe('Machines', () => {
   beforeEach(() => resetStores());
+
+  it('skeletons while the store loads, then the fleet grid', async () => {
+    const m = mount('/machines', <Machines />);
+    // The pre-fetch render: SkelCards stands in for the fleet grid.
+    expect(m.container.querySelector('.skel-card')).toBeTruthy();
+    expect(m.container.querySelector('.mcard')).toBeNull();
+    await m.load();
+    expect(m.container.querySelector('.skel-card')).toBeNull();
+    expect(m.container.querySelectorAll('.mcard')).toHaveLength(3);
+  });
 
   it('renders the grid from the snapshot and the list from the same rows', async () => {
     const { container, calls } = await mountAndLoad('/machines', <Machines />);

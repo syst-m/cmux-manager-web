@@ -30,6 +30,10 @@ describe('Login', () => {
 
   it('renders the form, gates submit on input, and links the spec\'s SSO entry point', () => {
     const { container } = mount('/login', <Shell />);
+    // No loading state: the form renders synchronously — there is no skeleton
+    // on this page, only the busy label on submit. Pin the absence so the
+    // no-skeleton report stays honest.
+    expect(container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
     expect(container.querySelector('#login-user')).toBeTruthy();
     expect(container.querySelector('#login-pass')).toBeTruthy();
     expect(container.querySelector('button[type="submit"]')?.hasAttribute('disabled')).toBe(true);

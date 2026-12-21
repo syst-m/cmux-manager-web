@@ -9,10 +9,22 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Attention } from './Attention';
 import * as fx from '../test/fixtures';
-import { mountAndLoad, res, resetStores, text } from '../test/harness';
+import { mount, mountAndLoad, res, resetStores, text } from '../test/harness';
 
 describe('Attention', () => {
   beforeEach(() => resetStores());
+
+  it('skeletons while the store loads, then the inbox rows', async () => {
+    const m = mount('/attention', <Attention />);
+    // The pre-fetch render: the store is `loading`, so the page is skeleton —
+    // no rows and no error panel until the read settles.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('tbody tr')).toBeNull();
+    expect(m.container.querySelector('.error-panel')).toBeNull();
+    await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
+    expect(m.container.querySelector('tbody tr')).toBeTruthy();
+  });
 
   it('lists the machines that wait on a human, and the count matches the badge', async () => {
     const { container, calls } = await mountAndLoad('/attention', <Attention />);
