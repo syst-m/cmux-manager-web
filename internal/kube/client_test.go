@@ -228,8 +228,8 @@ func TestRESTConfigNamesTheBrokenFile(t *testing.T) {
 	}
 
 	// An unparseable file must fail at build time rather than hand back a config pointing nowhere.
-	// (A well-formed YAML document that merely is not a kubeconfig is tolerated by clientcmd and
-	// yields an empty config rather than an error — recorded in the FOLLOW-UPS.)
+	// (The well-formed document that merely *is not* a kubeconfig is the next block: it parses, so
+	// this line cannot be what rejects it.)
 	bogus := filepath.Join(dir, "bogus.kubeconfig")
 	if err := os.WriteFile(bogus, []byte("clusters:\n- name: test\n\tcluster:\n    server: https://x\n"), 0o600); err != nil {
 		t.Fatalf("write the bogus kubeconfig: %v", err)
@@ -237,6 +237,66 @@ func TestRESTConfigNamesTheBrokenFile(t *testing.T) {
 	if _, err := (Config{Kubeconfig: bogus}).RESTConfig(); err == nil {
 		t.Error("an unparseable kubeconfig built a rest.Config; the kubeconfig branch should have " +
 			"rejected it")
+	}
+
+	// A well-formed YAML document that is not a kubeconfig: it parses, so the assertion above is
+	// silent about it. clientcmd finds no clusters, no contexts and no authinfos; the empty-Host guard
+	// in RESTConfig is what turns that into a startup error instead of a client pointing nowhere.
+	//
+	// The in-cluster environment is cleared for the block below on purpose. BuildConfigFromFlags
+	// falls back to the in-cluster config when the pod's environment is present, and that fallback
+	// fills Host from the pod rather than from the file — which is exactly where the case hides on a
+	// cluster and is observable on a workstation. (Each `leaked` token below is a string unique to
+	// its own document: the message must name the path and add nothing of the file. client-go's own
+	// wrapped error does quote the kind or the cluster name — that is client-go talking, and the
+	// rule under test is what *our* message contributes.)
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "")
+
+	for _, doc := range []struct {
+		name   string
+		body   string
+		leaked string
+	}{
+		{"configmap", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cmxweb-test\n", "cmxweb-test"},
+		{"plain document", "someKey: someDistinctiveValue\n", "someDistinctiveValue"},
+		{
+			"cluster without a server",
+			"apiVersion: v1\nkind: Config\ncontexts:\n- name: someDistinctiveContext\n" +
+				"  context:\n    cluster: test\n    user: test\ncurrent-context: someDistinctiveContext\n" +
+				"users:\n- name: test\n  user: {}\n",
+			"someDistinctiveContext",
+		},
+	} {
+		path := filepath.Join(dir, "not-a-kubeconfig-"+strings.ReplaceAll(doc.name, " ", "-"))
+		if err := os.WriteFile(path, []byte(doc.body), 0o600); err != nil {
+			t.Fatalf("write the %s document: %v", doc.name, err)
+		}
+		cfg, err := (Config{Kubeconfig: path}).RESTConfig()
+		if err == nil {
+			t.Errorf("%s: RESTConfig built a rest.Config with no error (Host %q); a well-formed "+
+				"document that is not a kubeconfig should have been rejected rather than handed "+
+				"back as a client pointing nowhere", doc.name, cfg.Host)
+			continue
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: err = %q, want the message to name %s", doc.name, err, path)
+		}
+		if strings.Contains(err.Error(), doc.leaked) {
+			t.Errorf("%s: err = %q echoes the document's contents (%q); a kubeconfig carries "+
+				"credentials, so the message must name the file and not read it", doc.name, err, doc.leaked)
+		}
+	}
+
+	// The guard must not reject a working config either: the minimum kubeconfig clientcmd accepts
+	// still builds, with the host it names.
+	live := writeKubeconfig(t, "https://live.example:6443")
+	liveCfg, err := (Config{Kubeconfig: live}).RESTConfig()
+	if err != nil {
+		t.Fatalf("a valid kubeconfig: %v", err)
+	}
+	if liveCfg.Host != "https://live.example:6443" {
+		t.Errorf("a valid kubeconfig built Host %q, want the one the file names", liveCfg.Host)
 	}
 
 	_, err = Config{API: "https://explicit.example:6443", TokenFile: filepath.Join(dir, "absent")}.
