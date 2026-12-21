@@ -77,8 +77,14 @@ default — a value written for the instant form never reaches the range form.
 > for both, which is the disagreement recorded in the WP6 FOLLOW-UPS. The field split keeps the doc's
 > two TTLs expressible; SetCacheTTL is the seam main.go uses when config supplies one value for both."*
 
-**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:80` still ships `cache: 30s` and
-nothing else.
+**Status: Closed**, by WP64 (wave 22). `collectorConfig` no longer hand-builds the two TTL fields:
+it parses `cache` against 0 and routes the value through `SetCacheTTL` — the seam `prometheus.go:49`
+documents for *"config supplies one value for both"* — so the one published key now reaches both
+TTLs. An unset or zero key stays unset (parse default 0, `SetCacheTTL`'s `<=0` no-op), leaving the
+pair at data-flow.md §5's 15s/60s instead of writing the instant default into the range form. The
+evidence is `cmd/cmxweb/config_test.go`'s `TestPrometheusCacheSetsBothTTLs`: 30s/30s for a stated
+`cache: 30s`, 15s/60s after `Normalize` for an unset key. The schema split the fix chose not to make
+is deferred as **F31**.
 
 ### F2 — `kube.resync` is 30s in the manifest and 10m in the doc
 
@@ -92,7 +98,9 @@ absent; the disagreement is in the file, not in the constant.
 > from config either way, so this constant applies only when the key is absent. The disagreement is
 > reported in the WP6 FOLLOW-UPS."*
 
-**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:39` still reads `resync: 30s`.
+**Status: Closed**, by WP64 (wave 22). The manifest template, the rendered `10-config.yaml` and
+deployment.md §6.3's embedded copy all read `kube.resync: 10m` now; `kube.DefaultResync` was already
+right, so the disagreement lived in the file alone and the file now agrees with data-flow.md §2.
 
 ### F3 — the config TOML body has a structural check and no grammar
 
@@ -195,8 +203,11 @@ manifest is the deployed artefact, so its name is the code's default.
 > `cmux-manager-web-credentials` and marks the name assumed; the manifest is the deployed artefact, so
 > its name is the default and the doc gap goes to the WP6 FOLLOW-UPS."*
 
-**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:145` is `name: cmux-manager-web-auth`;
-`docs/api.md:247` still reads `cmux-manager-web-credentials` (**assumed** name).
+**Status: Closed**, by WP64 (wave 22). `docs/api.md` §2.3 now reads `cmux-manager-web-auth` and the
+**(**assumed**)** marker is off — the manifest's name is the shipped one. `api/openapi.yaml`'s
+`/api/v1/login/local` description carried the same assumed name and is corrected with it. What
+still carries `cmux-manager-web-credentials` is the historical record: this entry's own citation,
+the work-package files that quote it, and the comment the entry was pointed at — see **F33**.
 
 ### F9 — `Issue` seeded `expiresAt` at the absolute cap, making refresh permanently inert
 
@@ -462,6 +473,67 @@ in-cluster config has a host and passes the empty-`Host` check.
 
 **Status: Open.** Found by WP59, numbered by WP61: the report proposed it as F22, and F22 is the
 `REPLACE-ME` finding above — the register's highest number — so the entry took the next open one.
+
+## 6 · The docs/rendered-artefact pair
+
+The three entries below are wave 22's own findings, recorded under the wave-22 package's
+pre-allocated numbers. They are grouped here rather than slotted into sections 1–5 because all
+three are about the seam between the prose and the artefact the prose describes — the pair F1, F2
+and F8 were found in.
+
+### F31 — the `prometheus.cache` schema split is deferred
+
+F1 was fixed by routing the one published key through `SetCacheTTL` (option (c) of the wave-22
+package) rather than by splitting the schema. The split — `cache_instant` / `cache_range` in the
+struct, the template, the rendered ConfigMap and deployment.md — is the shape that lets a deploy
+state data-flow.md §5's two TTLs as two numbers instead of trading one away.
+
+> **Pointed at by** `docs/work-packages/wave22-doc-manifest-sync.md:41` — *"Whichever you pick,
+> record the schema split as a new finding if you did not do it."*
+
+**Status: Open**, as a named follow-up. A config-schema change is larger than a drift package: the
+schema is the published contract and every deploy carries the old key, so it wants its own wave.
+
+### F32 — deployment.md's embedded manifests are an abridged copy, not a copy
+
+The doc-copy gate wave 22 deferred to wave 23 was justified by *"once this package's fixes are
+merged and the two sides genuinely match"* — but the two sides do not match, and not only in the
+two comments this package resolved. Diffing each embedded block of `docs/deployment.md` §6.2–§6.5
+against the rendered `deploy/plain-yaml/` tree (anchor-expanded) leaves, beyond the F2 value fixed
+with this package: the house label set written as a `&labels` anchor with `*labels` aliases in the
+doc and expanded inline in the templates; the `freeidp-ca` ConfigMap absent from §6.3's block;
+`trusted_proxies`, `admin-role` and `users.yaml` absent from the doc's config copy; `mode: oidc`
+where the template says `both`; `redirect_base` on the DNS form where the template carries
+`https://10.10.111.144`; the F-11 comment and `resourceNames` rules absent from §6.2's block;
+`loadBalancerIP` absent from §6.5's Service; and four more comment blocks that exist on one side
+only. The gate wave 23 builds must therefore either expand YAML anchors and tolerate comment
+drift — in which case the comment drift this package fixed would have been invisible to it — or
+the doc blocks must first be rewritten as true copies. Which of those is the cheaper half is the
+wave's first decision.
+
+> **Pointed at by** `docs/work-packages/wave22-doc-manifest-sync.md:90-94` — *"a gate added
+> *before* the bytes agree will just codify whatever drift is present at the moment it lands"* —
+> measured by WP64 against the tree at `2df5f52`; the two-comment scope the package set for itself
+> is a subset of this inventory, and the premise that fixing those two makes the bytes agree is
+> false.
+
+**Status: Open.** Scoping the wave-23 gate is the follow-up; the inventory above is the entry.
+
+### F33 — `internal/auth/local.go:23` now cites an api.md that has been corrected
+
+F8's citing site reads *"api.md §2.3 calls it `cmux-manager-web-credentials` and marks the name
+assumed"*. After WP64's F8 fix that sentence is past tense: the name is no longer assumed. The
+comment is not wrong so much as unfrozen — it records the state F8 was found in, the way F2's
+`client.go:56` comment did — but a present-tense citation to a corrected doc reads as a claim
+about the current doc.
+
+> **Pointed at by** `internal/auth/local.go:22-23` — *"api.md §2.3 calls it
+> cmux-manager-web-credentials and marks the name assumed; the manifest is the deployed artefact, so
+> its name is the default."*
+
+**Status: Open.** Same treatment as F2's `client.go:56` comment: `internal/auth` is not this
+package's to edit, so the replacement wording travels in WP64's report for the merge to apply —
+past tense, and kept as the record of the resolution rather than deleted.
 
 ---
 

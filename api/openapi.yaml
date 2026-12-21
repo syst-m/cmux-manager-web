@@ -388,7 +388,7 @@ paths:
       operationId: loginLocal
       summary: Login with local credentials (bootstrap/fallback).
       description: >-
-        §2.3. bcrypt against Secret cmux-manager-web-credentials (assumed name) —
+        §2.3. bcrypt against Secret cmux-manager-web-auth —
         the always-working floor when freeidp is down. Failed attempts are
         rate-limited per (username, IP). Not in the §3 endpoint index; the only
         JSON auth endpoint defined in the doc. The IP half of that key is the
