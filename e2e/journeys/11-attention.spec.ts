@@ -7,22 +7,25 @@
  * wrong in the navigation, and invisible to both test layers: the component test renders `Attention`
  * directly and never asks whether a user can reach it, and the e2e suite had no leg here to notice.
  *
- * What the leg covers, and the one thing it cannot:
+ * What the leg covers:
  *
  *   - the head, whose hint number comes from the same derivation the sidebar badge uses (App.tsx:135
  *     passes `attentionItems(machines.items).length` to both), so the two numbers are checked against
  *     each other and against the endpoint, not against a typed literal;
- *   - the **empty** branch. `attentionCount` is 0 against e2e/fixtures/kube.json — the state the
- *     projection looks for (`needs`) is not a pod phase, so no fixture pod can produce it (gap G1) —
- *     which means the `pending.length > 0` table at Attention.tsx:57-95 is unreachable here and the
- *     row rendering (the `What` copy, the `Open` link) stays a component-test-only surface. Saying so
- *     is the honest version of "the page is covered"; the alternative is a spec that screenshots an
- *     inbox it never actually renders.
+ *   - the **populated** inbox. Through WP52 this leg rendered only the empty state: `needs` is not a
+ *     pod phase, so no fixture pod could carry the condition the projection reads, and the
+ *     `pending.length > 0` table at Attention.tsx:57-95 stayed a component-test-only surface. WP55
+ *     closed G1's fixture half — `cmux-web-1` now carries `cmux.io/NeedsInput: True` — so the row
+ *     rendering (the `What` copy, the `Open` link, the `Since` clock) is live markup here, and the
+ *     empty branch survives as its inverse: the "Nothing needs you" card must be *gone*.
+ *   - the sidebar badge, which with a non-empty inbox is no longer the absence it used to be:
+ *     App.tsx:198 renders the `needs > 0` count on the Machines entry, so the badge's number must
+ *     equal the head's.
  *   - the mobile tab bar, at the width ux.md §7 puts it in, because that is where the M8 bug lived.
  */
 
 import { expect, test } from '@playwright/test';
-import { attentionCount, machines } from '../lib/fixtures';
+import { attentionCount, machines, relTime } from '../lib/fixtures';
 import { apiBody, open } from '../lib/session';
 import { MOBILE_VIEWPORT } from '../lib/screenshots';
 
@@ -32,41 +35,68 @@ interface SessionsPage {
 }
 
 test.describe('11-attention', () => {
-  test('the head prints the count the endpoint implies, and the empty inbox says so', async ({ page }) => {
+  test('the head prints the count the endpoint implies, and the inbox names the waiting machine', async ({ page }) => {
     await open(page, '/attention');
     await expect(page.locator('.page-head h1')).toHaveText('Attention');
 
     // Attention.tsx:41 — `${pending.length} waiting on you`. Derived, not typed: attentionCount is
-    // fixtures' own count of pods whose projected state is `needs`, and the endpoint list is the same
-    // set the page reads through machinesStore. If the projection ever starts matching a phase, this
-    // assertion moves with it instead of going red on a page that is now correct.
+    // fixtures' own count of pods whose projected state is `needs` (which, since WP55, means pods
+    // carrying the cmux.io/NeedsInput condition), and the endpoint list is the same set the page
+    // reads through machinesStore. If the projection ever changes, this assertion moves with it
+    // instead of going red on a page that is now correct.
     await expect(page.locator('.page-head .hint')).toHaveText(`${attentionCount} waiting on you`);
-    expect(attentionCount).toBe(0); // G1: `needs` is not a pod phase — see lib/fixtures.ts's note
+
+    // The populated half of the page — the half G1 made unreachable and WP55 opened. The guard is the
+    // count itself: attentionCount is 1 because cmux-web-1 carries the condition, and the rows below
+    // must be exactly the fixture mirror's `needs` machines.
+    const waiting = machines.filter((m) => m.state === 'needs');
+    expect(attentionCount).toBe(waiting.length);
 
     // The empty-state copy is *this* page's, and it is not Overview's. Overview's inbox (which 02
     // asserts) says "Nothing is waiting on you"; Attention says "Nothing needs you". Two strings for
-    // one concept is exactly the kind of drift a shared snapshot would have hidden.
-    await expect(page.locator('.card .empty h3')).toHaveText('Nothing needs you');
+    // one concept is exactly the kind of drift a shared snapshot would have hidden. Since the inbox
+    // is populated the correct DOM is *no such card* — a page rendering the empty card alongside the
+    // table would still pass the row assertions, so the absence is the load-bearing half here.
+    await expect(page.locator('.card .empty h3')).toHaveCount(0);
+
+    // Attention.tsx:57-95's populated branch: the "Waiting on input" table, then the row's cells.
+    // Every expectation is fixtures-derived — the id, the State dot's label (the STATE_LABEL mirror
+    // of StatusDot.tsx), the `What` copy attentionItems hardcodes (state/app.ts:127), and the Since
+    // clock through the same relTime mirror the page applies.
+    const card = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Waiting on input' }) });
+    await expect(card.locator('tbody tr')).toHaveCount(waiting.length);
+
+    const row = card.locator('tbody tr').first();
+    await expect(row.locator('[data-k="Machine"]')).toHaveText(waiting[0].id);
+    await expect(row.locator('[data-k="State"] .dot .txt')).toHaveText(waiting[0].stateLabel);
+    await expect(row.locator('[data-k="What"]')).toHaveText('agent needs input — waiting on you');
+    await expect(row.locator('[data-k="Since"]')).toHaveText(relTime(waiting[0].startedAt));
+    // The Open link, the row's whole purpose: the deep link into the machine the inbox names.
+    await expect(row.locator('a', { hasText: 'Open' })).toHaveAttribute('href', `/machines/${encodeURIComponent(waiting[0].id)}`);
   });
 
-  test('no machine in the session list is in a state that waits on a human', async ({ page }) => {
+  test('the session list carries exactly the states the mirror says it does', async ({ page }) => {
     await open(page, '/attention');
     const list = await apiBody<SessionsPage>(page, '/api/v1/sessions');
 
-    // The server's own states, not the fixture file's: `needs` is what attentionItems filters on
-    // (state/app.ts:124), and a pod-backed API projects phases — so the list this page renders from is
-    // provably empty, which is the fact the empty state rests on.
+    // The server's own states against the fixture mirror's, element-wise — the assertion the whole
+    // mirror rests on. Since WP55 the list spans three states: `running`, `failed`, and `needs`, the
+    // last of them exactly the machines the populated inbox above renders. That equality is the fact
+    // the inbox rests on: the page filters `state === 'needs'` (state/app.ts:124) out of this list.
     expect(list.items.map((i) => i.state)).toEqual(machines.map((m) => m.state));
-    expect(new Set(list.items.map((i) => i.state))).toEqual(new Set(['running', 'failed']));
-    expect(list.items.filter((i) => i.state === 'needs')).toHaveLength(0);
+    expect(new Set(list.items.map((i) => i.state))).toEqual(new Set(['running', 'failed', 'needs']));
+    expect(list.items.filter((i) => i.state === 'needs')).toHaveLength(1);
   });
 
   test('the sidebar badge and the inbox agree, because they read one number', async ({ page }) => {
     await open(page, '/attention');
-    // App.tsx:198 renders the badge on the Machines entry only when `needs > 0`, and App.tsx:135 hands
-    // it the same `attentionItems(...).length` this page's hint prints. So with an empty inbox the
-    // correct DOM is *no badge at all* — a badge reading "0" would be the bug, not the absence.
-    await expect(page.locator('aside.sidebar .nav a[href="/machines"] .count')).toHaveCount(0);
+    // App.tsx:198 renders the badge on the Machines entry when `needs > 0`, and App.tsx:135 hands it
+    // the same `attentionItems(...).length` this page's hint prints. Since WP55 the inbox is
+    // non-empty, so the correct DOM is the badge *with* the number — one, the derived count. A badge
+    // reading "0", or a hint and a badge that disagree, is the bug.
+    const badge = page.locator('aside.sidebar .nav a[href="/machines"] .count');
+    await expect(badge).toHaveCount(1);
+    await expect(badge).toHaveText(String(attentionCount));
     // And the route the badge's page and this one share: the nav lists Attention as a destination,
     // which is the half of M8 the routes table fixed (the other half is the tab bar, next test). The
     // anchor's text is the glyph and the title (`✦Attention`), so the match is on the title.

@@ -8,13 +8,18 @@
  * from the same file through lib/fixtures.ts — so a projection that changes in Go (a pod counted
  * twice, a resource string formatted differently) fails a spec instead of shipping.
  *
- * The leg covers the four stat tiles, the sessions endpoint behind them, the empty "Needs attention"
- * inbox, and the fleet grid's cards. The one number it cannot verify honestly is "Needs input": the
- * app's attentionItems() wants state `needs`, which a pod-backed API never emits (gap G1).
+ * The leg covers the four stat tiles, the sessions endpoint behind them, the "Needs attention" inbox,
+ * and the fleet grid's cards. The sentence read, until WP55: *"the empty 'Needs attention' inbox …
+ * the one number it cannot verify honestly is 'Needs input': the app's attentionItems() wants state
+ * `needs`, which a pod-backed API never emits (gap G1)."* True when written — the fixture cluster
+ * was all phases, so the inbox only ever rendered its empty branch. WP55 closed G1's fixture half:
+ * cmux-web-1 now carries the `cmux.io/NeedsInput` condition the Go's projection reads, so the inbox
+ * renders one row, the "Needs input" tile reads `attentionCount`, and this leg's inbox test
+ * asserts the row — the empty copy survives only as the absence the populated branch implies.
  */
 
 import { expect, test } from '@playwright/test';
-import { attentionCount, machineIds, machines, overviewTileList, pods } from '../lib/fixtures';
+import { attentionCount, machineIds, machines, overviewTileList, pods, relTime } from '../lib/fixtures';
 import { apiBody, logIn, open } from '../lib/session';
 
 /** GET /api/v1/sessions's list envelope (api.md §4.1). */
@@ -74,11 +79,22 @@ test.describe('02-overview', () => {
     await expect(cards.first().locator('.mcard-foot .chip').first()).toHaveText(`${first.cpuCell} vCPU`);
   });
 
-  test('the attention inbox is empty, and says so in the app\'s own words', async ({ page }) => {
+  test('the attention inbox names the machine the projection put in needs', async ({ page }) => {
     await open(page, '/overview');
     const inbox = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Needs attention' }) });
-    await expect(inbox.locator('.empty h3')).toHaveText('Nothing is waiting on you');
-    // G1: the tile counts 0 because no fixture pod can be in state `needs` — see lib/fixtures.ts:481.
-    expect(attentionCount).toBe(0);
+    // G1: the tile counts attentionCount because cmux-web-1 carries the cmux.io/NeedsInput condition
+    // — see lib/fixtures.ts's stateOf mirror. WP55 added the condition, so the inbox renders
+    // Overview.tsx:74-86's populated branch and the empty card ("Nothing is waiting on you") must be
+    // gone; asserting its absence is what keeps a page rendering both from passing.
+    await expect(inbox.locator('.empty h3')).toHaveCount(0);
+    const waiting = machines.filter((m) => m.state === 'needs');
+    expect(attentionCount).toBe(waiting.length);
+    await expect(inbox.locator('.inbox-row')).toHaveCount(waiting.length);
+    // Overview.tsx:75-85: the row's who/what/when cells, from the same projection the tile counts.
+    for (const [i, m] of waiting.entries()) {
+      await expect(inbox.locator('.inbox-row').nth(i).locator('.who')).toHaveText(m.id);
+      await expect(inbox.locator('.inbox-row').nth(i).locator('.what')).toHaveText('agent needs input — waiting on you');
+      await expect(inbox.locator('.inbox-row').nth(i).locator('.when')).toHaveText(relTime(m.startedAt));
+    }
   });
 });

@@ -47,7 +47,7 @@
 
 import type { Locator, Page } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { machineIds, machines } from '../lib/fixtures';
+import { attentionCount, machineIds, machines } from '../lib/fixtures';
 import { apiBody, open } from '../lib/session';
 
 /**
@@ -138,11 +138,13 @@ test.describe('12-command-palette', () => {
   test('⌘K opens it, and the list it offers is the route table plus the fleet — nothing else', async ({ page }) => {
     await open(page, '/overview');
 
-    // The route table's second render, read before the palette exists: the sidebar.
+    // The route table's second render, read before the palette exists: the sidebar. Since WP55 the
+    // Machines entry carries the attention badge *inside* the anchor, so its textContent is title +
+    // count; the count rides on the same derived value 11's badge test grades it against.
     await expect(
       page.locator('aside.sidebar .nav a'),
       'the sidebar is the route table rendered by App.tsx — the palette must offer the same set',
-    ).toHaveText(ROUTES.map((r) => `${r.ico}${r.title}`));
+    ).toHaveText(ROUTES.map((r) => `${r.ico}${r.title}${r.path === '/machines' ? attentionCount : ''}`));
 
     await openPalette(page);
     const dialog = page.locator('.palette[role="dialog"]');
