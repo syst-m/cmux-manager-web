@@ -5,7 +5,9 @@ WP68's gate (wave 23, F32). `make render-check` grades templates→manifests; th
 manifests→docs — the unchecked half of the triangle, and the half that had drifted (the
 §6.3 block still carried `redirect_base: https://cmux-manager-web.ade-sandbox.svc` on the
 day the gate was written, while the template and the rendered manifest both carried
-`https://10.10.111.144`).
+`https://10.10.111.144`). Wave 24 (WP69, F44/F45) gave it the two directions WP68 filed
+rather than built: snippet `expect=` assertions, and a coverage check that every rendered
+manifest is embedded in the doc at least once.
 
 What is compared. Every ```yaml fenced block in docs/deployment.md is parsed and compared,
 **as parsed YAML**, against the rendered manifest it belongs to. Comparison is by value, so
@@ -48,6 +50,28 @@ prose. Unattributable manifest blocks (renamed or missing `metadata.name`, or tu
 manifest carries) are failures, never skips — the failure mode this whole gate exists for
 is a check that silently watches half the document.
 
+Snippet expectations (WP69, F44). The exemption can carry an assertion:
+`<!-- cmxweb:snippet expect="KEY=VALUE" -->`. KEY and VALUE are each parsed as YAML — so
+`expect="app.kubernetes.io/version=v0.1.3"` states a value, not a spelling — and **every
+occurrence** of KEY in the snippet's parsed documents must hold VALUE. §6.1's label set uses
+it to pin the one version string in the doc that no `make render` output reaches; the next
+bump that misses it fails the gate. A malformed expectation (no `=`, or a KEY or VALUE that
+does not parse) is a finding naming the block. An expectation the snippet fails is a finding
+naming the key, the expected value and what the snippet carries. One `expect=` attribute per
+snippet; the marker grammar allows no others.
+
+Coverage (WP69, F45). The gate is otherwise one-directional — every embedded block must be a
+true copy — and one-directional is exactly what lets a manifest go undocumented: F45 found
+`40-monitoring.yaml` embedded nowhere while the gate ran green. The mirror direction: the set
+of `(kind, metadata.name)` pairs across every rendered manifest must be covered by the pairs
+embedded across the doc's checkable blocks, and an uncovered pair is a finding naming the
+manifest and the pair. **The exemption rule:** `DOC_EXEMPT` below lists, by repo-relative
+path, manifests that are intentionally not embedded; pairs belonging to a listed manifest are
+reported as coverage-exempt instead of missing. The list ships **empty** — WP69 gave
+`40-monitoring.yaml` its §6.6 section rather than exempting it, because a real section beside
+an empty list is a stronger claim than a populated one. Populate it only for a manifest that
+genuinely needs no doc home.
+
 Duplicate keys are caught: the loader is a StrictLoader subclass, because PyYAML silently
 keeps the last of a duplicated key and the same line in both a block and the manifest would
 compare equal while one of them was wrong. Same defect class as openapi-check's.
@@ -80,7 +104,17 @@ DOC_PATH = os.path.join(REPO_ROOT, "docs", "deployment.md")
 MANIFEST_DIR = os.path.join(REPO_ROOT, "deploy", "plain-yaml")
 
 SNIPPET_MARKER = "<!-- cmxweb:snippet -->"
+# The marker may carry a single expect="KEY=VALUE" assertion (WP69, F44); the whole
+# line must match, so a marker with a stray attribute is a non-matching line.
+SNIPPET_MARKER_RE = re.compile(
+    r'<!--\s*cmxweb:snippet(?:\s+expect="(?P<expect>[^"]*)")?\s*-->'
+)
 FENCE = re.compile(r"^(?P<indent>[ \t]{0,3})(?P<ticks>`{3,}|~{3,})\s*(?P<info>\S*)")
+
+# Coverage exemption (WP69, F45): repo-relative paths under deploy/plain-yaml/ that are
+# intentionally not embedded in the doc. See the docstring; empty in wave 24.
+DOC_EXEMPT = {
+}
 
 MAX_VALUE_CHARS = 160
 
@@ -283,6 +317,65 @@ def compare(doc, manifest, path, findings):
             )
 
 
+def equal_values(a, b):
+    """Value equality via the gate's own comparison — no second equality semantics."""
+    scratch = []
+    compare(a, b, "expect", scratch)
+    return not scratch
+
+
+def check_snippet_expectation(docs, expect, where):
+    """Check a snippet's `expect="KEY=VALUE"` against its parsed documents.
+
+    KEY and VALUE are each parsed as YAML; every occurrence of KEY in the snippet must
+    hold VALUE. Returns an error message, or None when the snippet satisfies it.
+    """
+    if "=" not in expect:
+        return (
+            "{}: the expect attribute {!r} is not key=value — the marker grammar is "
+            'expect="KEY=VALUE"'.format(where, expect)
+        )
+    key_text, value_text = expect.split("=", 1)
+    try:
+        expected_key = yaml.safe_load(key_text)
+    except yaml.YAMLError as exc:
+        return "{}: the expect attribute's KEY ({!r}) does not parse as YAML: {}".format(
+            where, key_text, exc
+        )
+    try:
+        expected_value = yaml.safe_load(value_text)
+    except yaml.YAMLError as exc:
+        return "{}: the expect attribute's VALUE ({!r}) does not parse as YAML: {}".format(
+            where, value_text, exc
+        )
+
+    found = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == expected_key:
+                    found.append(value)
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for doc in docs:
+        walk(doc)
+    if not found:
+        return "{}: the expectation names the key {!r}, but the snippet carries no such " \
+            "key".format(where, key_text)
+    bad = [value for value in found if not equal_values(expected_value, value)]
+    if bad:
+        return "{}: the expectation says {}={}, but the snippet carries {} — the value a " \
+            "bump must move has been left behind".format(
+                where, key_text, fmt_value(expected_value),
+                ", ".join(fmt_value(value) for value in bad),
+            )
+    return None
+
+
 def read(path):
     with open(path, encoding="utf-8") as fh:
         return fh.read()
@@ -317,6 +410,8 @@ def main():
 
     findings = []
     snippets = []
+    expectations = []  # [(where, expect)] — snippet blocks graded by their expect=
+    covered = set()  # (kind, metadata.name) pairs embedded in checkable blocks
     checked = 0
     block_number = 0
 
@@ -341,14 +436,26 @@ def main():
         manifest_docs_only = [d for d in docs if is_manifest_doc(d)]
         if not manifest_docs_only:
             marker = lines[start - 2].strip() if start >= 2 else ""
-            if marker == SNIPPET_MARKER:
-                snippets.append(where)
-            else:
+            match = SNIPPET_MARKER_RE.fullmatch(marker)
+            if match is None:
                 findings.append(
                     "{} (block {}): no document carries apiVersion + kind, so the block is "
                     "not a copy of any manifest — and the line above the fence is not the "
-                    "snippet exemption marker `{}`".format(where, block_number, SNIPPET_MARKER)
+                    "snippet exemption marker `{}`, with or without an expect= attribute"
+                    .format(where, block_number, SNIPPET_MARKER)
                 )
+            elif match.groupdict().get("expect") is None:
+                snippets.append(where)
+            else:
+                expect = match.groupdict()["expect"]
+                error = check_snippet_expectation(docs, expect, where)
+                if error is None:
+                    expectations.append((where, expect))
+                else:
+                    findings.append(
+                        "{} (block {}): the snippet is exempt but its expectation fails — "
+                        "{}".format(where, block_number, error)
+                    )
             continue
 
         block_counter = Counter(tuples_of(d) for d in manifest_docs_only)
@@ -415,22 +522,48 @@ def main():
                         where, block_number, source, entry[0][0], entry[0][1]
                     )
                 )
+        covered.update(block_counter)
         checked += 1
 
+    # Coverage — the manifest→doc direction (WP69, F45). Every rendered (kind, name) pair
+    # must appear in the doc at least once; manifests named in DOC_EXEMPT are exempt.
+    missing = []
+    exempt_pairs = []
     doc_rel = os.path.relpath(DOC_PATH, REPO_ROOT)
+    for source in sorted(manifests):
+        for pair in sorted({t for t, _ in manifests[source]}, key=lambda t: (str(t[0]), str(t[1]))):
+            if source in DOC_EXEMPT:
+                exempt_pairs.append((source, pair))
+            elif pair not in covered:
+                missing.append((source, pair))
+                findings.append(
+                    "coverage: {} carries {}/{} and no checkable block embeds it — every "
+                    "rendered pair must appear in {} at least once. Embed it, or name {} "
+                    "in check-doc-copies.py's DOC_EXEMPT".format(
+                        source, pair[0], pair[1], doc_rel, source
+                    )
+                )
+
     for finding in findings:
         print("FAIL: " + finding)
     for snippet in snippets:
         print("snippet: {} — exempt via `{}`".format(snippet, SNIPPET_MARKER))
+    for where, expect in expectations:
+        print("expectation: {} — `{}`".format(where, expect))
+    for source, pair in exempt_pairs:
+        print(
+            "coverage-exempt: {} — {}/{} is named in DOC_EXEMPT (intentionally not embedded)"
+            .format(source, pair[0], pair[1])
+        )
+    summary = "doc-copies-check: {} block(s) compared against the rendered manifests".format(checked)
     if snippets:
-        print(
-            "doc-copies-check: {} block(s) compared against the rendered manifests; "
-            "{} snippet block(s) exempted by marker".format(checked, len(snippets))
-        )
-    else:
-        print(
-            "doc-copies-check: {} block(s) compared against the rendered manifests".format(checked)
-        )
+        summary += "; {} snippet block(s) exempted by marker".format(len(snippets))
+    if expectations:
+        summary += "; {} snippet block(s) graded by expectation".format(len(expectations))
+    summary += "; coverage: {} pair(s) embedded, {} exempt via DOC_EXEMPT, {} missing".format(
+        len(covered), len(exempt_pairs), len(missing)
+    )
+    print(summary)
     if findings:
         print(
             "doc-copies-check: FAIL: {} finding(s) — fix {} and re-run".format(
