@@ -3,7 +3,7 @@
  *
  * What this config decides, and why each choice is the way it is:
  *
- * - **testDir is `journeys/`, not `web/src`.** The component layer (vitest, 39 files / 287 tests)
+ * - **testDir is `journeys/`, not `web/src`.** The component layer (vitest, 38 files / 291 tests)
  *   lives in web/ and is configured by web/vite.config.ts's `test` block; Playwright owns only e2e/.
  *   The two suites must never pick up each other's files — a vitest `*.test.tsx` is not a Playwright
  *   spec and vice versa, and the file-name patterns already keep them apart (`*.spec.ts` vs

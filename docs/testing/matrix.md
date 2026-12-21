@@ -6,14 +6,22 @@ a refresh of WP12's numbers: WP13 and WP14 landed component tests for all 20 com
 which closes four of WP12's eleven gaps outright, and one row's claim turned out to be false (the
 `restarts` cell, below). Every row was re-read against the files rather than copied.
 
-**The counts, measured on this branch:** 38 vitest files / 288 tests (`npx vitest run --reporter=json`,
-every file `passed`), 51 Playwright tests across 14 legs (`npx playwright test --list` → "Total: 51 tests in
-14 files"), plus the Go suite (`go test ./internal/...`, 82.4% — see §6). WP48 re-derived every figure here
-on 2026-12-21 at `505feaf`; **WP55 re-measured the side that moves** — the Playwright one — on
-`wp55-e2e-legs` (base `8805b83`): leg 14 added, so 51 across 14; the vitest files and the Go coverage are
-the figures WP48 measured, and WP55 changed no file either of them reads. The numbers this paragraph has
-replaced before (39/287, 38 across 11 legs, 84.8%) were the tree of WP23's re-derivation, and four of the
-gaps in §4's register had closed underneath them.
+**The counts, measured on `bf5adf9` on 2026-12-21:** 38 vitest files / **291** tests (`npm test`, every
+file `passed`, `Type Errors  no errors`), **53** Playwright tests across **15** legs
+(`npx playwright test --list` → "Total: 53 tests in 15 files"), plus the Go suite
+(`make cover` → **82.5%**, gate 70%).
+
+Every figure in that sentence was re-run for this edit rather than copied from the paragraph it
+replaces, which is the correction the file's own §1 lesson asks for. The paragraph it replaces carried
+**288** vitest tests and **51** Playwright tests across **14** legs, and both were stale on the commit
+they sat in: the vitest count moved to 291 when WP62 added the sign-out rows and WP65's openapi change
+forced the `client.test.ts` grading rewrite, and the Playwright count moved to 53 across 15 legs when
+WP62 added leg 15. The file had already been warned about exactly this by its own history — WP48's
+figures were right for `505feaf` and stale on the commit they merged into — and the warning did not
+prevent the recurrence, because the paragraph was edited by hand rather than regenerated from the
+commands it names. The numbers this paragraph has replaced before (39/287, 38 across 11 legs, 84.8%,
+then 38/288 across 14 legs) are the tree of each earlier re-derivation, and four of the gaps in §4's
+register had closed underneath them.
 
 **"Measured on this branch" is the phrase that ages fastest, and WP48 is the proof of it.** Its figures
 were right for `505feaf`, its own base, and were stale on the commit they merged into: WP51 landed between
@@ -25,8 +33,8 @@ merged tree — so the figures above are re-run against `204ef92` rather than co
 | Layer | Runs | What it can see | What it structurally cannot see |
 |---|---|---|---|
 | `go test ./internal/...` (`make test`, `make cover`) | Go only | handlers, auth, the kube projections, the DTOs | anything about rendering |
-| vitest + jsdom (`cd web && npm test`) — 38 files, 288 tests | `web/src/**/*.test.ts(x)` | component logic, the fetch contract in `api/client.ts`, the DOM the components produce | the built bundle, CSS, asset paths, real fetch, real navigation |
-| Playwright (`make e2e`) — `e2e/journeys/*.spec.ts`, 14 legs, 51 tests | a real Chromium on the real `bin/cmxweb` | the embedded bundle, the CSS token system surviving a build, real HTTP against the fixture cluster, cross-checking rendered values against `e2e/fixtures/kube.json` | a state the fixture cluster cannot produce (see the gaps register) |
+| vitest + jsdom (`cd web && npm test`) — 38 files, 291 tests | `web/src/**/*.test.ts(x)` | component logic, the fetch contract in `api/client.ts`, the DOM the components produce | the built bundle, CSS, asset paths, real fetch, real navigation |
+| Playwright (`make e2e`) — `e2e/journeys/*.spec.ts`, 15 legs, 53 tests | a real Chromium on the real `bin/cmxweb` | the embedded bundle, the CSS token system surviving a build, real HTTP against the fixture cluster, cross-checking rendered values against `e2e/fixtures/kube.json` | a state the fixture cluster cannot produce (see the gaps register) |
 
 The matrix's core column is the **bug class only the third layer catches**: a page that renders fine but
 shows the wrong number. A component test asserts a component against a fixture the test itself wrote; the
@@ -111,7 +119,7 @@ complete rather than "the files someone thought to list".
 
 | Surface | Test | Journey legs | Coverage | Notes |
 |---|---|---|---|---|
-| `web/src/App.tsx` | `App.test.tsx` (9) | every leg (01–14 render through it) | **both** | The shell is exercised by all 51 journey tests — 01 asserts the identity block it renders from `/api/v1/me` and that it survives a reload. **G8 (closed)**: the nav's rendering of `routes.ts`'s entries, the logout path and the `ErrorBoundary` fallback now have their own tests. 11 adds the mobile tab bar assertion at 390px, which is where M8's `slice(0, 4)` bug lived. 14 (WP55) renders the `anon` branch the same shell boots through: the off profile's login screen — and the reload that does not keep it |
+| `web/src/App.tsx` | `App.test.tsx` (9) | every leg (01–14 render through it) | **both** | The shell is exercised by all 53 journey tests — 01 asserts the identity block it renders from `/api/v1/me` and that it survives a reload. **G8 (closed)**: the nav's rendering of `routes.ts`'s entries, the logout path and the `ErrorBoundary` fallback now have their own tests. 11 adds the mobile tab bar assertion at 390px, which is where M8's `slice(0, 4)` bug lived. 14 (WP55) renders the `anon` branch the same shell boots through: the off profile's login screen — and the reload that does not keep it |
 | `web/src/routes.ts` (`routes`, `machineRoutes`, `crumbsFor`) | `routes.test.ts` (9) | 01–14 (every navigation is a route), 04 (the detail route), 05/06 (the logs/terminal sub-routes) | **both** | The route table is validated directly by `routes.test.ts` and indirectly by every leg navigating to a real path; the detail/logs/terminal URL builders are asserted verbatim in 03/04/05/06 (`href` checks). `crumbsFor`'s three branches (top-level, detail, sub-route) are tested by name |
 | `web/src/lib/format.ts` | `format.test.ts` (28) | 02, 03, 04, 05, 09, 10, 14 (every formatted cell) | **both** | The largest test file in `web/src`. The journeys re-derive the same strings from `e2e/lib/fixtures.ts`, so a formatter that changes fails both layers — which is the intended redundancy, not a duplicate |
 | `web/src/state/app.ts` | `app.test.ts` (17) | 02, 03, 04, 08, 11 (every page reads through it) | **both** | Includes `attentionItems()`, the projection **G1** was about: the state it filters on was reachable in the store's own tests and unreachable through the API until **WP55** put the condition on a fixture pod |
@@ -179,7 +187,7 @@ gained a count no spec knew about — plus G4's leg, all landing in the same com
   merges, the last wired by WP45), **G10** (WP23), **G6**'s per-page half (WP51), **G1** (WP52,
   residual closed by WP55), **G4** (harness by WP50, leg by WP55), and — re-derived by WP48 at
   `505feaf` — **G2, G3, G9's live half and G11**, four more gaps the merges closed and nobody marked.
-- **51 journey tests** across **14 legs**, **288 vitest tests** across 38 files, plus the Go suite.
+- **53 journey tests** across **15 legs**, **291 vitest tests** across 38 files, plus the Go suite at 82.5%.
 
 ---
 
