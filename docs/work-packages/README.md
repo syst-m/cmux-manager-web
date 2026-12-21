@@ -749,6 +749,48 @@ override, and `make render-check` with no overrides now reproduces all five mani
 merged tree is gated at `go test ./...` 12 packages ok, `make lint` 0 issues, `make e2e` 51
 passed.
 
+## Wave 22 packages
+
+Three packages again, and the count was set by a file rather than by how much work was queued.
+`web/dist` is a committed artefact and `make e2e` serves the bundle rather than `web/src`, so
+`web/src` may have exactly one owner per wave; that gave WP62 the whole web surface, and left
+`internal/kube/` to WP63 and `deploy/**` + `docs/**` to WP64. A fourth package would have had to
+share one of those three areas.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave22-web-logout](wave22-web-logout.md) | `web/src/api/client.ts` + test + `client.test-d.ts`, `web/src/App.tsx` + test, `web/src/test/harness.tsx`, `web/src/styles/components.css`, `web/dist/**`, `e2e/journeys/15-logout.spec.ts`, `docs/FOLLOW-UPS.md` | standard |
+| [wave22-kube-incluster](wave22-kube-incluster.md) | `internal/kube/client.go`, `internal/kube/client_test.go` | standard |
+| [wave22-doc-manifest-sync](wave22-doc-manifest-sync.md) | `deploy/templates/**`, `deploy/plain-yaml/**`, `docs/deployment.md`, `docs/api.md`, `cmd/cmxweb/config.go` + test | standard |
+
+**Finding numbers were pre-allocated this wave; section numbers were not, and that cost a merge.**
+Wave 21's collision was two packages both proposing a finding as F22, so wave 22 allocated ranges up
+front — F25–F27 to WP62, F28–F30 to WP63, F24 plus F31+ to WP64. It worked: no number collided. But
+`docs/FOLLOW-UPS.md` also has *section* headings, and WP64 created "6 · The docs/rendered-artefact
+pair" while WP62 created a section 6 "Web SPA". Git merged the content union cleanly, so the
+collision reached `main` as two headers numbered 6 and had to be settled after the fact. A wave that
+allocates finding numbers without section numbers has allocated half a counter.
+
+**Ports:** WP62 ran `E2E_PORT=8180`, which since WP50 also claims 8181 for the off-profile server.
+WP63 and WP64 are Go-and-deploy only and ran no e2e, so the pair was uncontended — the same
+arrangement as wave 21, and the reason two of three packages can be briefed without a port
+conversation at all.
+
+**Outcome: all three merges carry a finding as well as a fix.** WP63 closed F23 and then produced
+F28 out of my own mutation — softening its new `len(cfg.Clusters) == 0` check to a never-true form
+changed no test outcome, because whenever `Clusters` is empty one of the two checks after it fires
+anyway. That is the second consecutive wave in which a package ships a check that cannot be the
+discriminator, and the first one (WP59's `cfg.Host == ""` guard) is the check WP63 replaced. WP64
+closed F1/F2/F8 and made one accepted deviation from its own do-not-touch list — `api/openapi.yaml:391`
+carried the assumed Secret name verbatim and `check-openapi.py` validates structure only, so lint
+would have stayed green over it. WP62 shipped the sign-out control WP61 left behind and found four
+false premises in its own brief, two of them the premise table's own greps not reproducing at the
+commit the brief vouches it was written against.
+
+Gated at `4b4a576`: `go test ./...` exit 0, `make -s lint` exit 0 (0 issues), `make -s dist-check`
+exit 0, `make -s e2e E2E_PORT=8182` exit 0 with **53 passed** across 15 legs, up from the 51/14
+baseline. The register now holds 30 findings, 15 open and 15 closed.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

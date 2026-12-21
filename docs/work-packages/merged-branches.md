@@ -48,6 +48,9 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp59-kubeconfig-validation` | `3d4c2c8` | `720466a` |
 | `wp60-oidc-validate` | `07b1925` | `82040fb` |
 | `wp61-logout` | `556dbcd` | `ffc3052` |
+| `wp63-kube-incluster` | `18143aa` | `8af65c3` |
+| `wp64-doc-manifest-sync` | `f89c49f` | `1e327b9` |
+| `wp62-web-logout` | `cd1c06d` | `4b4a576` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -174,3 +177,55 @@ kaniko build printed a render command carrying the image and digest but not `CMX
 the render fell back to the Makefile's stale `RELEASE_VERSION ?= v0.1.2` and put a v0.1.3
 digest behind a v0.1.2 label; the pins were bumped at the Makefile, which is where the release
 record lives, and `make render-check` with no overrides now reproduces all five manifests.
+
+## Wave 22
+
+Three packages, and the wave's shape was set by one file: `web/dist` is a committed artefact and
+`make e2e` serves it rather than `web/src`, so only one package per wave may own `web/src`. That
+left `web/**` to WP62, `internal/kube/` to WP63 and `deploy/**` + `docs/**` to WP64 — a genuinely
+disjoint partition, and the reason the wave ran at three again rather than four.
+
+**WP63** closed F23 and, in doing so, produced a second finding out of my own mutation. Its
+`validateKubeconfig` runs before `BuildConfigFromFlags` because the in-cluster substitution that F23
+is about happens *inside* that call, so no check on its return value can see it. I ran a mutation
+different from the author's — `len(cfg.Clusters) == 0` softened to `< 0` — grep-confirmed it at
+`:119`, and it **passed**. Not a weak test: a structural impossibility. Whenever `Clusters` is empty,
+either `CurrentContext` is unresolvable (the context check fires) or the named cluster is absent from
+the empty map (the next check fires), so the clusters predicate can never be the sole discriminator.
+Filed as F28, and named in the register as the second consecutive wave in which a package ships a
+check that cannot be the reason for the thing it claims to catch — the first being WP59's
+`cfg.Host == ""` guard, which WP63 had itself caught and replaced.
+
+**WP64** closed F1, F2 and F8 and made one accepted deviation from its own do-not-touch list: it
+edited `api/openapi.yaml:391`, which its brief excluded on the grounds that "nothing here needs
+them". The exclusion was wrong — that line carries the assumed Secret name verbatim, and
+`scripts/check-openapi.py` validates structure only, so lint would have stayed green straight over
+the stale name. Accepted and recorded in the merge message rather than smoothed over, in the same
+category as WP36's and WP38's accepted deviations. It also edited `docs/FOLLOW-UPS.md`, which its own
+brief says is WP62's file and that it should *report* rather than edit.
+
+**WP62** shipped the sign-out control WP61 deliberately left behind, and found four false premises in
+its own brief (F25, F26, F27) — two of the premise table's four greps do not reproduce at the commit
+the brief vouches it was written against, and the ownership list omits the two files its own
+tripwires force the moment `api` gains a member. Its `npm test` count (291 across 38 files) is the
+reported number, reproduced in the worktree rather than accepted from the report.
+
+**The register's section numbers were the wave's one real merge problem.** Finding numbers were
+pre-allocated for wave 22 — the fix for wave 21's F22/F23 collision — but *section* numbers were not,
+and WP64 created "6 · The docs/rendered-artefact pair" while WP62 created a section 6 "Web SPA".
+Git's three-way merge took the content union cleanly, so the defect survived into `main` as two
+headers numbered 6. Settled as 6 · Web SPA and 7 · The docs/rendered-artefact pair: the numbered
+subsystem sections continue in order, and the docs/rendered-artefact section is a grouping section
+whose own text says its entries are "grouped here rather than slotted into sections 1–5", so it goes
+last. The general rule is the pre-allocation rule extended — a wave that allocates finding numbers
+without section numbers has allocated half a counter.
+
+`6aa0feb` is the orchestrator's own commit and belongs to this wave: WP63's and WP64's merge messages
+each promised to apply a comment wording the other had *reported* rather than edited (WP64's
+replacement for `internal/kube/client.go:52-57`, WP64's F33 wording for `internal/auth/local.go:21-23`
+once WP64's own branch carried it). Applying reported wording as a separate commit is what keeps the
+report-only co-ownership rule from being decorative.
+
+Gated on the merged tree at `4b4a576`: `go test ./...` exit 0, `make -s lint` exit 0 (0 issues),
+`make -s dist-check` exit 0, `make -s e2e E2E_PORT=8182` exit 0 with **53 passed** — up from the 51
+baseline, the 15th leg being WP62's. Pushed and verified against `git ls-remote origin refs/heads/main`.
