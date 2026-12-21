@@ -20,9 +20,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -645,8 +647,15 @@ func TestWSLogsStreamOverASocket(t *testing.T) {
 		t.Fatal("the lines frame carried no lines — the batch was dropped instead of flushed at the end")
 	}
 	for _, line := range lines.Lines {
-		if line.Stream != "stdout" || line.Text == "" {
-			t.Errorf("log line = %+v, want a non-empty stdout line", line)
+		if line.Text == "" {
+			t.Errorf("log line = %+v, want a non-empty line", line)
+		}
+		// The fake pods/log answers with unprefixed text, so every line arrives through the
+		// unparseable fallback — and the fallback's stream is "", the value the REST half gives the
+		// same case (WP66, F18; it used to be "stdout"). The stamped ts is the other half of the
+		// fallback: the server's clock, which must still parse as RFC3339.
+		if line.Stream != "" {
+			t.Errorf("log line = %+v, want an empty stream — an unlabelled line's stream is unknown", line)
 		}
 		if _, err := time.Parse(time.RFC3339, line.Ts); err != nil {
 			t.Errorf("log line ts = %q: %v", line.Ts, err)
@@ -833,8 +842,14 @@ func TestWSLiveHelloAndSnapshot(t *testing.T) {
 	if _, err := time.Parse(time.RFC3339, hello.ServerTime); err != nil {
 		t.Errorf("server time = %q: %v", hello.ServerTime, err)
 	}
+	// The resource list is asserted whole: §13.1's hello example is ["sessions","drift","audit"],
+	// and every name the example advertises must be one hello actually carries (F19 closed the gap
+	// drift was missing from).
 	if !slices.Contains(hello.Resources, "sessions") {
 		t.Errorf("resources = %v, want sessions among them", hello.Resources)
+	}
+	if !slices.Equal(hello.Resources, []string{"sessions", "drift", "audit"}) {
+		t.Errorf("resources = %v, want the spec's own example list [sessions drift audit]", hello.Resources)
 	}
 
 	var snapshot dto.WsSnapshotFrame
@@ -847,6 +862,116 @@ func TestWSLiveHelloAndSnapshot(t *testing.T) {
 	}
 	if snapshot.Resynced {
 		t.Error("a first connect's snapshot is flagged resynced, want it only on a stale resume")
+	}
+
+	// The drift snapshot: F19's frame. The fixture's one pod has no owner, so its report is the
+	// empty kind — the entry still carries the pod's identity and the ignore list.
+	var driftSnap dto.WsSnapshotFrame
+	wsReadJSON(t, conn, &driftSnap)
+	if driftSnap.Type != "snapshot" || driftSnap.Resource != "drift" {
+		t.Fatalf("third frame = %+v, want a drift snapshot", driftSnap)
+	}
+	if len(driftSnap.Items) != 1 || driftSnap.Items[0]["id"] != "sess-one" {
+		t.Errorf("drift snapshot items = %v, want the one pod in the cache, keyed by id", driftSnap.Items)
+	}
+	var auditSnap dto.WsSnapshotFrame
+	wsReadJSON(t, conn, &auditSnap)
+	if auditSnap.Type != "snapshot" || auditSnap.Resource != "audit" {
+		t.Fatalf("fourth frame = %+v, want an audit snapshot", auditSnap)
+	}
+}
+
+// TestWSLiveDriftSnapshot pins the drift resource's items (WP66, F19): one entry per session carrying
+// that session's REST drift DTO — the shape rule §13.1's snapshot follows — and, field for field,
+// equal to what GET …/drift answers for the same pod. The fixture is sessions_test.go's: a pod with
+// an owning StatefulSet whose memory request genuinely drifts (the template's 1Gi vs the pod's
+// 1024Mi), plus this file's ownerless sess-one, whose report the §4.5 route answers empty and so
+// must the projection answer empty too.
+func TestWSLiveDriftSnapshot(t *testing.T) {
+	fixture := newWSFixture(t, append(fixtureObjects(t), wsPod("sess-one"))...)
+
+	// The drift comparison reads the StatefulSet from the informer's indexer, so wait for that
+	// informer the way awaitCache waits for pods — a snapshot taken before the sync would report
+	// the ownerless kind for every pod.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := fixture.router.deps.Kube.GetStatefulSet(fixtureOwner); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the cache never reported the %q StatefulSet", fixtureOwner)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	conn := fixture.socket(t, "/api/v1/ws/live", fixture.router.handleWSLive)
+	var hello dto.WsHelloFrame
+	wsReadJSON(t, conn, &hello)
+	if !slices.Contains(hello.Resources, "drift") {
+		t.Fatalf("hello resources = %v, want drift advertised — F19", hello.Resources)
+	}
+
+	byResource := make(map[string]dto.WsSnapshotFrame)
+	for i := 0; i < 3; i++ {
+		var snap dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &snap)
+		byResource[snap.Resource] = snap
+	}
+	snap, ok := byResource["drift"]
+	if !ok {
+		t.Fatalf("the connect produced snapshots for %v, want a drift snapshot among them",
+			slices.Sorted(maps.Keys(byResource)))
+	}
+	if len(snap.Items) != 2 {
+		t.Fatalf("drift snapshot items = %v, want one entry per session (the two pods in the cache)", snap.Items)
+	}
+	byID := make(map[string]map[string]any, len(snap.Items))
+	for _, item := range snap.Items {
+		id, _ := item["id"].(string)
+		byID[id] = item
+	}
+	drifted, ok := byID[fixtureSession]
+	if !ok {
+		t.Fatalf("drift snapshot keys = %v, want the %q entry — every entry carries `id`, the key wsIndexByID diffs by",
+			maps.Keys(byID), fixtureSession)
+	}
+	if drifted["drifted"] != true {
+		t.Errorf("drift[%q] drifted = %v, want true — the fixture's memory request genuinely drifts",
+			fixtureSession, drifted["drifted"])
+	}
+	if count, ok := drifted["driftedFields"].(float64); !ok || count <= 0 {
+		t.Errorf("drift[%q] driftedFields = %v, want a positive count", fixtureSession, drifted["driftedFields"])
+	}
+	if fields, ok := drifted["fields"].([]any); !ok || len(fields) == 0 {
+		t.Errorf("drift[%q] fields = %v, want the field-by-field comparison", fixtureSession, drifted["fields"])
+	}
+	// The ownerless pod takes the route's own empty-report arm: a session that exists, with no
+	// template to compare against — the projection must follow, not drop the entry.
+	ownerless, ok := byID["sess-one"]
+	if !ok {
+		t.Fatalf("drift snapshot keys = %v, want the ownerless sess-one entry too", maps.Keys(byID))
+	}
+	if ownerless["drifted"] != false || ownerless["driftedFields"] != float64(0) {
+		t.Errorf("drift[sess-one] = %v, want the empty report an ownerless session gets", ownerless)
+	}
+	if fields, ok := ownerless["fields"].([]any); !ok || len(fields) != 0 {
+		t.Errorf("drift[sess-one] fields = %v, want none — the empty report", ownerless["fields"])
+	}
+
+	// The shape claim itself: strip the `id` alias ws.go adds and the item must be the REST body,
+	// byte-for-byte in the JSON sense — the same round trip wsAsMap gives the sessions entry.
+	rec := doRequest(fixture.router, http.MethodGet, "/api/v1/sessions/"+fixtureSession+"/drift", fixture.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET sessions/%s/drift = %d, want 200: %s", fixtureSession, rec.Code, truncate(rec.Body.String()))
+	}
+	var rest map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rest); err != nil {
+		t.Fatalf("decode the REST drift body: %v (%s)", err, truncate(rec.Body.String()))
+	}
+	item := maps.Clone(drifted)
+	delete(item, "id")
+	if !reflect.DeepEqual(item, rest) {
+		t.Errorf("drift item (minus id) =\n%#v\nwant the REST body\n%#v", item, rest)
 	}
 }
 
@@ -893,10 +1018,12 @@ func TestWSLiveResumeRules(t *testing.T) {
 	}
 
 	// The role gate §13.1's error example expresses ("role read-only cannot subscribe to resource
-	// audit"), applied where the spec puts it: on what a subject may subscribe to.
+	// audit"), applied where the spec puts it: on what a subject may subscribe to. Drift joined the
+	// set at WP66 (F19) with the route's own permission — §4.5 is RoleReadOnly — so a read-only
+	// subject sees sessions and drift, and only audit is refused.
 	readOnly := auth.Subject{ID: "sub_ro", Role: auth.RoleReadOnly}
-	if visible := wsLiveVisible(readOnly); len(visible) != 1 || visible[0] != "sessions" {
-		t.Errorf("resources visible to read-only = %v, want [sessions]", visible)
+	if visible := wsLiveVisible(readOnly); len(visible) != 2 || visible[0] != "sessions" || visible[1] != "drift" {
+		t.Errorf("resources visible to read-only = %v, want [sessions drift]", visible)
 	}
 	if visible := wsLiveVisible(admin); !slices.Contains(visible, "audit") {
 		t.Errorf("resources visible to admin = %v, want audit among them", visible)
@@ -921,6 +1048,10 @@ func TestWSLivePollDiff(t *testing.T) {
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
 	state := wsLiveNewState(admin)
 
+	// The fixture's informer set syncs in the background; a snapshot taken before sess-one is visible
+	// would baseline a diff against a cluster the fixture already holds, and the add/update shape
+	// below is what the baseline decides.
+	awaitCache(t, fixture.router, 1)
 	if _, err := fixture.router.wsLiveSnapshot(context.Background(), state, "sessions", false); err != nil {
 		t.Fatalf("wsLiveSnapshot: %v", err)
 	}
@@ -968,10 +1099,18 @@ func TestWSLivePollDiff(t *testing.T) {
 	}
 
 	// The ring keeps it for resume, and a `since` the buffer does not cover is stale — which is what
-	// makes the caller send a snapshot flagged resynced instead of a silently short replay.
+	// makes the caller send a snapshot flagged resynced instead of a silently short replay. Rings are
+	// per resource, so the replay is measured against the sessions resource's deltas alone: since
+	// WP66 the diff also spans drift, whose ring holds the other deltas.
+	sessionDeltas := make([]dto.WsDeltaFrame, 0, len(deltas))
+	for _, delta := range deltas {
+		if delta.Resource == "sessions" {
+			sessionDeltas = append(sessionDeltas, delta)
+		}
+	}
 	frames, ok := state.rings["sessions"].replay("")
-	if !ok || len(frames) != len(deltas) {
-		t.Fatalf("ring replay = %v ok=%v, want the %d buffered deltas", frames, ok, len(deltas))
+	if !ok || len(frames) != len(sessionDeltas) {
+		t.Fatalf("ring replay = %v ok=%v, want the %d buffered sessions deltas", frames, ok, len(sessionDeltas))
 	}
 	if _, ok := state.rings["sessions"].replay("not-a-timestamp"); ok {
 		t.Error("replay with an unparseable since reports itself current, want stale")
@@ -982,13 +1121,21 @@ func TestWSLivePollDiff(t *testing.T) {
 }
 
 // TestWSLivePollDeletes covers the third op, the one a snapshot-only server never produces: a session
-// that went away.
+// that went away. Since WP66 the gone session must leave **both** projections in one poll — the
+// sessions resource and the drift resource it joined (F19) — because a client follows both.
 func TestWSLivePollDeletes(t *testing.T) {
 	fixture := newWSFixture(t, wsPod("sess-one"))
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
 	state := wsLiveNewState(admin)
+	// Baseline both resources before the deletion: a resource never snapshotted diffs against an
+	// empty baseline and owes no delete, which would let the drift half of this test pass by not
+	// existing yet.
+	awaitCache(t, fixture.router, 1)
 	if _, err := fixture.router.wsLiveSnapshot(context.Background(), state, "sessions", false); err != nil {
-		t.Fatalf("wsLiveSnapshot: %v", err)
+		t.Fatalf("wsLiveSnapshot(sessions): %v", err)
+	}
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), state, "drift", false); err != nil {
+		t.Fatalf("wsLiveSnapshot(drift): %v", err)
 	}
 	if err := fixture.client.CoreV1().Pods(kube.DefaultNamespace).
 		Delete(context.Background(), "sess-one", metav1.DeleteOptions{}); err != nil {
@@ -1000,11 +1147,19 @@ func TestWSLivePollDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("wsLivePoll: %v", err)
 	}
-	if len(deltas) != 1 || deltas[0].Op != "delete" || deltas[0].ID != "sess-one" {
-		t.Fatalf("deltas = %+v, want one delete of sess-one", deltas)
+	if len(deltas) != 2 {
+		t.Fatalf("deltas = %+v, want two deletes — one from sessions and its twin from drift", deltas)
 	}
-	if deltas[0].Item != nil {
-		t.Errorf("a delete delta carries an item (%v), want none — §13.1 declares item as *any", deltas[0].Item)
+	for i, wantResource := range []string{"sessions", "drift"} {
+		if delta := deltas[i]; delta.Op != "delete" || delta.ID != "sess-one" {
+			t.Errorf("deltas[%d] = %+v, want a delete of sess-one", i, delta)
+		}
+		if deltas[i].Resource != wantResource {
+			t.Errorf("deltas[%d].Resource = %q, want %q", i, deltas[i].Resource, wantResource)
+		}
+		if deltas[i].Item != nil {
+			t.Errorf("a delete delta carries an item (%v), want none — §13.1 declares item as *any", deltas[i].Item)
+		}
 	}
 }
 
@@ -1188,7 +1343,10 @@ func awaitCache(t *testing.T, router *Router, want int) {
 //
 // An unparseable line (a log that predates the timestamps flag, a truncated first line) keeps its
 // whole text in both parsers; `ts` differs by design — the ws half stamps the server clock and the
-// REST half leaves it empty — which is the one difference the two entry points keep.
+// REST half leaves it empty — which is the one difference the two entry points keep. `stream`
+// stopped differing at WP66 (F18): the ws fallback answered "stdout" for a line whose stream is
+// unknown, a guess standing in for a missing label; it answers "" now, the value the REST half has
+// always given the same case.
 func TestLogLineParsersAgreeOnOneLine(t *testing.T) {
 	for _, tc := range []struct {
 		name, line string
@@ -1224,9 +1382,12 @@ func TestLogLineParsersAgreeOnOneLine(t *testing.T) {
 			if ws.Stream != tc.wantStream {
 				t.Errorf("%s: WS stream = %q, want %q", tc.name, ws.Stream, tc.wantStream)
 			}
-		} else if ws.Stream != "stdout" {
-			// Nothing to read the stream from: the documented stand-in.
-			t.Errorf("%s: WS stream = %q, want the fallback %q", tc.name, ws.Stream, "stdout")
+		} else if ws.Stream != "" {
+			// Nothing to read the stream from: unknown on both halves. The ws fallback answers "" the
+			// way the REST half does — "" is the shared stand-in for an unlabelled line's stream, and
+			// any other value is a guess (WP66, F18; it used to be "stdout").
+			t.Errorf("%s: WS stream = %q, want the empty stand-in the REST half uses for an unlabelled line",
+				tc.name, ws.Stream)
 		}
 	}
 }

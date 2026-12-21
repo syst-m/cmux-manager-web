@@ -401,7 +401,15 @@ text, where the REST half leaves `ts` empty. When no prefix can be read the stre
 > 'stdout' is the documented stand-in — the field exists because the REST projection declares it (see
 > the FOLLOW-UPS note)."*
 
-**Status: Open.** Not re-checked by WP54.
+**Status: Closed by WP66 (wave 23).** The fallback no longer answers `"stdout"`: when no prefix can
+be read it answers `Stream: ""` — the value the REST half's `parseLogLine` gives the same case, and
+the reason chosen — and keeps the clock stamp. Of the two divergences, only `ts` still differs, and
+**by design**: a stream knows when a line arrived, while a tail read knows only what the line itself
+carries. Evidence: `internal/api/ws.go:815` — `return dto.LogLine{Ts: nowString(), Text: text}`, with
+no `Stream` field to fill — and `TestLogLineParsersAgreeOnOneLine` in `ws_test.go`, which fails by
+naming the stream when the guess returns. The api.md §13 paragraph naming both divergences is WP66's
+wording applied to WP65's file by the wave-23 merge. (F39 records the one limit: e2e never reaches
+the fallback, so this closure rests on go-unit alone.)
 
 ### F19 — `/ws/live`'s `hello` does not advertise `drift`
 
@@ -414,7 +422,14 @@ advertised empty. The spec's own example lists it.
 > cannot project is better left out of `hello` than advertised empty. The spec's own example lists it,
 > so the gap is recorded in the FOLLOW-UPS."*
 
-**Status: Open** as the citing text leaves it. Not re-checked by WP54.
+**Status: Closed by WP66 (wave 23).** The excuse expired with `handleSessionDrift`, and
+`wsLiveResources` now carries a `drift` entry between `sessions` and `audit`, so `hello` advertises
+the spec example's full list. Its `items` are the REST drift DTO per pod: `handleSessionDrift`'s
+body was extracted verbatim into sessions.go's `driftReport`, which both the REST route and the
+projection read. The per-pod cost is stated under **F37**, and the `id` alias the diff identity
+forces under **F38**. Evidence: `internal/api/ws.go:1080` and `TestWSLiveDriftSnapshot` /
+`TestWSLiveHelloAndSnapshot`, which names the missing resource when the entry is removed or
+mislabelled.
 
 ### F20 — the informer generation half of an ETag makes an unrelated pod look like an update
 
@@ -429,6 +444,57 @@ that side effect of the ETag scheme.
 
 **Status: Recorded, not defective.** The entry names the shape the test deliberately does not pin;
 no fix is owed by anyone.
+
+### F37 — the `drift` resource's cost scales with connections × pods × secret references
+
+The `/ws/live` `drift` entry added by WP66 re-runs §4.5's comparison for every pod on every snapshot
+and every 2 s poll, per connection. `ListPods` and `GetStatefulSet` are informer-cache reads, but
+`comparePodToTemplate`'s fingerprinting resolves each secret reference through a direct
+`GetSecret` API read — the same read the per-session REST route makes, multiplied by how many
+`/ws/live` sockets are open. At the fixture's two-pod scale the cost is invisible; a five-hundred-pod
+fleet with two secret references each means up to a thousand direct API reads per connection per poll.
+A future fix would fingerprint secrets once per resync or cache the fingerprint behind the drift
+report.
+
+> **Pointed at by** `internal/api/ws.go:1055` — *"The cost is stated honestly: every snapshot and
+> every 2 s poll re-runs the comparison for every pod, and the comparison reads one Secret per secret
+> reference — the same reads the per-session REST route makes, multiplied by connections. Acceptable
+> at the fixture's scale; the FOLLOW-UPS note carries what it costs at a larger one."*
+
+**Status: Open.** Recorded when the entry was added; the comparison's cost shape is F19's closure's
+side effect, not a regression.
+
+### F38 — the `drift` projection carries an `id` key the REST DTO does not
+
+`wsIndexByID` keys every live projection by an `id` field, and `dto.DriftResponse` spells that
+identity `sessionId`. The `drift` entry supplies `id` as an alias beside `sessionId` rather than
+renaming a field the REST route declares — so it is the one `wsLiveResource` whose frame is not
+field-for-field the REST DTO. Consumers diffing the drift frame will see both keys and must know the
+alias exists. It retires by itself the day the DTO (or api.md §4.5) spells the identity `id`.
+
+> **Pointed at by** `internal/api/ws.go:1099` — *"wsIndexByID keys a projection by `id`, and the
+> drift DTO spells it sessionId; the delta's id is the pod name either way."*
+
+**Status: Recorded, not defective** — but load-bearing: removing the alias does not fail a
+count-based test, it starves `wsIndexByID` of the drift frame's identity. Filed by WP66 alongside
+the entry that forced it.
+
+### F39 — `wsParseLogLine`'s fallback never fires under e2e
+
+Every journey's log lines come from `e2e/fake-kube-api.mjs`, which always answers the
+`<RFC3339> stdout ` prefixed form — so every line the WS log socket parses has a parseable prefix,
+and F18's fallback (`nowString()`, empty stream, whole text) is exercised only by go-unit. A future
+regression of either divergence — the `"stdout"` guess returning, or the clock stamp being dropped —
+would pass every e2e journey untouched. The fixture cannot serve unprefixed lines without also
+weakening the prefixed-path journeys it exists to grade; a go-level table test is the current cover
+and may be the only cover.
+
+> **Pointed at by** `e2e/fake-kube-api.mjs:198` — ```return records.map((r) => (stamps ?
+> `${r.ts} stdout ${r.text}` : r.text));``` — the one place e2e's log bytes are shaped, and it
+> always shapes the parseable kind.
+
+**Status: Open** as a coverage note, filed by WP66 while closing F18: the closure is only as good as
+`go test ./internal/api/` can attest.
 
 ## 5 · Kube client
 
@@ -717,6 +783,11 @@ have been.
 *(Appended after wave 21: three of these — F10, F11 and F21 — are now closed by WP61, WP60 and
 WP59 respectively. The WP54 sentence above is left as written; each entry's own status line carries
 the closure and its evidence.)*
+
+*(Appended after wave 23: WP66 re-derived F18 and F19 against the tree at `5e7b997` — one commit
+above the `2c45525` the entries were opened against, the two differing only in package documents —
+and closed both, each with the evidence named on its own entry. The file also gained F37, F38 and
+F39, the allocations wave 23's package file pre-authorized for WP66.)*
 
 ## Adding an entry
 

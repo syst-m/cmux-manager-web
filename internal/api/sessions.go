@@ -260,7 +260,25 @@ func (r *Router) handleSessionConnect(w http.ResponseWriter, req *http.Request) 
 }
 
 // handleSessionDrift is GET …/drift (api.md §4.5): the live pod/StatefulSet spec vs the committed
-// manifest, field by field, plus the ignore list.
+// manifest, field by field, plus the ignore list. The body is driftReport's — the same per-session
+// projection the `/ws/live` drift resource carries in its items (ws.go), so the two transports serve
+// one drift answer the way parseLogLineParts gives the two log parsers one prefix cut (WP66, F19).
+func (r *Router) handleSessionDrift(w http.ResponseWriter, req *http.Request) {
+	pod, ok := r.sessionPod(w, req)
+	if !ok {
+		return
+	}
+	report, err := r.driftReport(req.Context(), pod)
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	_ = writeDTO(w, req, http.StatusOK, report)
+}
+
+// driftReport is §4.5's per-session drift answer: the comparison handleSessionDrift writes and the
+// ws/live `drift` resource projects. It is a Router method rather than a handler body because both
+// callers need the dto, and one of them has no ResponseWriter.
 //
 // §4.5 sources the committed side from "a pinned checkout of the ade-sandbox git repo shipped into the
 // image" (assumed), and that checkout does not ship — the reason this was the last of the fifteen and the
@@ -269,19 +287,14 @@ func (r *Router) handleSessionConnect(w http.ResponseWriter, req *http.Request) 
 // resources.requests.cpu") are written against, and whose creationTimestamp is the closest thing v1 has to
 // a commit time. It is a real comparison against real data and it is not the git comparison; when the
 // checkout lands, only the committed side changes.
-func (r *Router) handleSessionDrift(w http.ResponseWriter, req *http.Request) {
-	pod, ok := r.sessionPod(w, req)
-	if !ok {
-		return
-	}
+func (r *Router) driftReport(ctx context.Context, pod *corev1.Pod) (dto.DriftResponse, error) {
 	owner := ownerStatefulSet(pod)
 	if owner == "" {
 		// No owner means no template to compare against. The honest answer is an empty report on a
 		// session that exists, not a 404 about a resource the caller never addressed.
-		_ = writeDTO(w, req, http.StatusOK, dto.DriftResponse{
+		return dto.DriftResponse{
 			SessionID: pod.Name, Fields: []dto.DriftField{}, Ignored: driftIgnored,
-		})
-		return
+		}, nil
 	}
 	ss, err := r.deps.Kube.GetStatefulSet(owner)
 	if err != nil {
@@ -290,23 +303,21 @@ func (r *Router) handleSessionDrift(w http.ResponseWriter, req *http.Request) {
 		// compare against" as an ownerless pod and gets the same empty report: a 404 naming a StatefulSet
 		// the caller never addressed reads as "no such session", which here is false.
 		if kube.IsNotFound(err) {
-			_ = writeDTO(w, req, http.StatusOK, dto.DriftResponse{
+			return dto.DriftResponse{
 				SessionID: pod.Name, Fields: []dto.DriftField{}, Ignored: driftIgnored,
-			})
-			return
+			}, nil
 		}
-		WriteAuthError(w, req, err)
-		return
+		return dto.DriftResponse{}, err
 	}
-	fields, drifted := r.comparePodToTemplate(req.Context(), pod, ss)
-	_ = writeDTO(w, req, http.StatusOK, dto.DriftResponse{
+	fields, drifted := r.comparePodToTemplate(ctx, pod, ss)
+	return dto.DriftResponse{
 		SessionID:     pod.Name,
 		Drifted:       drifted > 0,
 		CommittedAt:   rfc3339(ss.CreationTimestamp.Time),
 		DriftedFields: drifted,
 		Fields:        fields,
 		Ignored:       driftIgnored,
-	})
+	}, nil
 }
 
 // handleSessionConfig is GET …/config (api.md §4.8): the session's env keys, its file blobs, and its
