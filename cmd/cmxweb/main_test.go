@@ -51,7 +51,7 @@ func buildTestDeps(t *testing.T, mode string, secretData map[string][]byte) api.
 		t.Fatalf("kube.NewWithClientset: %v", err)
 	}
 
-	deps, err := buildDeps(cfg, serveFlags{}, client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	deps, err := buildDeps(t.Context(), cfg, serveFlags{}, client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("buildDeps: %v", err)
 	}

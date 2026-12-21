@@ -192,7 +192,7 @@ func serve(argv []string) error {
 		return err
 	}
 
-	deps, err := buildDeps(cfg, f, kubeClient, logger)
+	deps, err := buildDeps(ctx, cfg, f, kubeClient, logger)
 	if err != nil {
 		return err
 	}
@@ -213,7 +213,7 @@ func serve(argv []string) error {
 
 // buildDeps assembles api.Deps from the config — the whole dependency graph in one function, so the
 // question "what does the router get?" has one answer in one place.
-func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.Logger) (api.Deps, error) {
+func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.Logger) (api.Deps, error) {
 	st, err := store.Open(cfg.storeConfig(logger))
 	if err != nil {
 		return api.Deps{}, err
@@ -258,7 +258,7 @@ func buildDeps(cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.L
 		return api.Deps{}, err
 	}
 	localCfg := seedCfg.Local
-	if secret, err := kubeClient.GetSecret(cfg.Auth.Local.SecretName); err == nil {
+	if secret, err := kubeClient.GetSecret(ctx, cfg.Auth.Local.SecretName); err == nil {
 		if ts, err := auth.TokenStoreFromSecretData(secret.Data); err == nil {
 			tokenStore = ts
 		} else {
