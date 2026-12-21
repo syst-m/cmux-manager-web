@@ -349,7 +349,15 @@ export type ActionResult = WriteResult<SessionActionResult>;
 
 export interface LogLine {
   ts: string;
-  stream: 'stdout' | 'stderr';
+  /**
+   * `stdout` | `stderr` | `''` (F50). `dto.LogLine` declares the field with no
+   * `omitempty`, so it is always on the wire, and the empty string is a real
+   * answer: a line the `<RFC3339> <stream> ` prefix cut cannot read has no
+   * stream either parser can name. Both parsers answer `''` for it — the
+   * streaming half used to answer `"stdout"`, a confident guess standing in
+   * for a missing label (F18, settled by WP66).
+   */
+  stream: 'stdout' | 'stderr' | '';
   text: string;
 }
 /** `LogsResponse` — only `lines` is required. */
