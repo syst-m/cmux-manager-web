@@ -103,6 +103,105 @@ func TestNamedWindowRendersTheSameExpression(t *testing.T) {
 	}
 }
 
+// TestNamedWindowIsFetchedOncePerTTL is WP46's fetch-count test, and its shape is the one
+// TestUnstampedInstantQueryIsCached set for the instant path: the assertion is a request count, not
+// a map. QueryNamedWindow used to derive `end` from time.Now() at nanosecond resolution and hand it
+// to rangeQuery, which puts every parameter in the cache key — so each ?range=&step= poll minted a
+// unique key, stored its 60s entry beside a pile of siblings, and read none of them. A test that
+// the cache map holds one entry would pass on the day the bug was written; only the count can tell
+// a hit from a write.
+//
+// The count needs two guards of its own. One fetch could mean the entry never expires, so the third
+// part re-runs the same window on a client whose RangeTTL is shorter than the gap between reads and
+// requires two — the entry still dies. And a count of one could mean the clock never moved, which
+// is why the middle part reads a step finer than the TTL: only a floor to max(step, RangeTTL) puts
+// `end` on a whole minute, so a regression to a bare Truncate(step) fails on the alignment even
+// while the count still says 1.
+func TestNamedWindowIsFetchedOncePerTTL(t *testing.T) {
+	type window struct{ start, end string }
+	newRecorder := func() (*Client, *[]window) {
+		var fetched []window
+		c := newTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			q := req.URL.Query()
+			fetched = append(fetched, window{q.Get("start"), q.Get("end")})
+			return okResponse(`{"status":"success","data":{"resultType":"matrix","result":[]}}`), nil
+		}))
+		return c, &fetched
+	}
+
+	// The count: three polls of the same window inside the TTL, each a millisecond after the last so
+	// the wall clock really moves and a nanosecond `end` would differ every time.
+	c, fetched := newRecorder()
+	const reads = 3
+	for range reads {
+		if _, err := c.QueryNamedWindow(context.Background(), "session_cpu", "cmux-dev-0", time.Hour, time.Minute); err != nil {
+			t.Fatalf("QueryNamedWindow: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if len(*fetched) != 1 {
+		ends := map[string]bool{}
+		for _, w := range *fetched {
+			ends[w.end] = true
+		}
+		t.Errorf("%d QueryNamedWindow reads cost %d upstream requests (%s), want 1; "+
+			"%d distinct end= stamps means the window helper is still putting the wall clock in the cache key",
+			reads, len(*fetched), (*fetched)[0].end, len(ends))
+	}
+
+	// The alignment: a step finer than the TTL. Only max(step, RangeTTL) as the floor lands `end` on
+	// a whole minute; Truncate(step) with step=5s would leave it on an arbitrary multiple of 5s.
+	// The window must still be exactly `window` wide, and the floor must never look forward.
+	c2, fetched2 := newRecorder()
+	if _, err := c2.QueryNamedWindow(context.Background(), "session_cpu", "cmux-dev-0", time.Hour, 5*time.Second); err != nil {
+		t.Fatalf("QueryNamedWindow: %v", err)
+	}
+	end, err := time.Parse(time.RFC3339Nano, (*fetched2)[0].end)
+	if err != nil {
+		t.Fatalf("parse %q: %v", (*fetched2)[0].end, err)
+	}
+	if end.Unix()%60 != 0 {
+		t.Errorf("end=%s is not floored to a boundary coarser than RangeTTL — a step finer than the "+
+			"TTL must not make the key unique per call", (*fetched2)[0].end)
+	}
+	if want := end.Add(-time.Hour); want.UTC().Format(time.RFC3339Nano) != (*fetched2)[0].start {
+		t.Errorf("start=%s, end=%s: the window is %v wide, want 1h", (*fetched2)[0].start, (*fetched2)[0].end,
+			end.Sub(mustParse(t, (*fetched2)[0].start)))
+	}
+
+	// The expiry mirror: the same window on a 1ms-TTL client must fetch twice. The two fetches send
+	// the *same* floored end — that equality is the point — so two requests for one key can only
+	// mean the entry died and was read again.
+	short, fetched3 := newRecorder()
+	short.cfg.RangeTTL = time.Millisecond
+	if _, err := short.QueryNamedWindow(context.Background(), "session_cpu", "cmux-dev-0", time.Hour, time.Minute); err != nil {
+		t.Fatalf("QueryNamedWindow: %v", err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if _, err := short.QueryNamedWindow(context.Background(), "session_cpu", "cmux-dev-0", time.Hour, time.Minute); err != nil {
+		t.Fatalf("QueryNamedWindow after its TTL: %v", err)
+	}
+	if len(*fetched3) != 2 {
+		t.Errorf("two window reads 5ms apart on a 1ms-TTL client cost %d upstream requests (%s), want 2",
+			len(*fetched3), (*fetched3)[0].end)
+	}
+	if len(*fetched3) == 2 && (*fetched3)[0].end != (*fetched3)[1].end {
+		t.Errorf("the two reads sent different ends (%s then %s): the floor is leaking the wall clock "+
+			"back into the key, so the count above proves nothing", (*fetched3)[0].end, (*fetched3)[1].end)
+	}
+}
+
+// mustParse reads an RFC3339Nano stamp the recorder captured; a failure here is a broken test, not
+// a broken client, so it t.Fatalf's.
+func mustParse(t *testing.T, s string) time.Time {
+	t.Helper()
+	when, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatalf("parse captured stamp %q: %v", s, err)
+	}
+	return when
+}
+
 // TestNamedPathDegradesNotValidates: §11.3's asymmetry on the named path. A source that answers
 // badly is a collection failure and must arrive as an *UpstreamError; if the allowlist were still
 // rejecting the rendered text, the same call would arrive as ErrNotAllowlisted and the API layer
