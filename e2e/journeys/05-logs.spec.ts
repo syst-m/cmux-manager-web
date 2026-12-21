@@ -21,9 +21,17 @@
  * undisplayable — is Logs.tsx's own bug, and the test that catches it needs a controllable socket:
  * `Logs.test.tsx` delivers a §13.2 error frame after the tail has landed. That is a unit-layer claim;
  * here the two transports both answer, and the page must show no error panel.
+ *
+ * WP70 changed what the two writers are graded on. The fixture now serves unlabelled records — lines
+ * whose `<RFC3339> <stream> ` prefix cannot be cut — so neither parser's unparseable-line branch, the
+ * branch F18 settled, is reached under e2e rather than by go-unit alone (F39). And the stream's rows
+ * are compared as well as counted: the comment that used to excuse their text described a divergence
+ * between the two parsers that WP44 had already removed, and a test comment is a claim like any other
+ * (F48). What the page still cannot show is the fallback's `stream`, because LogRow does not render it.
  */
 
 import { expect, test } from '@playwright/test';
+import type { Locator } from '@playwright/test';
 import { machines, pods } from '../lib/fixtures';
 import { apiBody, callApi, open } from '../lib/session';
 
@@ -42,6 +50,42 @@ interface LogsBody {
   container?: string;
   lines?: { ts?: string; text?: string; stream?: string }[];
   error?: { code?: string; message?: string };
+}
+
+/**
+ * A row neither parser could cut a prefix from: no stamp and no stream label.
+ *
+ * `dto.LogLine` declares `ts` and `stream` with no `omitempty`, so both fields are always on the wire
+ * and the pair is empty for exactly one reason — `parseLogLineParts` failed on the line. A stamped row
+ * carries both; an unlabelled one carries neither. That is the whole F39 test (WP70): the fixture now
+ * serves some of these, so the unparseable branch both parsers fell back to is reached under e2e
+ * rather than only by go-unit.
+ */
+function isUnlabelled(line: { ts?: string; stream?: string }): boolean {
+  return line.ts === '' && line.stream === '';
+}
+
+/** One table row, read as the two cells this journey grades. */
+interface Row {
+  text: string;
+  ts: string;
+}
+
+/**
+ * Read every row's message and stamp as one snapshot.
+ *
+ * `settle` needs an array to count and to compare between attempts, so the read hands back rows rather
+ * than one array of strings: the stamp and the message cannot then disagree about which row is which,
+ * and settle's two-equal-reads rule works on the objects exactly as it did on the strings.
+ */
+async function readRows(table: Locator): Promise<Row[]> {
+  const rows = await table.locator('.logline').all();
+  return Promise.all(
+    rows.map(async (row) => ({
+      text: (await row.locator('.msg').textContent()) ?? '',
+      ts: (await row.locator('.ts').textContent()) ?? '',
+    })),
+  );
 }
 
 /**
@@ -114,6 +158,37 @@ test.describe('05-logs', () => {
     const lines = logs.body.lines ?? [];
     expect(lines.length, 'the fake cluster must serve a non-empty log for the content assertions to mean anything').toBeGreaterThan(0);
 
+    // F39 (WP70): the tail the subresource answered must contain records the prefix cut cannot read.
+    // fake-kube-api.mjs serves two per pod — syntheticLog gives them an empty `ts`, and logRecords
+    // serves an empty-`ts` record unprefixed whatever `timestamps` says — so this is the assertion that
+    // keeps them there. Without it the fixture reverts to serving only stamped records, every journey
+    // stays green, and neither parser's unparseable branch is exercised by anything but go-unit — the
+    // state F18's closure was resting on when F39 was filed.
+    //
+    // Graded off the answer's own fields rather than off the table: `ts` and `stream` are both
+    // non-omitempty, so an empty pair means the cut failed. This leg reads without `since`, which is
+    // also why the unlabelled records survive the fixture's window filter (a `since` read drops them:
+    // Date.parse('') is NaN and an undatable line cannot be placed in a window).
+    const unlabelled = lines.filter(isUnlabelled);
+    expect(
+      unlabelled.length,
+      'the log must include at least one record the prefix cut cannot read (F39): logRecords is stamping ' +
+        'every record, so the fixture serves no unprefixed line for the fallback to answer',
+    ).toBeGreaterThan(0);
+
+    // And those records arrive *bare*, which is the half the count above cannot see. A regression of
+    // logRecords' rule (prefix whenever `timestamps` says so, empty stamp or not) turns them into
+    // `" stdout INFO cmux: …"` — an empty `ts`, so still unlabelled, so still counted above, and no
+    // longer unprefixed. Both parsers agree about that line either way — the cut fails on the empty
+    // stamp in both — so nothing downstream of the fixture notices; only the answer's own text does.
+    // Hence the literals, spelled out here rather than read from the fixture: they are the claim.
+    // `seq=25` is LOG_LINES + 1 in syntheticLog — the two numbers are meant to be edited together.
+    expect(
+      unlabelled.map((l) => l.text ?? ''),
+      'the unlabelled records must be served bare: a text carrying a `<RFC3339> <stream> ` prefix means ' +
+        'logRecords stamped a record with no stamp, and the log then holds no unprefixed line',
+    ).toEqual([`INFO ${container}: heartbeat seq=0`, `INFO ${container}: heartbeat seq=25`]);
+
     const table = page.locator('.logtable');
     await expect(table).toHaveCount(1);
 
@@ -121,7 +196,8 @@ test.describe('05-logs', () => {
     // count before reading — not merely until it stops moving, but until it has moved *past* the tail
     // and then stopped — so the comparison is against the page's finished state rather than a frame
     // that was still in flight.
-    const messages = await settle(async () => (await table.locator('.logline .msg').allTextContents()), lines.length);
+    const rows = await settle(() => readRows(table), lines.length);
+    const messages = rows.map((r) => r.text);
 
     // The table's leading rows are the tail the endpoint served — verbatim, in order. This is the
     // assertion the "the page rendered" version of this journey was missing: the endpoint 404ed behind
@@ -134,15 +210,46 @@ test.describe('05-logs', () => {
     // everything the stream delivers on top. So the count has to be at least two tails' worth — a
     // table of exactly `lines.length` rows means the stream appended nothing and the page is the
     // tail alone, which is what this assertion caught the first time it ran.
-    //
-    // Only the count is asserted, not those rows' text: they arrive through a different parser. The
-    // REST arm's parseLogLine (internal/api/sessions.go) cuts the `<RFC3339> <stream> ` prefix the
-    // subresource emits and puts the message in `text`; ws.go's wsParseLogLine cuts only the
-    // timestamp, so its `text` still carries the `stdout ` token. Same log, two renderings — the
-    // journey grades the REST half's text (above) and the stream half's presence (here), and which
-    // parser should drop the token is internal/**'s question, not this file's.
     expect(messages.length, 'the /ws/logs stream must append to the tail, not replace it').toBeGreaterThanOrEqual(
       2 * lines.length,
+    );
+
+    // Those appended rows are graded for text as well as count (F48, WP70). The paragraph that used to
+    // sit here gave the reason they were not: the two parsers disagreed. The REST arm's parseLogLine
+    // (internal/api/sessions.go) cuts the `<RFC3339> <stream> ` prefix the subresource emits and puts
+    // the message in `text`; ws.go's wsParseLogLine cut only the timestamp, so its rows still carried
+    // the `stdout ` token. WP44 pointed wsParseLogLine's parseable branch at the same parseLogLineParts
+    // call, so the two halves agree — and agreement is checkable from here, which is the e2e cover F39
+    // says the log parsers did not have.
+    //
+    // The count above deliberately stays `>=`. The appended rows are compared as **tiling**: they must
+    // be whole copies of the log, so their number is an exact multiple of `lines.length` and they read
+    // as that log repeated. That is what `===` reached for — a frame delivered twice inside one copy
+    // breaks the tiling — without the claim `===` would also be making: the page's own reconnect
+    // (Logs.tsx:129-133, three seconds after the socket closes) legitimately appends another copy, and
+    // exact equality would fail on correct behaviour. Batching is not the overshoot the old comment
+    // meant: the 250 ms pump window decides when rows arrive, not how many.
+    const appended = messages.slice(lines.length);
+    const tiled = Array.from({ length: Math.ceil(appended.length / lines.length) }, () =>
+      lines.map((l) => l.text ?? ''),
+    ).flat();
+    expect(appended.length, 'the appended rows must be whole copies of the log, not a half-delivered frame').toBe(
+      tiled.length,
+    );
+    expect(appended, 'the appended rows must be the same lines as the tail\'s, in the same order').toEqual(tiled);
+
+    // F18's `ts` half, observed through the DOM. The unlabelled record has no stamp the REST tail can
+    // read, so its tail row renders clockTime('') — the em-dash LogRow falls back to — while the
+    // stream's copy of the same line was stamped by wsParseLogLine's fallback with the clock it
+    // arrived on. Two renderings of one line, each correct by design; the pair *is* the divergence the
+    // go table test states. The other half of F18 — the fallback's `stream` — the page never renders:
+    // LogRow shows `ts`, the level glyph derived from the text, and `text`, and nothing else, so
+    // Playwright cannot see the field and that half stays go-unit-only.
+    const unlabelledAt = lines.findIndex(isUnlabelled);
+    expect(unlabelledAt, 'F39 needs an unlabelled record to read its two stamps from').toBeGreaterThanOrEqual(0);
+    expect(rows[unlabelledAt].ts, "the tail's copy of an unlabelled line has no stamp to show").toBe('—:—');
+    expect(rows[lines.length + unlabelledAt].ts, "the stream's copy of the same line is stamped with the clock it arrived on").not.toBe(
+      '—:—',
     );
 
     // Neither transport is reporting a failure: the tail answered 200 above, and the stream is

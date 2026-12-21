@@ -515,11 +515,10 @@ func wsExecID() string {
 // The third outcome is OQ-1's: a read-only subject's keystrokes are dropped server-side, because with
 // tty=true Kubernetes has no read-only exec and the app's gate is the only place the rule can live.
 //
-// Text that is not a v1 envelope counts as stdin. §13.3's table puts keystrokes on binary frames and
-// Terminal.tsx sends them as text (web/src/components/Terminal.tsx:107), and a server that answered
-// only the spec's half would have a terminal the SPA cannot type into — so the handler accepts both and
-// the FOLLOW-UPS records which side should change. Text that *is* a v1 envelope but not a resize (a
-// frame the client echoed back, say) is neither, and is dropped.
+// Text that is not a v1 envelope counts as stdin. §13.3's table now records that keystrokes ride either
+// frame type (WP65 closed FOLLOW-UPS F17), and the handler accepts both because the SPA's xterm.js
+// binding sends text (web/src/components/Terminal.tsx:107) — so neither side has to change. Text that
+// *is* a v1 envelope but not a resize (a frame the client echoed back, say) is neither, and is dropped.
 func wsExecInbound(control wsControl, readOnly bool) (*dto.WsResizeFrame, []byte) {
 	if control.messageType == websocket.TextMessage {
 		switch control.kind {
