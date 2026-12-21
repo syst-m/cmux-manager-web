@@ -241,6 +241,33 @@ minted for anyone verifies. `Validate` requires the client id, but `New` never c
 
 **Status: Open** as the test's own comment leaves it. Not re-checked by WP54.
 
+### F22 — `oidc.go`'s `!= ""` guard counts the `REPLACE-ME` placeholder as a configured client secret
+
+`Exchange` chose its client-authentication shape at two sites — `internal/auth/oidc.go:341`'s
+`ClientSecret == ""` and `:352`'s `ClientSecret != ""` — and neither could tell a configured secret
+from an unrotated placeholder. `docs/deployment.md:601` ships `oidc-client-secret: "REPLACE-ME"`,
+the deployed secret at `ade-sandbox` decodes to exactly that string, and the non-empty placeholder
+satisfied both tests: the app authenticated as a confidential client holding a value that is
+definitionally not a credential.
+
+> **Pointed at by** `internal/auth/oidc.go:329-334` — *"Client authentication rides on the request in
+> one of two shapes, chosen by whether a client secret is configured … sending it twice is how a
+> body/header disagreement becomes a silent `invalid_client`"* — the condition the docblock described
+> as *"a client secret is configured"* was `!= ""`, which the placeholder satisfied.
+>
+> and `docs/work-packages/README.md:600` — *"The fix that shortens it permanently is to send the
+> secret **iff one is configured**, which makes the app correct in both row states instead of
+> correct-today."*
+
+**Status: Closed**, by WP56. The two sites now call one predicate,
+`OIDCConfig.hasClientSecret()` — non-empty and past the `placeholderClientSecret` constant — and
+both halves move together: fixing only one site would produce the body/header disagreement the
+docblock names, a request with no body `client_id` and no Authorization header. `NewOIDCRP` warns
+once at construction when the secret is the placeholder (the RP does not refuse to start; the
+warning names the config key and the mounted file, never the value). `TestOIDCRPExchangeClientAuth`
+carries the placeholder row and asserts the public-client shape as a pair, and
+`TestNewOIDCRPPlaceholderSecretWarning` pins the warning's text.
+
 ## 3 · API contract and handlers
 
 ### F12 — the metrics example named a metric the allowlist does not serve

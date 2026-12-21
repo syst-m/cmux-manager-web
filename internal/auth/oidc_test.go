@@ -18,6 +18,7 @@ package auth
 // them" — and a fixture that used to pass on shape alone has to be signed to keep passing.
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -29,6 +30,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -587,10 +589,13 @@ func TestOIDCRPExchange(t *testing.T) {
 // TestOIDCRPExchangeClientAuth pins which client credential the /token request carries, and that it
 // carries exactly one shape.
 //
-// The two rows are the two registration states freeidp's oauthclients.freeidp.io registry can hold for
-// this client, and the table asserts the *pairing* rather than each field on its own: with a secret, an
-// Authorization header and no client_id in the body; without one, client_id in the body and no
-// Authorization header at all. The pairing is the load-bearing part. freeidp rejects a `none` client
+// The three rows are the two registration states freeidp's oauthclients.freeidp.io registry can hold for
+// this client — and the unrotated REPLACE-ME placeholder, which has to take the public-client row's
+// shape (F22: the placeholder counts as unconfigured). The table asserts the *pairing* rather than each
+// field on its own: with a secret, an Authorization header and no client_id in the body; without one,
+// client_id in the body and no Authorization header at all. The pairing is the load-bearing part — and
+// since WP56 the two halves are asserted as one check, so a failure names the body/header disagreement
+// instead of just "expected header to be absent". freeidp rejects a `none` client
 // that presents a secret (internal/oidc/endpoints.go:2591-2597) and rejects a `confidential` client
 // that presents none (its mirror at :2640), so an implementation that always sent the secret — which a
 // test asserting only "the header appears when one is configured" would accept — passes today and
@@ -602,23 +607,37 @@ func TestOIDCRPExchangeClientAuth(t *testing.T) {
 	const secret = "s3cr3t-value"
 	for _, tc := range []struct {
 		name string
-		// the config's secret, the Authorization header it must produce, and the client_id the body must
-		// carry ("" = the header names the client, so the body must not repeat it)
+		// the config's secret, the Authorization header it must produce, the client_id the body must
+		// carry ("" = the header names the client, so the body must not repeat it), and the shape the
+		// failure message must name
 		secret     string
 		wantAuth   string
 		wantBodyID string
+		shape      string
 	}{
 		{
 			name:       "secret configured → RFC 6749 §2.3.1 Basic auth, no client_id in the body",
 			secret:     secret,
 			wantAuth:   "Basic " + base64.StdEncoding.EncodeToString([]byte("cmxweb:"+secret)),
 			wantBodyID: "",
+			shape:      "confidential",
 		},
 		{
 			name:       "no secret → public-client form, client_id in the body and no header",
 			secret:     "",
 			wantAuth:   "",
 			wantBodyID: "cmxweb",
+			shape:      "public-client",
+		},
+		{
+			// F22: the placeholder is non-empty but is not a credential, so the row takes the ""
+			// row's shape — asserted as the same pair, which is what catches a fix applied to only
+			// one of Exchange's two client-auth sites.
+			name:       "REPLACE-ME placeholder → still the public-client form, client_id in the body and no header",
+			secret:     placeholderClientSecret,
+			wantAuth:   "",
+			wantBodyID: "cmxweb",
+			shape:      "public-client",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -639,15 +658,21 @@ func TestOIDCRPExchangeClientAuth(t *testing.T) {
 			if _, err := mustRP(t, cfg).Exchange(context.Background(), "code", "verifier"); err != nil {
 				t.Fatalf("Exchange: %v", err)
 			}
-			if gotAuth != tc.wantAuth {
-				t.Errorf("Authorization header = %q, want %q", gotAuth, tc.wantAuth)
-			}
 			form, err := url.ParseQuery(gotBody)
 			if err != nil {
 				t.Fatalf("exchange body %q is not a form: %v", gotBody, err)
 			}
-			if got := form.Get("client_id"); got != tc.wantBodyID {
-				t.Errorf("body client_id = %q, want %q", got, tc.wantBodyID)
+			// The pairing, as one check: the two halves must agree on a single shape — the Basic
+			// header present iff the body omits client_id. Asserted together so a failure names the
+			// body/header disagreement and which side moved, rather than reporting one field in
+			// isolation and leaving the other half's disagreement invisible.
+			gotBodyID := form.Get("client_id")
+			if gotAuth != tc.wantAuth || gotBodyID != tc.wantBodyID {
+				t.Errorf(
+					"body/header disagreement (secret %q wants the %s shape): "+
+						"Authorization header = %q, want %q; body client_id = %q, want %q — "+
+						"the header may be present iff the body omits client_id",
+					tc.secret, tc.shape, gotAuth, tc.wantAuth, gotBodyID, tc.wantBodyID)
 			}
 			// The rest of the form is the same in both rows — the credential shape must not disturb it.
 			for _, tc := range []struct{ key, want string }{
@@ -658,6 +683,62 @@ func TestOIDCRPExchangeClientAuth(t *testing.T) {
 				if got := form.Get(tc.key); got != tc.want {
 					t.Errorf("%s = %q, want %q", tc.key, got, tc.want)
 				}
+			}
+		})
+	}
+}
+
+// TestNewOIDCRPPlaceholderSecretWarning pins F22's construction warning: a config whose client secret
+// is the unrotated placeholder degrades to the public client it actually is, the RP does not refuse
+// to start, but the switch is not silent.
+//
+// Two halves, because each is a different way the warning could lie. The placeholder row must warn
+// and the other two must not — a warning that fires for every secret explains nothing — and the line
+// must never echo the value: project rule 6 says a secret is never returned raw, and the
+// placeholder is the one value that would tempt the rule's exemption. So the test feeds the secret
+// in through the constant as config input and asserts the warning names the config key and the
+// mounted file while the placeholder's value appears nowhere in the line.
+func TestNewOIDCRPPlaceholderSecretWarning(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		secret   string
+		wantWarn bool
+	}{
+		{name: "the unrotated placeholder warns", secret: placeholderClientSecret, wantWarn: true},
+		{name: "no secret at all is already the public client", secret: "", wantWarn: false},
+		{name: "a rotated secret is the confidential client", secret: "rotated-value-4f2a9c", wantWarn: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			cfg := DefaultOIDCConfig()
+			cfg.ClientID = "cmxweb"
+			cfg.ClientSecret = tc.secret
+			rp, err := newOIDCRP(cfg, slog.New(slog.NewTextHandler(&buf, nil)))
+			if err != nil {
+				t.Fatalf("newOIDCRP: %v", err)
+			}
+			if rp.Config().ClientSecret != tc.secret {
+				t.Error("the warning pass changed ClientSecret; the RP must carry what the config carried")
+			}
+			line := buf.String()
+			if !tc.wantWarn {
+				if line != "" {
+					t.Errorf("construction logged %q, want silence — a warning that fires for every secret explains nothing", line)
+				}
+				return
+			}
+			for _, want := range []string{
+				"placeholderClientSecret",
+				"auth.oidc.client_secret_file",
+				"/etc/cmxweb/auth/oidc-client-secret",
+				"public-client",
+			} {
+				if !strings.Contains(line, want) {
+					t.Errorf("warning %q does not mention %q", line, want)
+				}
+			}
+			if strings.Contains(line, placeholderClientSecret) {
+				t.Errorf("warning %q echoes the secret's value — rule 6: the warning names the field and the file, never the value", line)
 			}
 		})
 	}
