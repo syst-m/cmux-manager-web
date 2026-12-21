@@ -390,6 +390,15 @@ twin only in case is a typo of it, not a different machine — and the manager's
 to. A pod that classifies as neither carries `""`; the field is required, so an unclassified pod is an
 empty string rather than an absent field.
 
+**`state` has three sources.** It is the lowercase pod phase (`running`, `pending`, `terminated`, …);
+`terminating` for a pod carrying a deletion timestamp; and `needs` when the runtime publishes a True
+`cmux.io/NeedsInput` condition — an agent blocked on a prompt. It is deliberately not an enum, so the
+client declares no closed list. The condition must be said out loud: `kubectl get pods -n
+ade-sandbox` publishes only the five standard Kubernetes conditions on every pod, so **no runtime in
+the cluster publishes `cmux.io/NeedsInput` yet** — the contract names the signal ahead of the
+runtime that owes it, and until one does, `state` is `terminating` or the phase, every time. The
+same declared-ahead-of-the-signal position `drift` occupies in this projection.
+
 ### 4.2 `GET /api/v1/sessions/{id}` — detail [v1]
 
 Adds to the list projection: `podIP`, `conditions[]`, `volumes[]` (the 120Gi `iscsi-ext4` PVC

@@ -976,15 +976,47 @@ func podRuntime(pod *corev1.Pod) string {
 	return runtimeOfSegment(name)
 }
 
-// podState maps a pod phase onto the spec's lowercase state string (openapi's SessionSummary.state:
-// "running, pending, terminated, …"). A pod that is Running but not ready is reported as running —
-// the `ready` boolean is what distinguishes the two, and inventing a "starting" state would put a
-// value on the wire the schema does not define.
+// needsInputCondition is the pod condition a runtime publishes when its agent is blocked on a
+// prompt. This repo is specifying it: `kubectl get pods -n ade-sandbox` carries only the five
+// standard Kubernetes conditions on every pod, so no runtime in the cluster publishes it yet.
+// The condition ships specified ahead of the signal — the same position `drift` occupies in
+// sessionSummary, a required field whose honest value is declared rather than observed.
+const needsInputCondition = "cmux.io/NeedsInput"
+
+// podState maps a pod onto the spec's lowercase state string (openapi's SessionSummary.state),
+// from three sources in a fixed order: `terminating` for a pod carrying a deletion timestamp;
+// `needs` when the runtime publishes the cmux.io/NeedsInput condition; and otherwise the
+// lowercased phase. The deletion check comes first because a terminating pod needs input from
+// nobody. The condition is checked before the phase, so a Failed pod whose agent was blocked on
+// a prompt reads `needs` — the newer claim wins. A Running pod that is not ready is reported as
+// running, and the `ready` boolean is what distinguishes the two; `needs` is deliberately not
+// gated on readiness, because the intended case is a Running, Ready: True pod whose agent waits
+// on a prompt — gating on readiness would collide with the web's `starting` state. And like the
+// condition itself, `needs` is specified ahead of the signal: no runtime publishes it yet (see
+// needsInputCondition), so today this returns `terminating` or the phase, every time.
 func podState(pod *corev1.Pod) string {
 	if pod.DeletionTimestamp != nil {
 		return "terminating"
 	}
+	if podNeedsInput(pod) {
+		return "needs"
+	}
 	return strings.ToLower(string(pod.Status.Phase))
+}
+
+// podNeedsInput reports whether the pod carries the NeedsInput condition with status True. The
+// condition type is matched exactly — never by substring, so an `orca.io/NeedsInput` or a
+// suffixed variant is a different condition — and the status must be the literal True: a False
+// is the runtime saying it does *not* need input, the opposite signal, not a neutral one. The
+// matcher lives here, in one place, because both the value on the wire and the web's attention
+// list are only as honest as this test.
+func podNeedsInput(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if string(cond.Type) == needsInputCondition && cond.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 // podReady is the AND over the container statuses, which is what kubelet's own readiness means and

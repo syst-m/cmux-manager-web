@@ -94,6 +94,86 @@ func TestPodRuntimeMatchesTheLabelVocabulary(t *testing.T) {
 	}
 }
 
+// needsInput returns a mutate that pins the NeedsInput condition at the given status. It is a
+// helper because the condition is the one knob most of the cases below vary, and inlining the
+// corev1.PodCondition literal in every row would bury the value each case actually argues about.
+func needsInput(status corev1.ConditionStatus) func(*corev1.Pod) {
+	return func(p *corev1.Pod) {
+		p.Status.Conditions = []corev1.PodCondition{
+			{Type: corev1.PodConditionType(needsInputCondition), Status: status},
+		}
+	}
+}
+
+// TestPodStateIsTheThreeSources covers podState — the single place the API mints a session's
+// state (openapi's SessionSummary.state). Three sources: the lowercase phase, `terminating` for a
+// deletion timestamp, `needs` for the cmux.io/NeedsInput condition. The condition exists on no
+// real pod yet — the package that added the branch says so in the docblock and in api.md — so
+// this suite, which builds its own stubPod and never reads e2e/fixtures/kube.json, is where the
+// condition currently lives. The precedence rows pin the order the three sources are tried in:
+// deletion beats the condition, the condition beats the phase. The two near-miss rows pin the
+// matcher: a False status is the opposite signal, and a condition under another vendor prefix is
+// a different condition — the mutations that would soften the match are exactly these.
+func TestPodStateIsTheThreeSources(t *testing.T) {
+	cases := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{"a plain running pod", stubPod("state-0", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+		}), "running"},
+		{"a pending pod", stubPod("state-1", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodPending
+		}), "pending"},
+		{"a terminated pod", stubPod("state-2", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodFailed
+		}), "failed"},
+		// The intended case: a Running pod whose agent waits on a prompt. Readiness is not part
+		// of the argument — this pod carries no container statuses either way.
+		{"condition True on a running pod", stubPod("state-3", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			needsInput(corev1.ConditionTrue)(p)
+		}), "needs"},
+		{"condition True wins over the phase", stubPod("state-4", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodFailed
+			needsInput(corev1.ConditionTrue)(p)
+		}), "needs"},
+		{"a deletion timestamp still wins over the condition", stubPod("state-5", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			p.DeletionTimestamp = &metav1.Time{Time: time.Now().UTC()}
+			needsInput(corev1.ConditionTrue)(p)
+		}), "terminating"},
+		{"a deletion timestamp without the condition", stubPod("state-6", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			p.DeletionTimestamp = &metav1.Time{Time: time.Now().UTC()}
+		}), "terminating"},
+		// False is the runtime saying it does not need input — not a neutral third value.
+		{"condition False on a running pod", stubPod("state-7", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			needsInput(corev1.ConditionFalse)(p)
+		}), "running"},
+		{"condition Unknown on a pending pod", stubPod("state-8", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodPending
+			needsInput(corev1.ConditionUnknown)(p)
+		}), "pending"},
+		// A condition under another vendor prefix is a different condition: the type is matched
+		// exactly, never by substring.
+		{"a same-named condition under another prefix", stubPod("state-9", "registry.local/cmux:1.4.0", func(p *corev1.Pod) {
+			p.Status.Phase = corev1.PodRunning
+			p.Status.Conditions = []corev1.PodCondition{
+				{Type: corev1.PodConditionType("orca.io/NeedsInput"), Status: corev1.ConditionTrue},
+			}
+		}), "running"},
+	}
+	for _, tc := range cases {
+		got := podState(tc.pod)
+		if got != tc.want {
+			t.Errorf("podState(%s) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestManagerPodAndSessionPodGetDifferentRuntimes is the pair the finding is about: two pods in one
 // namespace whose images share the "cmux" prefix, one a machine and one the manager itself. Both
 // call sites are checked, because the wrong answer is not only a bad table cell — podConnect hands
