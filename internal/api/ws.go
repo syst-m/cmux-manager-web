@@ -795,18 +795,24 @@ func (c *wsOnceCloser) Close() error {
 // transports render one line the same way. Before WP44 this half cut only the timestamp, so its
 // `text` still carried a leading "stdout " while the REST half's did not — the same pod's log
 // rendered one way over REST and another over the WebSocket (WP43 reported it, and
-// e2e/journeys/05-logs.spec.ts documents the divergence in its own comment). The fallback is the
-// one real difference left between the two parsers: an unparseable line is stamped with the
-// server's clock here and keeps its whole text, where the REST half leaves `ts` empty. When no
-// prefix can be read the stream is unknown, and "stdout" is the documented stand-in — the field
-// exists because the REST projection declares it (see the FOLLOW-UPS note).
+// e2e/journeys/05-logs.spec.ts documents the divergence in its own comment).
+//
+// The unparseable fallback kept two differences, and WP66 settled the second. The line keeps its
+// whole text in both parsers; `ts` still differs **by design** — the two halves read different
+// clocks: the REST tail's timestamps all come from the line's own prefix, so a line the cut cannot
+// split honestly has none, while a streaming socket knows when the line *arrived* even when the
+// line is unlabelled, so it stamps the server's clock. And `stream` no longer differs: when no
+// prefix can be read the stream is unknown, and the fallback answers "" exactly as the REST half
+// does. It used to answer "stdout" — a confident guess standing in for a missing label — because
+// the DTO declares the field and it had to be filled with something; the REST projection, which
+// declared the same field, answered empty for the same case, and the REST half is the reason (F18).
 func wsParseLogLine(text string, timestamps bool) dto.LogLine {
 	if timestamps {
 		if ts, stream, msg, ok := parseLogLineParts(text); ok {
 			return dto.LogLine{Ts: rfc3339(ts), Stream: stream, Text: msg}
 		}
 	}
-	return dto.LogLine{Ts: nowString(), Stream: "stdout", Text: text}
+	return dto.LogLine{Ts: nowString(), Text: text}
 }
 
 // wsLogQuery builds the pods/log request for one container from the connect query string. The REST
@@ -1037,9 +1043,19 @@ type wsLiveResource struct {
 
 // wsLiveResources is what /ws/live serves today.
 //
-// `drift` is absent: its projection is config.go's per-session drift computation (api.md §4.5), which
-// this wave does not own, and a resource the server cannot project is better left out of `hello` than
-// advertised empty. The spec's own example lists it, so the gap is recorded in the FOLLOW-UPS.
+// `drift` joined here in wave 23 (F19): the excuse for its absence — that §4.5's per-session drift
+// computation did not exist to be advertised — expired when handleSessionDrift landed, and the
+// comparison now lives in sessions.go's driftReport, which both the REST route and this projection
+// read. The spec's §13.1 hello example lists all three names, so hello no longer advertises a
+// resource the server cannot serve. Its items are the REST drift DTO per session — one entry per
+// pod, the same rule the sessions entry follows — with one key the DTO does not carry: `id`, the
+// identity wsIndexByID diffs every resource by. The drift DTO spells that identity sessionId, so
+// ws.go supplies the `id` alias beside it rather than renaming a field the REST route declares.
+//
+// The cost is stated honestly: every snapshot and every 2 s poll re-runs the comparison for every
+// pod, and the comparison reads one Secret per secret reference — the same reads the per-session
+// REST route makes, multiplied by connections. Acceptable at the fixture's scale; the FOLLOW-UPS
+// note carries what it costs at a larger one.
 var wsLiveResources = []wsLiveResource{
 	{
 		name: "sessions",
@@ -1055,6 +1071,34 @@ var wsLiveResources = []wsLiveResource{
 				if err != nil {
 					return nil, err
 				}
+				items = append(items, item)
+			}
+			return items, nil
+		},
+	},
+	{
+		name: "drift",
+		// The §4.5 route is RoleReadOnly in auth's table, so a read-only subject may subscribe to the
+		// stream of it — the same permission the REST endpoint grades.
+		min: auth.RoleReadOnly,
+		items: func(r *Router, ctx context.Context) ([]map[string]any, error) {
+			pods, err := r.deps.Kube.ListPods()
+			if err != nil {
+				return nil, err
+			}
+			items := make([]map[string]any, 0, len(pods))
+			for _, pod := range pods {
+				report, err := r.driftReport(ctx, pod)
+				if err != nil {
+					return nil, err
+				}
+				item, err := wsAsMap(report)
+				if err != nil {
+					return nil, err
+				}
+				// wsIndexByID keys a projection by `id`, and the drift DTO spells it sessionId; the
+				// delta's id is the pod name either way.
+				item["id"] = report.SessionID
 				items = append(items, item)
 			}
 			return items, nil

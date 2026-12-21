@@ -929,6 +929,19 @@ frames/minute for a chatty agent and a JSON-parse death spiral in the browser.
 - **Errors:** `{"v":1,"type":"error","code":"previous_unavailable",…}` when `previous=true` but
   the pod has no previous instance — the SPA falls back to current logs with a toast.
 
+> **The two log-line parsers, and where they still disagree.** `/api/v1/sessions/{id}/logs` (REST)
+> and `/ws/logs` (WebSocket) share one line parser: a line that arrives as
+> `<RFC3339> <stdout|stderr> <text>` splits into `ts`, `stream`, and `text`. When no parseable
+> prefix is present — a line the API server labelled with nothing, or one cut mid-stream — both
+> parsers keep the line's whole text as `text`, and the two fields part ways differently.
+> **`ts`**: REST leaves it empty, because a tail read's timestamps all come from the line's own
+> prefix; WS stamps the server clock, because a socket knows when a line *arrived* even when the
+> line itself says nothing. The divergence is deliberate: consumers that sort a live stream by
+> `ts` can rely on every WS frame carrying one. **`stream`**: both answer `""` — an unparseable
+> line genuinely has no label, and each half leaves the field empty rather than filling it with a
+> guess. (An earlier revision of both implementations answered `"stdout"` on the WS side; that was
+> a confident guess standing in for a missing label, and since WP66 the two halves agree.)
+
 ### 13.3 `/api/v1/ws/exec` — terminal [v1]
 
 The design-heavy one: xterm.js over a WebSocket bridged to the Kubernetes `pods/exec` SPDY
