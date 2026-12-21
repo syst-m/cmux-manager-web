@@ -24,6 +24,17 @@ const page = (
 describe('Secrets', () => {
   beforeEach(() => resetStores());
 
+  it('skeletons while the ledger builds, then the rows', async () => {
+    const m = mount('/secrets', page);
+    // The pre-fetch render: `rows === null` is the page's single loading branch.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('tbody tr')).toBeNull();
+    expect(m.container.querySelector('.error-panel')).toBeNull();
+    await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
+    expect([...m.container.querySelectorAll('tbody tr')]).toHaveLength(2);
+  });
+
   it('builds the ledger from the sessions’ secretRefs and reveals one with a reason (M9)', async () => {
     const m = mount('/secrets', page);
     await m.load();

@@ -42,7 +42,11 @@ describe('ConfigAndKeys', () => {
 
   it('renders the env table and writes through If-Match on the resourceVersion', async () => {
     const m = mount('/config', page);
+    // EnvTab's skeleton until the read lands — no table before it settles.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('tbody tr')).toBeNull();
     await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
     expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual(['GET /api/v1/config/env']);
     expect([...m.container.querySelectorAll('tbody tr')].map((r) => [r.querySelector('td[data-k="Key"]')?.textContent, r.querySelector('td[data-k="Value"]')?.textContent])).toEqual([
@@ -97,7 +101,10 @@ describe('ConfigAndKeys', () => {
     const m = mount('/config', page);
     await m.load();
     click(tab(m, 'Files'));
+    // FilesTab's skeleton until the files read lands.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
     await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
     expect(m.calls[1]?.url).toBe('/api/v1/config/files');
     expect([...m.container.querySelectorAll('.detail-grid .access-row .v')].map((n) => n.textContent)).toEqual(['agents.md', 'ssh_config']);
@@ -130,7 +137,10 @@ describe('ConfigAndKeys', () => {
     const m = mount('/config', page);
     await m.load();
     click(tab(m, 'Machine keys'));
+    // KeysTab's skeleton until the machine list gives it a pickId.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
     await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
     // The tab bootstraps the machine list, then reads the first machine's keys.
     expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([

@@ -26,7 +26,11 @@ describe('Logs', () => {
   it('reads the container list and the tail, opens the stream, and renders the lines', async () => {
     const sockets = stubWebSocket();
     const m = mount(`/machines/${fx.SESSION}/logs`, page);
+    // The pre-fetch render: the page is skeleton until the tail lands.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('.logline')).toBeNull();
     await m.load();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
     expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       `GET /api/v1/sessions/${fx.SESSION}/containers`,
@@ -103,7 +107,7 @@ describe('Logs', () => {
     // errorName(client.ts) reduces an ApiError with no details to its code.
     expect(panel?.querySelector('.code')?.textContent).toBe('internal');
     // The failed tail replaced the table, so the skeleton is gone with it.
-    expect(m.container.querySelector('.skel-rows')).toBeNull();
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
     expect(m.container.querySelectorAll('.logline')).toHaveLength(0);
     expect(sockets).toHaveLength(1);
   });

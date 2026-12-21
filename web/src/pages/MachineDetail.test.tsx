@@ -28,6 +28,18 @@ const page = (
 describe('MachineDetail', () => {
   beforeEach(() => resetStores());
 
+  it('skeletons while the detail read is pending, then renders the page', async () => {
+    const m = mount(`/machines/${fx.SESSION}`, page);
+    // The pre-fetch render: `!detail` is the page's single loading branch.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
+    expect(m.container.querySelector('h1')).toBeNull();
+    await m.load();
+    expect(m.container.querySelector('h1')?.textContent).toBe(fx.SESSION);
+    await m.load(); // EventsList mounts now and its own read lands on the second flush
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
+    expect(text(m.container)).toContain('BackOff');
+  });
+
   it('renders every card from the fixture responses and fetches exactly the documented reads', async () => {
     const m = mount(`/machines/${fx.SESSION}`, page);
     await m.load();

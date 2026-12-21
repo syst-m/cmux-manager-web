@@ -35,6 +35,11 @@ describe('Settings', () => {
 
   it('shows who you are, the build version, and the proxy health', async () => {
     const m = mount('/settings', page);
+    // No loading state: the page renders synchronously from the session store,
+    // with '—' placeholders until the version read lands. Pin the absence.
+    expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
+    const versionRow = [...m.container.querySelectorAll('.kv')].find((n) => n.querySelector('.k')?.textContent === 'version');
+    expect(versionRow?.querySelector('.v')?.textContent).toBe('—');
     await m.load();
 
     expect([...m.calls.map((c) => `${c.method} ${c.url}`)].sort()).toEqual([
