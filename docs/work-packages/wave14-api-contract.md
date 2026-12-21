@@ -10,8 +10,10 @@ implements it are one contract, and every one of these items has a spec side and
 have to agree before either can be called fixed — splitting them is how `dryRun` ended up declared
 in one place and implemented in another.
 
-The seventh item on WP31's list — the RequestID reference sweep across ~224 responses — is
-**deliberately not here.** It is mechanical work spread over every handler file, and every handler
+The seventh item on WP31's list — the RequestID reference sweep across ~224 responses *(corrected in
+wave 15: the figure was derived, not counted; on the tree there are 95 writer call sites outside
+`response.go` and its tests, of which only 4 take no request — see the correction in
+[wave15-requestid-logs](wave15-requestid-logs.md))* — is **deliberately not here.** It is mechanical work spread over every handler file, and every handler
 file belongs to WP41 this wave. Doing it here would mean editing files another live agent owns;
 doing it in WP41 would mean the shape it writes is decided by a package that can't see this one. It
 is wave 15's, once both halves of the contract have merged.
@@ -75,7 +77,8 @@ row for that decision is the orchestrator's to write in `README.md`; ask, don't 
   `python3 internal/api/dto/generate.py`. A hand-edit to `dto.go` is overwritten by the next
   regeneration and invisible to `make lint`, which checks it.
 - **Additive-only rule for `response.go`.** No existing helper's signature may change this wave.
-  WP41 owns the ~224 call sites; a signature change here and a handler edit there merge into a
+  WP41 owns the ~224 call sites *(corrected in wave 15: 95 writer call sites on the tree, 4 of them
+  taking no request — see [wave15-requestid-logs](wave15-requestid-logs.md))*; a signature change here and a handler edit there merge into a
   compile error neither of us caused and both of us have to bisect. Add new helpers, add fields, add
   headers — don't retype existing ones. If an item above *requires* a signature change, stop and say
   so in your report instead of doing it.
