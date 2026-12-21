@@ -556,6 +556,11 @@ Authorized public keys parsed from the `cmux-ssh-key` Secret (key `publicKey`):
            "addedAt": "2026-11-03T09:14:52Z", "addedBy": "alice"}]}
 ```
 
+`addedAt` and `addedBy` are not fields of the key itself: the handler reads them from the annotations
+`cmux.io/added-at` and `cmux.io/added-by` on the Secret — the Kubernetes convention for write
+metadata, and the only place a write can put them without changing the key. A Secret without the two
+annotations returns the fields empty, which is the honest answer for material the manifest created.
+
 Public keys are public material — safe to return. What is *sensitive* is `ade-agent-keys` (§12).
 
 ### 6.2 `PUT …/keys/authorized` — rotate the authorized key [v1]
@@ -864,10 +869,10 @@ having to remember it.
 ## 13. WebSocket endpoints
 
 Three streams, one handshake convention: GET-upgraded under `/api/v1/ws/`, authenticated by the
-same cookie/Bearer as REST (§2), speaking a JSON control plane — every frame is
-`{"v": 1, "type": "<name>", …}`. Text frames are JSON; the only binary frames are exec payloads
-(§13.3). Custom close codes: `4401` auth failed, `4402` resume token rejected, `4403` role
-denied, `4409` per-user stream limit hit (§14).
+same cookie/Bearer as REST (§2), speaking a JSON control plane — every control frame is
+`{"v": 1, "type": "<name>", …}`. Text frames carry JSON; exec payloads (§13.3) are raw terminal
+bytes and travel on binary **or** text frames. Custom close codes: `4401` auth failed,
+`4402` resume token rejected, `4403` role denied, `4409` per-user stream limit hit (§14).
 
 ### 13.1 `/api/v1/ws/live` — live state [v1]
 
@@ -938,10 +943,18 @@ in both directions are raw terminal bytes.
 
 **Frame protocol.** Two frame classes:
 
-| Direction | Binary frames | Text (JSON) frames |
+| Direction | Binary frames | Text frames |
 |---|---|---|
-| client → server | stdin bytes | `{"v":1,"type":"resize","cols":120,"rows":30}` |
+| client → server | stdin bytes | raw stdin text, and `{"v":1,"type":"resize","cols":120,"rows":30}` |
 | server → client | terminal output (merged stdout+stderr) | `{"v":1,"type":"exec","pid":"…","startedAt":"…"}` once at attach; `{"v":1,"type":"exit","exitCode":0}` at shell exit |
+
+**Which frame type carries keystrokes: both.** The server accepts stdin on binary *and* text
+frames, and the table above now says so instead of naming one: the SPA's xterm.js binding
+(`term.onData`) sends keystrokes as text, so a table that allowed only binary described a rule one
+of the two implementations does not follow. Making the SPA send binary instead was the rejected
+alternative — it would churn a working client to match a rule the server already declines to
+enforce, and buys nothing a server accepting both does not. Text that is neither a `resize`
+envelope nor stdin is dropped.
 
 **Resize:** the SPA sends `resize` on xterm.js render settle and window resize; the server
 translates each into a window change on the exec SPDY stream's terminal-resize channel — no
@@ -955,7 +968,8 @@ before any SPDY call; the per-user concurrent limit (§14) closes `4409`. Every 
 writes the §10 audit row.
 
 **Mobile is read-only in v1**, enforced server-side: for a subject with read-only exec rights
-(OQ-1) the server **drops inbound stdin binary frames** and the UI hides the keyboard affordance.
+(OQ-1) the server **drops inbound stdin frames** — binary or text, since keystrokes ride either
+(see above) — and the UI hides the keyboard affordance.
 Server-side matters because "the mobile client doesn't type" is a convention any `websocat`
 bypasses — and with `tty=true` there is no read-only exec mode at the k8s level; the app's gate
 is the only place this can live.

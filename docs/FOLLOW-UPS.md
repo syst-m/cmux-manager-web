@@ -48,7 +48,7 @@ Each entry carries:
 | **Closed** | the tree says so, and the entry names the evidence — a spec row that now declares the parameter, a docblock that now reads differently. |
 | **Closed, description corrected** | the finding is closed **and the entry's own description turns out to have been wrong** in some respect. The correction rides along with the closure, so the next reader does not re-verify a premise that never held. |
 | **Not recovered** | the citing site asserts that something was recorded here without saying what, and the text survives only in an agent report that is not in the tree. It is labelled, not reconstructed. |
-| **Recorded** | a shape the code documents on purpose. No fix is owed by anyone; the entry exists so the next reader does not mistake it for a defect. F20 is this; F17 is `Open` on its resolution only. |
+| **Recorded** | a shape the code documents on purpose. No fix is owed by anyone; the entry exists so the next reader does not mistake it for a defect. F20 is this. (F17 was this on its resolution only, until WP65 closed it in wave 23.) |
 
 WP54 **re-checked nine entries against the tree** (`fbd6dbe`) and lists those checks under [What
 WP54 verified](#what-wp54-verified). The other entries carry the status their citing site itself
@@ -132,7 +132,18 @@ into the allowlist before handing it to the router, and says the fix belongs in 
 > query the allowlist does contain. … the fix belongs in the collector, not in a handler that called
 > the helper the stub comment named."*
 
-**Status: Open** as the citing text leaves it. Not re-checked by WP54.
+**Status: Closed — description corrected**, by WP65 (wave 23). The named function no longer exists:
+`grep -n 'func QueryNamed' internal/collector/*.go` returns nothing. WP46 restructured the named
+path and `internal/collector/allowlist.go:196` now has `ValidateNamed(q RenderedQuery)`, which
+checks membership **by name** (`a.byName[q.Name]`) and then `validateExpr(q.Expr)` — the fix the
+finding asked for. `internal/collector/prometheus.go:188` and `:221` use it on the rendered path
+while `:178` and `:213` keep `Validate(query)` on the raw-string path — the correct split. The
+entry's own description was wrong in one respect: it described `QueryNamed` as the live path, and it
+is not. **The residual:** `internal/api/sessions_test.go:389-397` — the `sessionAllowlist()` helper
+still builds a hand-substituted allowlist and its comment still says the fix *"belongs in the
+collector"*, which it now does. `internal/api/sessions_test.go` is not WP65's to edit; the wording
+travels in WP65's report — the helper can go back to `collector.DefaultAllowlist()`, and the
+comment can read past tense, as F33's did.
 
 ## 2 · Auth
 
@@ -345,7 +356,12 @@ which is the honest answer for material the manifest created.
 > **Pointed at by** `internal/api/sessions.go:1389` — *"§6.1's response carries addedAt and addedBy per
 > key but names no field for them … Asking WP31 to name them in §6.1 is in FOLLOW-UPS."*
 
-**Status: Open.** Not re-checked by WP54.
+**Status: Closed**, by WP65 (wave 23). `docs/api.md` §6.1 now names the source: a sentence after
+the example states that `addedAt`/`addedBy` are read from the annotations `cmux.io/added-at` and
+`cmux.io/added-by` on the Secret, and that a Secret without them returns the fields empty. The JSON
+example is unchanged — it was already right; what was missing was the sentence. (The docblock that
+sent the reader here still says the asking *"is in FOLLOW-UPS"* in the present tense — recorded as
+F34.)
 
 ### F15 — `not_implemented` has no row in api.md §1.3's code table
 
@@ -358,7 +374,10 @@ up as `internal`.
 > The code is `not_implemented` and the gap is recorded in the WP6 FOLLOW-UPS rather than dressed up as
 > `internal`."*
 
-**Status: Open.** Not re-checked by WP54.
+**Status: Closed**, in WP31. `docs/api.md:66` now carries the row —
+`` `| not_implemented | 501 | Declared route with no handler body yet (the M2 scaffold marker) |` ``
+— and `:68` records that `invalid_request` and `not_implemented` were missing until WP31. The status
+line had stayed *Open* past the fix; WP65 flipped it.
 
 ### F16 — the SPA did not replay a gated write under `?dryRun=true`
 
@@ -387,9 +406,14 @@ text. A server answering only the spec's half would have a terminal the SPA cann
 > Terminal.tsx sends them as text … so the handler accepts both and the FOLLOW-UPS records which side
 > should change."*
 
-**Status: Open** on the resolution. Note what this entry is and is not: the mismatch is stated by the
-docblock and recoverable from it; *"which side should change"* is asserted as recorded here and is not
-stated anywhere in the tree. WP54 records the mismatch and declines to invent the answer.
+**Status: Closed**, by WP65 (wave 23) — the spec side, which is where the entry always parked the
+question. §13.3's frame-protocol table now says what the two implementations agree on: keystrokes
+ride **either** frame type, the server accepts both, and the mobile read-only drop names both. The
+rejected alternative is recorded in §13.3 itself: making the SPA send binary would churn a working
+client to match a rule the server does not enforce, and buys nothing a server accepting both does
+not. `internal/api/ws.go` needed no change — `wsExecInbound` already accepts both — but its
+docblock at `:518-521` still recites the old table (*"§13.3's table puts keystrokes on binary
+frames"*); now recorded as F35.
 
 ### F18 — the log line's `stream` field exists because the REST projection declares it
 
@@ -527,7 +551,17 @@ parameter for it forces the row's shape.
 > with `X-Cmxweb`: `POST /login/local` …"* — the comment before the correction named one route; the
 > logout row made it two.
 
-**Status: Open.** Found by WP62, wave 22, while adding the `logout` row.
+**Status: Closed**, by WP65 (wave 23). `api/openapi.yaml` now declares the parameter on the two
+operations that lacked it: `POST /api/v1/login/local` and `POST /api/v1/logout` each carry a
+`parameters:` block with one `$ref` to `components.parameters.XCmxweb`, so all sixteen writes now
+declare it. The `XCmxweb` component's own description now says the set is complete and names
+`login/local` as the one write the server never checks — the open route that establishes the cookie
+the header protects. **The forced `web/src` diff:** with the parameter declared, `client.test.ts`'s
+two `noCsrf: true` rows (`:148`, `:155`) stop being satisfiable as written, and `web/src/**` is not
+WP65's to edit — the diff travels in WP65's report: the flag's docblock and field go, both rows
+lose `, noCsrf: true`, and the grading assertion becomes `expect(hasParam(…, 'X-Cmxweb'), …)`
+`.toBe(true)`. `client.test-d.ts` needs nothing — it pins `api`'s shape, which the change does not
+touch.
 
 ### F26 — the package's ownership list omits the two files its own tripwires force
 
@@ -631,9 +665,70 @@ about the current doc.
 > cmux-manager-web-credentials and marks the name assumed; the manifest is the deployed artefact, so
 > its name is the default."*
 
-**Status: Open.** Same treatment as F2's `client.go:56` comment: `internal/auth` is not this
-package's to edit, so the replacement wording travels in WP64's report for the merge to apply —
-past tense, and kept as the record of the resolution rather than deleted.
+**Status: Closed**, in `6aa0feb` (wave 22). The past-tense wording WP64's report carried for the
+files it does not own was applied by the commit literally titled `docs(kube,auth): the two comment
+wordings WP64 reported for files it does not own`: `internal/auth/local.go:21-23` now reads *"api.md
+§2.3 called it cmux-manager-web-credentials and marked the name assumed until WP64 closed FOLLOW-UPS
+F8"*. The status line had stayed *Open* past the fix; WP65 flipped it.
+
+---
+
+## 8 · Stale sites the wave-23 fixes exposed
+
+The three entries below are not defects found in the code. They are sites the tree now contradicts —
+two Go docblocks that cite a state WP65's own edits just ended, and one false premise in the
+wave-23 package file itself — recorded so the next reader does not re-derive them. Same treatment as
+F33: the file is not this package's to edit, so the wording travels in WP65's report for the merge
+to apply.
+
+### F34 — `sessions.go`'s secret-metadata docblock still says the asking "is in FOLLOW-UPS"
+
+`internal/api/sessions.go:1385-1389` explains why `addedAt`/`addedBy` ride as annotations and ends
+*"Asking WP31 to name them in §6.1 is in FOLLOW-UPS."* WP65 closed F14 by naming them in §6.1, so
+the sentence now points the reader at the register for a question the doc it cites answers — the
+same frozen state F33's `local.go` comment carried, one step earlier in the chain.
+
+> **Pointed at by** `internal/api/sessions.go:1388` — *"Asking WP31 to name them in §6.1 is in
+> FOLLOW-UPS."*
+
+**Status: Open** — a wording fix, not a defect. `internal/api/sessions.go` is not WP65's to edit;
+suggested wording travels in WP65's report: *"Asking WP31 to name them in §6.1 was in FOLLOW-UPS;
+WP65 named them there"* — past tense and kept as the record, per F33's precedent.
+
+### F35 — `ws.go`'s exec docblock still recites §13.3's old table
+
+`internal/api/ws.go:518-521` explains why `wsExecInbound` accepts both frame types and says
+*"§13.3's table puts keystrokes on binary frames … and the FOLLOW-UPS records which side should
+change."* WP65 closed F17 by changing the table: it now says keystrokes ride either frame type.
+The docblock cites the pre-fix table for its whole premise, and the FOLLOW-UPS question it names is
+answered — both in one sentence.
+
+> **Pointed at by** `internal/api/ws.go:518-521` — *"§13.3's table puts keystrokes on binary frames
+> and Terminal.tsx sends them as text … so the handler accepts both and the FOLLOW-UPS records which
+> side should change."*
+
+**Status: Open** — a wording fix, not a defect. `internal/api/ws.go` is WP66's file this wave;
+suggested wording travels in WP65's report: the table now records that keystrokes ride either frame
+type (WP65 closed FOLLOW-UPS F17), and the handler accepts both because the SPA's xterm.js binding
+sends text.
+
+### F36 — the wave-23 package calls `login/local` one of "the two routes whose prose already names the header"
+
+`docs/work-packages/wave23-spec-declarations.md:33-35` offers F25 the scoping option *"only the two
+routes whose prose already names the header (`logout`, `login/local`)"*. Only one of the two holds:
+the header is named in api.md §2.8's prose and in `api/openapi.yaml`'s logout description, but §2.3
+and the `loginLocal` operation description name no header. `grep -n X-Cmxweb docs/api.md` places the
+mentions at §1.3.1 (the unrelated request-id header), §2.5, §2.8, and the two example blocks
+(§6.2's and §12.2's) — none of them in §2.3. The scoping choice survives the false premise (WP65
+declared the parameter on both routes anyway, under §2.5's uniform rule), but the sentence would
+send the next reader to prose that is not there.
+
+> **Pointed at by** `docs/work-packages/wave23-spec-declarations.md:33-35` — *"If you would rather
+> scope F25 to \*only\* the two routes whose prose already names the header (`logout`,
+> `login/local`) so the blast radius is two rows, say so and argue it…"*
+
+**Status: Recorded**, by WP65 (wave 23) — a premise the package itself invited checking. No edit
+owed; the entry stops the next reader re-verifying it.
 
 ---
 
@@ -717,6 +812,9 @@ have been.
 *(Appended after wave 21: three of these — F10, F11 and F21 — are now closed by WP61, WP60 and
 WP59 respectively. The WP54 sentence above is left as written; each entry's own status line carries
 the closure and its evidence.)*
+
+*(Appended after wave 23: four more — F4, F14, F15 and F17, all listed above — are now closed by
+WP65; F4 as a description correction. Again the WP54 sentence is left as written.)*
 
 ## Adding an entry
 
