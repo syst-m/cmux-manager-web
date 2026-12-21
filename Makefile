@@ -40,10 +40,16 @@ NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce a
 KANIKO_JOB  := cmxweb-kaniko-$(TAG)
 
 GO_VERSION            ?= 1.26.0
-# v1.64.8 is a v1 binary and .golangci.yml is written in the v1 schema; v2 reads a
-# `version: "2"` key that v1 rejects. The pin is a contract: the moment Renovate pushes
-# it past the v1 boundary, the config needs `golangci-lint migrate` in the same PR.
-GOLANGCI_LINT_VERSION ?= v1.64.8
+# The pin is a contract with .golangci.yml's schema, not a free version number. That file
+# opens with `version: "2"`, which a v1 binary refuses outright — "you are using a
+# configuration file for golangci-lint v2 with golangci-lint v1" — so this line and
+# ci.yml's GOLANGCI_LINT_VERSION have to cross the v1→v2 boundary in the same breath the
+# config does. PR #3 moved ci.yml and the config to v2.16.0 and left this at v1.64.8, which
+# is the state that made `make lint` fail locally while CI was green.
+# v2 moves the module path too: `github.com/golangci/golangci-lint` is the v1 module and
+# `@v2.16.0` there reports "invalid version: go.mod has post-v2 module path", so the install
+# needs the `/v2` suffix — see the lint-go recipe.
+GOLANGCI_LINT_VERSION ?= v2.16.0
 GO_LICENSES_VERSION   ?= v1.6.0
 
 # render inputs (deployment.md §4 render/render-check, §11.1 roll runbook).
@@ -162,7 +168,7 @@ fmt:
 	[ -z "$$out" ] || { echo "FAIL: gofmt -s wants changes:"; echo "$$out"; exit 1; }
 
 lint-go:
-	@GOTOOLCHAIN=go$(GO_VERSION) go install github.com/golangci/golangci-lint/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	@GOTOOLCHAIN=go$(GO_VERSION) go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
 	@$$($(shell go env GOPATH 2>/dev/null || echo $$HOME/go)/bin/golangci-lint --version >/dev/null 2>&1; \
 	  echo "$$(go env GOPATH 2>/dev/null || echo $$HOME/go)/bin/golangci-lint") run ./...
 
