@@ -45,6 +45,9 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp55-e2e-legs` | `5605e3f` | `83930e3` |
 | `wp57-token-file` | `4c626cc` | `ecc6047` |
 | `wp58-offgroup-session` | `6c4bc6c` | `2879679` |
+| `wp59-kubeconfig-validation` | `3d4c2c8` | `720466a` |
+| `wp60-oidc-validate` | `07b1925` | `82040fb` |
+| `wp61-logout` | `556dbcd` | `ffc3052` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -140,3 +143,34 @@ uncommitted merge being misread as drift; and `e2e/lib/reap.sh` now owns every l
 scratch directory on a checkout, replacing the Makefile's inline `pgrep` loop that could see one of
 the three populations and that two naive `pgrep -fc` invocations from the orchestrator reproduced
 live, each counting its own wrapping shell's argv.
+
+Wave 21 is the wave where the packages corrected their own briefs, and all three merges carry
+a correction rather than only a fix. **WP59** implemented the `cfg.Host == ""` guard its
+package specified and then proved the specification impossible: `BuildConfigFromFlags` cannot
+return a hostless `rest.Config` with `err == nil` — `merged_client_builder.go:104-127` returns
+`nil, err` on any non-empty error, falls through to the in-cluster config when a pod
+environment exists, and its terminal `return mergedConfig, err` always carries the
+empty-config error. The agent enumerated 144 inputs across three environments and found zero
+hostless results; I checked the source claim against client-go v0.37.1 rather than take the
+probe's word, and both of its mutations were grep-confirmed and *passed*, which is the honest
+answer for a guard that is unreachable by construction. The live defect it found beside the
+guard — a `kube.kubeconfig` that is not a kubeconfig silently yields the pod's own cluster —
+becomes F23. **WP60** was told to call `Validate()` unconditionally and measured that doing so
+breaks 143 tests across three packages, so it gated the call on a new `oidcEndpointsComplete`
+and defended the gate with two further mutants; it also found the finding's cited grep was
+scoped to `oidc.go` alone while `auth.go:311` has called `Validate()` since WP19, so the
+deploy path was already strict and F11's real residual was every caller that is not
+`auth.New`. **WP61** found the app had no logout at all — not a half-implemented method but no
+spec row, no openapi path, no route entry and zero non-test callers of `Clear` — and shipped
+`POST /api/v1/logout` as row 40, appending rather than inserting so no row renumbered.
+
+Two orchestrator-side notes from that wave. The register's numbering was not pre-allocated, so
+WP59 proposed a new finding numbered F22, which is taken by the closed `oidc.go` `REPLACE-ME`
+entry; WP61 caught it, verified F22 was the highest existing number and took F23. And two of
+three packages reported that the finding they were handed described reality from a single-file
+grep — which is now a fifth register status label, *Closed, description corrected*, applied to
+F11 and F21 and nowhere else. The release commit `b31c134` belongs to this wave too: the v0.1.3
+kaniko build printed a render command carrying the image and digest but not `CMXW_VERSION`, so
+the render fell back to the Makefile's stale `RELEASE_VERSION ?= v0.1.2` and put a v0.1.3
+digest behind a v0.1.2 label; the pins were bumped at the Makefile, which is where the release
+record lives, and `make render-check` with no overrides now reproduces all five manifests.

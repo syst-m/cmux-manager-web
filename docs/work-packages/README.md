@@ -702,6 +702,53 @@ sibling block shares. And WP58 asks whether `TestOffModeAnonymousOnAGatedRoute`'
 test 3's parenthetical; it left the file alone and flagged the call rather than deciding it inside a
 package that owns the test but not its prose.
 
+## Wave 21 packages
+
+Three packages, all three cut from open rows of the register rather than from new feature work:
+F21 (kube), F11 (auth), F10 (the logout endpoint). The partition is the reason the wave ran at
+three and not four — after `internal/kube/` and `internal/auth/oidc.go` were claimed, the only
+disjoint surface left was `internal/auth/routes.go` + `session.go` + `internal/api/` + the docs,
+and a fourth package would have had to share one of those three files.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave21-kubeconfig-validation](wave21-kubeconfig-validation.md) | `internal/kube/client.go`, `internal/kube/client_test.go` | standard |
+| [wave21-oidc-validate](wave21-oidc-validate.md) | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | standard |
+| [wave21-logout](wave21-logout.md) | `docs/api.md`, `api/openapi.yaml`, `internal/auth/routes.go`, `internal/auth/session.go` + test, `internal/api/`, `docs/FOLLOW-UPS.md` | standard |
+
+**`docs/FOLLOW-UPS.md` had exactly one owner, and that was the design.** WP59 and WP60 both
+needed status flips in it; both reported their closure wording instead of editing it, and WP61
+applied it. That is the pre-allocation rule working as intended — and it caught a second thing
+nobody pre-allocated: WP59 proposed a *new* finding numbered F22, which is taken by the closed
+`oidc.go` `REPLACE-ME` entry. WP61 verified the highest existing number and renumbered it F23.
+A shared append-only register with no allocated range turns out to collide on its numbers even
+when the file ownership is perfectly disjoint.
+
+**`e2e/journeys/**` narrowed to no package at all this wave.** WP61 ships a server endpoint with
+no SPA caller — `web/**` and `web/dist/**` are excluded from every package, because `web/dist`
+is a committed artefact and `make e2e` serves the bundle rather than `web/src`. The sign-out
+button is wave 22's, and api.md §2.8 says the endpoint has no caller yet rather than implying one.
+
+**Ports:** WP61 ran `E2E_PORT=8180`, which since WP50 also claims 8181 for the off-profile
+server. WP59 and WP60 are Go-only and ran no e2e at all, so the pair was uncontended.
+
+**Outcome: all three merges carry a correction to their own brief, not only a fix.** WP59 proved
+the hostless `rest.Config` its package describes cannot be produced by the call it names (144
+inputs enumerated, zero hostless; verified against client-go v0.37.1's source, not just the
+agent's probe) and shipped the guard as an invariant with both mutations passing. WP60 measured
+that the literal DoD — an unconditional `Validate()` — breaks 143 tests, gated the call instead,
+and found the finding's cited grep was scoped to one file while `auth.go:311` had called
+`Validate()` since WP19. WP61 found the app had no logout at all, one step worse than F10's
+wording. Two of three single-file citations in the register turned out to describe reality
+badly, which is now a fifth status label rather than a recurring surprise.
+
+The wave also carries the v0.1.3 release commit `b31c134`: the kaniko build's own suggested
+render command omitted `CMXW_VERSION`, so the render fell back to the Makefile's stale
+`RELEASE_VERSION ?= v0.1.2`. The fix belongs in the Makefile's pins, not in a command-line
+override, and `make render-check` with no overrides now reproduces all five manifests. The
+merged tree is gated at `go test ./...` 12 packages ok, `make lint` 0 issues, `make e2e` 51
+passed.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
