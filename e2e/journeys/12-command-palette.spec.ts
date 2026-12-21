@@ -7,8 +7,22 @@
  * stubbed store and a stubbed `useNavigate`, so it can prove the JSX is well-formed and cannot prove
  * either half of the list is real: the stub supplies the routes, so a palette that offers a route the
  * router no longer serves passes every component test, and so does a palette whose ⌘K handler never
- * fires at all (App.tsx:66 binds that listener itself; a test that calls `setPaletteOpen(true)`
+ * fires at all (App.tsx:71-81 binds that listener itself; a test that calls `setPaletteOpen(true)`
  * never exercises it).
+ *
+ * WP49 audited this leg against gap G11 and the shortcut question. All five things G11 asked of it
+ * are here — open by shortcut, rendered over the shell, typed query, filtered list, selection that
+ * navigates — with one gap the audit closed: the binding is `(ev.metaKey || ev.ctrlKey)`
+ * (App.tsx:74) but the docs (design.md:295, ux.md:284) and the top bar's hint (App.tsx:229) name
+ * only **⌘K**, and every chord this file sent was `Control+k` — the implementation's arm, not the
+ * documented one. `openPalette` now sends the documented `Meta+k` everywhere, and the dismiss test
+ * grades the `Control+k` arm separately, so the leg now tests the contract rather than whichever
+ * arm happened to be wired.
+ *
+ * The first run after that edit lost one test — and the loss was the leg's own latent bug, not the
+ * edit's: `open()` resolves when the document is up, not when the live socket has filled the
+ * machines store, and a palette opened in that gap lists the pages alone. `openPalette` now waits
+ * for the full count, and the barrier is documented where it lives.
  *
  * So this leg grades the palette against three sources that are not it:
  *
@@ -16,7 +30,7 @@
  *     would make the expectation move with any edit to the file the palette reads, so the mutation
  *     this package exists to catch would be invisible by construction. Same reasoning as
  *     `lib/fixtures.ts` re-deriving the Go projections in TypeScript instead of asking the server.
- *   - **the sidebar** — App.tsx:169 renders the same `routes` array as `NavLink`s. A second render of
+ *   - **the sidebar** — App.tsx:181 renders the same `routes` array as `NavLink`s. A second render of
  *     the same table, and the one a user can see without opening anything. The palette's page half
  *     must match it exactly; if the palette drops or invents an entry the sidebar still shows the
  *     original, and the diff names the row.
@@ -91,16 +105,33 @@ const noMatches = (page: Page): Locator =>
 /**
  * Open it with the keyboard.
  *
+ * The chord is the one the docs name, not merely the one that happens to work. The binding is
+ * `App.tsx:74` — `(ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k'` — while the docs
+ * (design.md:295, ux.md:284) and the top bar's own hint (`<kbd>⌘K</kbd>`, App.tsx:229) promise only
+ * **⌘K**. This helper sends the Meta arm so every journey here exercises the documented shortcut;
+ * the Ctrl arm — the one every earlier version of this leg pressed — is graded on its own in the
+ * dismiss test below, rather than the suite quietly testing whichever arm was convenient.
+ *
  * The focus assertion here is load-bearing rather than decorative. The palette's ⌘K handler, its
  * Escape handler and its `focus()` all live in effects, and the input cannot receive a keystroke
  * until the mount effect has run — so a key sent in the gap between the dialog mounting and that
  * effect flushing reaches a document with no listener on it. Every test below types or presses a key
  * after this helper, and the focus is the barrier that makes each one deterministic.
+ *
+ * The second barrier is the one the suite actually lost a run to. The machine half of the list
+ * comes from the live socket's first snapshot, and `open()` resolves the moment the document is
+ * up — it does not wait for the store to be filled. Open the palette in that gap and it offers the
+ * pages alone, 7 rows and no fleet: the arrows then walk a list whose row 1 is *Machines*, not the
+ * machine `EXPECTED` names, and Enter navigates to `/machines` where the assertion wants
+ * `/machines/{id}`. Waiting for the full count before anything is graded makes every test below
+ * grade the list only once the fleet has landed — the same discipline the header applies to the
+ * mirror before the DOM, applied to time instead of source.
  */
 async function openPalette(page: Page): Promise<void> {
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Meta+k');
   await expect(page.locator('.palette[role="dialog"]')).toBeVisible();
   await expect(page.locator('.palette input'), 'the open effect focuses the search box').toBeFocused();
+  await expect(items(page), 'the fleet has landed before the list is graded').toHaveCount(EXPECTED.length);
 }
 
 test.describe('12-command-palette', () => {
@@ -236,8 +267,17 @@ test.describe('12-command-palette', () => {
     await expect(items(page)).toHaveCount(EXPECTED.length);
 
     // ⌘K again toggles it shut with no click anywhere — the binding is `setPaletteOpen(!open)`.
-    await page.keyboard.press('Control+k');
+    await page.keyboard.press('Meta+k');
     await expect(scrim, '⌘K toggles the palette').toHaveCount(0);
+
+    // The Ctrl arm of the same binding (App.tsx:74 `ev.metaKey || ev.ctrlKey`). The docs name only
+    // ⌘K, so the other arm is graded here on its own: both directions, and the same focus barrier
+    // as the helper above, so the key lands after the mount effect has registered its listener.
+    await page.keyboard.press('Control+k');
+    await expect(page.locator('.palette[role="dialog"]'), 'Ctrl+K opens the palette').toBeVisible();
+    await expect(input, 'Ctrl+K passes the same open effect — the search box is focused').toBeFocused();
+    await page.keyboard.press('Control+k');
+    await expect(scrim, 'Ctrl+K toggles the palette shut too').toHaveCount(0);
 
     // The top bar's own trigger opens it without the keyboard, and the scrim closes it. The click
     // lands at the scrim's own top-left, which is above the sheet at any viewport: the scrim is a
