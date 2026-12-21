@@ -228,9 +228,10 @@ func (c *Client) queryRenderedRange(ctx context.Context, q RenderedQuery, start,
 //
 // Nothing here is stamped: start, end and step are all the caller's, so the whole query string
 // already is the question and every parameter belongs in the key — data-flow.md §5's "range metrics
-// 60s keyed by query+window" says exactly that. (QueryNamedWindow is the exception that proves the
-// rule: it derives `end` from time.Now(), which reintroduces the instant path's problem on the
-// window path. It is left alone here on purpose — see the hand-forward.)
+// 60s keyed by query+window" says exactly that. (QueryNamedWindow used to be the exception that
+// proved the rule — it derived `end` from time.Now() and reintroduced the instant path's problem on
+// the window path. WP46 floored it to max(step, RangeTTL) at its own door instead, which is why the
+// stamping half of the rule belongs here and the alignment half belongs there.)
 func (c *Client) rangeQuery(ctx context.Context, query string, start, end time.Time, step time.Duration) (*Result, error) {
 	if step <= 0 {
 		return nil, fmt.Errorf("collector: query_range needs a positive step")

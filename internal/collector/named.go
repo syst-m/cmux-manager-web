@@ -55,10 +55,22 @@ func (c *Client) QueryNamedRange(ctx context.Context, name, session string, star
 // QueryNamedWindow is api.md §4.6's `?range=1h&step=60s`: the window ends now and stretches back
 // `window`. It exists because that is the shape the endpoint takes, and a handler computing
 // start/end inline is where a "range" and a "step" quietly stop being the same pair the UI asked for.
+//
+// `end` is not the wall clock but now floored to a cache boundary (WP46), because rangeQuery puts
+// end in the cache key: this is the window the detail page asks for on every poll, and an end
+// stamped at nanosecond resolution mints a unique key per call — the entry is written, correct, and
+// never read again. The same defect the instant path carried until WP42, arriving through the range
+// door.
+//
+// The boundary is max(step, RangeTTL): as fine as the step allows — Prometheus' own range semantics
+// floor the window end to a step multiple, and the last datapoint may sit up to one step back — but
+// never finer than the TTL that has to outlive the key. Too fine a boundary and the key is still
+// unique per call (the defect); too coarse and the window lags further than the step the caller
+// asked for, which max() bounds by the TTL the cache contract already promises any caller.
 func (c *Client) QueryNamedWindow(ctx context.Context, name, session string, window, step time.Duration) (*Result, error) {
 	if window <= 0 {
 		return nil, fmt.Errorf("collector: window must be positive")
 	}
-	end := time.Now().UTC()
+	end := time.Now().UTC().Truncate(max(step, c.cfg.RangeTTL))
 	return c.QueryNamedRange(ctx, name, session, end.Add(-window), end, step)
 }
