@@ -27,21 +27,22 @@
  * screen that was already authenticated. The form is the only credential path this leg accepts —
  * which is also the point: the leg exists to prove the form works.
  *
- * What the last test found, and the reason it looks the way it does. The first green run of this leg
- * failed twice: the form submits, the shell replaces the screen — and then the cookie the login minted
- * authenticates nothing. auth.go's `authenticate()` answers `ModeOff` with `Anonymous()` *before* the
- * session lookup every other mode performs (the WP19 stray-bearer rule generalized one step too far:
- * the token path is ignored, and so is the cookie path). So on the off profile the cookie POST
- * /api/v1/login/local mints never authenticates a second request: `/api/v1/me` 401s even with it,
- * `loadSession()` cannot restore a session across a reload, and the shell lives on the `authed` status
- * the login response set client-side. That is an `internal/auth` defect this package may **report but
- * not fix** — internal/** is not owned here — so the last test names the hole on the record, the way
- * 01-login names the 401 envelope behind `/`: the assertion a future fix flips.
+ * What the last test found, and what closed it. When this leg was first written (WP55) the form
+ * submitted and the shell replaced the screen — and then the cookie the login minted authenticated
+ * nothing. auth.go's `authenticate()` answered `ModeOff` with `Anonymous()` *before* the session
+ * lookup every other mode performs (the WP19 stray-bearer rule generalized one step too far: the
+ * token path was ignored, and so was the cookie path). So on the off profile the cookie POST
+ * /api/v1/login/local mints authenticated no second request: `/api/v1/me` 401'd even with it,
+ * `loadSession()` could not restore a session across a reload, and the shell lived on the `authed`
+ * status the login response set client-side. WP55 reported it; WP58 fixed it — the ModeOff branch
+ * now consults both session stores before falling back to `Anonymous()`. The last test is that fix
+ * asserted: the minted cookie authenticates `/api/v1/me`, and a reload lands on the shell instead
+ * of the form. It keeps the shape the hole-era version had, inverted — the record of a closed hole.
  */
 
 import { expect, test, type Page } from '@playwright/test';
 import { credentials, initials, sessionRole } from '../lib/fixtures';
-import { callApi } from '../lib/session';
+import { callApi, type MeBody } from '../lib/session';
 import { OFF_BASE_URL } from '../lib/topology';
 
 /** Sign in through the form the off profile serves, exactly as a user would. */
@@ -98,35 +99,39 @@ test.describe('14-login-form', () => {
     await expect(page.locator('.login-card')).toHaveCount(0);
 
     // The identity block is LoginBody rendered, not /me read: App.tsx keeps the `{username, role}`
-    // the login POST returned in sessionStore, and the footer draws from that. It is also the only
-    // honest read of identity on this profile — /me 401s even with the fresh cookie (next test), so
-    // the values come from the fixture seed: the username of the local user the config carries, and
-    // the role the SPA's session claims. If the server ever echoes a different identity, this fails.
+    // the login POST returned in sessionStore, and the footer draws from that. The values come from
+    // the fixture seed: the username of the local user the config carries, and the role the SPA's
+    // session claims. (When this leg was written /me 401'd even with the fresh cookie — the ModeOff
+    // hole the next test names — so the login response was the only identity on this profile. The
+    // next test now proves /me answers it too; the footer stays a login-render assertion either
+    // way.) If the server ever echoes a different identity, this fails.
     await expect(page.locator('.sidebar-foot')).toContainText(credentials.username);
     await expect(page.locator('.sidebar-foot .avatar')).toHaveText(initials(credentials.username));
     await expect(page.locator('.sidebar-foot .hint')).toHaveText(sessionRole);
   });
 
-  test('the session never authenticates again — a reload returns the form (the ModeOff hole)', async ({ page }) => {
+  test('the minted session authenticates — a reload lands on the shell (the ModeOff hole, closed)', async ({ page }) => {
     await page.goto(OFF_BASE_URL + '/');
     await fillAndSubmit(page);
     await expect(page.locator('aside.sidebar')).toBeVisible();
 
-    // Name the hole at the wire first: the cookie the form just set does not authenticate a
-    // subsequent /me read. Absolute URL — page.request resolves a relative path against the local
-    // server's baseURL. Under ModeOff, authenticate() returns Anonymous() before consulting the
-    // session store, so the 401 envelope answers *with* the credential in the jar.
-    const me = await callApi<{ error?: { code?: string } }>(page.request, OFF_BASE_URL + '/api/v1/me');
-    expect(me.status).toBe(401);
-    expect(me.body.error?.code).toBe('unauthenticated');
+    // The fix at the wire: the cookie the form just set now authenticates a subsequent /me read and
+    // returns the subject. Absolute URL — page.request resolves a relative path against the local
+    // server's baseURL. Under ModeOff, authenticate() consults both session stores before falling
+    // back to Anonymous() (WP58), so the 401 envelope that once answered *with* the credential in
+    // the jar is gone — assert the identity /me returns, not merely the status.
+    const me = await callApi<MeBody>(page.request, OFF_BASE_URL + '/api/v1/me');
+    expect(me.status).toBe(200);
+    expect(me.body.username).toBe(credentials.username);
+    expect(me.body.role).toBe(sessionRole);
+    expect(me.body.source).toBe('local');
 
-    // And the user-visible half of the same fact: loadSession()'s /me 401s on a cold boot, so the
-    // reload lands back on the form the user just left. This is the assertion a future package
-    // flips — when internal/auth consults the session store under ModeOff, the reload lands on the
-    // shell and the hole is closed. Until then the off profile's shell is single-boot: it renders
-    // from the login response, and no reload keeps it.
+    // And the user-visible half: loadSession()'s /me now succeeds on a cold boot, so the reload
+    // lands on the shell the user never left — not on the form they left. This is the assertion
+    // WP55 pinned on purpose, in the other direction, and WP58 flipped; it stays pinned so the
+    // off profile cannot silently regress to a single-boot shell.
     await page.reload();
-    await expect(page.locator('aside.sidebar')).toHaveCount(0);
-    await expect(page.locator('.login-stage')).toBeVisible();
+    await expect(page.locator('aside.sidebar')).toBeVisible();
+    await expect(page.locator('.login-stage')).toHaveCount(0);
   });
 });

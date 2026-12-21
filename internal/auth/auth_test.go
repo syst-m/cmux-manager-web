@@ -849,6 +849,56 @@ func TestBearerTokenOnAnOffGroupIsIgnored(t *testing.T) {
 	}
 }
 
+func TestOffModeHonoursAValidSession(t *testing.T) {
+	// WP58. The bearer test above is the guard for the ignore rule; this is the other half of the
+	// same branch. Under ModeOff, authenticate() consulted the session stores for neither credential,
+	// so on the off profile the cookie POST /api/v1/login/local mints never authenticated a second
+	// request: /api/v1/me 401'd with a valid jar, loadSession() could not restore across a reload,
+	// and the shell survived only on the client-side authed status. Off means "no credential
+	// required", not "credentials discarded" — the session lookup now runs before the Anonymous()
+	// fallback. The assertion is on the subject's *identity*, not merely err == nil: the old branch
+	// passes an error-free assertion for the anonymous subject too. GroupOpen is ModeOff in every
+	// profile, so this tests the /login branch of local, oidc and both as well as the e2e one.
+	a := newTestAuth(t, Config{Auth: "off", AuthMetrics: "none"})
+	oidcSID, err := a.Sessions.Issue(Subject{ID: "sub-1", Username: "frank@x", Role: RoleAdmin, Credential: KindOIDC}, nil)
+	if err != nil {
+		t.Fatalf("Issue(oidc): %v", err)
+	}
+	localSID, err := a.Sessions.Issue(Subject{ID: "admin", Username: "admin", Role: RoleMember, Credential: KindLocal}, nil)
+	if err != nil {
+		t.Fatalf("Issue(local): %v", err)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		sid      string
+		wantUser string
+		wantRole Role
+	}{
+		{"a valid local session authenticates as itself", localSID, "admin", RoleMember},
+		{"a valid oidc session authenticates as itself", oidcSID, "frank@x", RoleAdmin},
+	} {
+		sub, err := a.Authenticate(GroupApp, cookieRequest(t, http.MethodGet, "/api/v1/me", tc.sid, false))
+		if err != nil {
+			t.Fatalf("%s: Authenticate: %v", tc.name, err)
+		}
+		if sub.Username != tc.wantUser || sub.Role != tc.wantRole {
+			t.Errorf("%s: subject = %+v, want %s/%s — not the anonymous subject", tc.name, sub, tc.wantUser, tc.wantRole)
+		}
+	}
+
+	// The control the fix must not eat: a cookie that names no session still resolves anonymously.
+	// An expired or revoked cookie is the same two-value miss — ok == false, fall through — so the
+	// off profile keeps its contract of "the only value that lets an unauthenticated request through".
+	sub, err := a.Authenticate(GroupApp, cookieRequest(t, http.MethodGet, "/api/v1/me", "sid-nobody-issued", false))
+	if err != nil {
+		t.Fatalf("unknown session cookie: Authenticate: %v", err)
+	}
+	if sub.Credential != KindNone || sub.Authenticated() {
+		t.Errorf("unknown session cookie: subject = %+v, want the anonymous subject", sub)
+	}
+}
+
 func TestAuthenticateNilAuthenticator(t *testing.T) {
 	// A nil *Authenticator is the shape of "auth was never configured". It must answer 401 rather than
 	// nil-dereference in the middleware, and it must not answer as the anonymous subject (which would

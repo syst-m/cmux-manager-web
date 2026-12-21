@@ -440,7 +440,9 @@ func (a *Authenticator) Authenticate(group Group, r *http.Request) (Subject, err
 // "the only value that lets an unauthenticated request through", so the header is ignored and the
 // request resolves anonymously — a stale proxy header or a client that always sends its token must
 // not 401 the login page. (!mode.Accepts(KindToken) was the old spelling of the same test — every
-// non-off mode accepts KindToken — but stated at the wrong level.)
+// non-off mode accepts KindToken — but stated at the wrong level.) The rule is about the bearer
+// header alone: under ModeOff the session stores are still consulted (WP58), because a cookie the
+// app itself minted is the credential the off profile exists to obtain, not a stray one.
 func (a *Authenticator) authenticate(mode Mode, r *http.Request) (Subject, error) {
 	if r == nil {
 		return Subject{}, ErrUnauthenticated
@@ -456,6 +458,24 @@ func (a *Authenticator) authenticate(mode Mode, r *http.Request) (Subject, error
 	}
 	switch mode {
 	case ModeOff:
+		// WP58: WP19 finding 3 ignores the bearer *header* here — see the docblock — but a session
+		// the app minted itself is not a stray header. Off mode means "no credential required", not
+		// "credentials discarded": honour one when it is present, else resolve anonymously. Both
+		// lookups are two-value, so an expired or absent cookie falls through, not errors.
+		if sub, ok := a.Sessions.Lookup(r); ok {
+			if err := csrf(r, sub); err != nil {
+				return Subject{}, err
+			}
+			a.event(KindOIDC, "success")
+			return sub, nil
+		}
+		if sub, ok := a.Sessions.LookupLocal(r); ok {
+			if err := csrf(r, sub); err != nil {
+				return Subject{}, err
+			}
+			a.event(KindLocal, "success")
+			return sub, nil
+		}
 		return Anonymous(), nil
 	case ModeToken:
 		// Token-only: the bearer branch above already ran, so reaching here means no usable
