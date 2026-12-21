@@ -35,7 +35,7 @@ on:
 
 env:
   GO_VERSION: "1.26.0"
-  GOLANGCI_LINT_VERSION: "v1.64.8"
+  GOLANGCI_LINT_VERSION: "v2.16.0"
   GO_LICENSES_VERSION: "v1.6.0"
   IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web
 
@@ -112,7 +112,7 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make licenses-check
 
-      - name: golangci-lint (pinned v1.64.8 — v1 schema config)
+      - name: golangci-lint (pinned v2.16.0 — v2 schema config)
         run: |
           curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh \
             | sh -s -- -b "$(go env GOPATH)/bin" "${GOLANGCI_LINT_VERSION}"
