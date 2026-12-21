@@ -112,9 +112,9 @@ x-error-codes:
 x-asyncapi-conventions:
   description: >-
     §13 — GET-upgraded under /api/v1/ws/, authenticated by the same
-    cookie/Bearer as REST. Text frames are JSON, every frame is
-    {"v": 1, "type": "<name>", …}. The only binary frames are exec payloads
-    (raw terminal bytes in both directions).
+    cookie/Bearer as REST. Text frames are JSON control frames:
+    {"v": 1, "type": "<name>", …}. Exec payloads are raw terminal bytes
+    in both directions and travel on binary or text frames (§13.3).
   closeCodes:
     4401: auth failed
     4402: resume token rejected
@@ -402,6 +402,12 @@ paths:
       x-version: v1
       tags: [Auth]
       security: []
+      # WP65/F25 — §2.5's CSRF rule was described in prose and declared on 14 of the
+      # spec's 16 writes; login/local and logout were the two omissions. Declared here
+      # so the set is uniform — every write carries it — though the open route is the
+      # one place the server never enforces the check: no subject, no csrf() call.
+      parameters:
+        - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
         content:
@@ -1818,10 +1824,11 @@ paths:
       description: >-
         §13.3. xterm.js over a WebSocket bridged to the Kubernetes pods/exec
         SPDY stream with tty=true (single merged stream — the load-bearing
-        parameter). Binary frames are raw terminal bytes in both directions.
+        parameter). Binary frames are raw terminal bytes in both directions;
+        client stdin arrives on binary or text frames alike (§13.3).
         Resizes queue until attach if they race it. Detach closes the WebSocket;
-        the shell gets SIGHUP. Read-only subjects: inbound stdin binary frames
-        are dropped server-side (OQ-1). pods/exec is a write-equivalent
+        the shell gets SIGHUP. Read-only subjects: inbound stdin frames —
+        binary or text — are dropped server-side (OQ-1). pods/exec is a write-equivalent
         permission (§9.1); every attach/detach writes an audit row.
       x-index-row: 38
       x-auth-group: app
@@ -1841,7 +1848,7 @@ paths:
           resize: {schema: "#/components/schemas/WsResizeFrame"}
           stdin:
             mediaType: application/octet-stream
-            description: Raw terminal bytes (dropped for read-only subjects).
+            description: Raw terminal bytes (dropped for read-only subjects). Arrives on binary or text frames alike.
         closeCodes: [4401, 4403, 4409]
       parameters:
         - $ref: "#/components/parameters/WsSession"
@@ -1918,6 +1925,11 @@ paths:
       x-role: read-only
       x-version: v1
       tags: [Auth]
+      # WP65/F25 — the parameter the description has always named (§2.5's CSRF rule),
+      # declared rather than only described. With login/local's declaration this
+      # completes the set: every write in the spec carries X-Cmxweb.
+      parameters:
+        - $ref: "#/components/parameters/XCmxweb"
       responses:
         "200":
           description: The ended credential's summary; the response carries the expired cookie.
@@ -2058,12 +2070,15 @@ components:
         writeGate accepts only the literal "true" (any case). Declared on every
         operation that honours it — the same uniform set dryRun covers — and the
         client sends it uniformly (WP38).
+    # §2.5 — the CSRF marker. Described in prose from the start and declared on 14 of
+    # the spec's 16 writes until WP65 (F25) declared the last two, so the set matches
+    # the client's unconditional rule: every write carries it.
     XCmxweb:
       name: X-Cmxweb
       in: header
       required: false
       schema: {type: string, enum: ["1"]}
-      description: CSRF marker — required server-side on cookie-authenticated writes (§2.5); skipped for Bearer-authenticated calls.
+      description: CSRF marker — required server-side on cookie-authenticated writes (§2.5); skipped for Bearer-authenticated calls. Declared on every write; login/local is the one the server never checks, being the open route that establishes the cookie it protects.
 
     # §5 / §13.2 — params mirror the WS stream exactly
     LogContainer: {name: container, in: query, required: false, schema: {type: string}, description: "Container name (default: the pod's primary container)."}

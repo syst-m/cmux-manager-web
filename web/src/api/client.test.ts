@@ -120,14 +120,6 @@ interface Expectation {
   confirm: boolean;
   /** a method that never fetches (a URL builder / a browser navigation) */
   noFetch?: boolean;
-  /**
-   * A write the spec does *not* mark with `X-Cmxweb`: `POST /login/local`
-   * establishes the cookie instead of being authenticated by it, and `POST
-   * /logout` (WP61 declared neither's parameter) simply omits it. The client
-   * still sends it on both — one unconditional rule for every write is simpler
-   * than a per-endpoint list (§2.5).
-   */
-  noCsrf?: boolean;
 }
 
 /**
@@ -145,14 +137,14 @@ const EXPECT: Expectation[] = [
   // §2: the OIDC entry point is a 302 the browser follows, and the callback is
   // consumed by the redirect chain — neither is fetchable from the SPA.
   { method: 'loginUrl', verb: 'GET', specPath: '/login', path: '/login', ts: 'string', idem: false, dry: false, confirm: false, noFetch: true },
-  { method: 'loginLocal', verb: 'POST', specPath: '/api/v1/login/local', path: '/api/v1/login/local', ts: 'LoginResult', idem: false, dry: false, confirm: false, noCsrf: true },
+  { method: 'loginLocal', verb: 'POST', specPath: '/api/v1/login/local', path: '/api/v1/login/local', ts: 'LoginResult', idem: false, dry: false, confirm: false },
   // §2.7, index row 39: whoami. WP8 added `GET /api/v1/me` to openapi.yaml,
   // so the B1 tripwire this row used to assert is gone and the row is normal.
   { method: 'me', verb: 'GET', specPath: '/api/v1/me', path: '/api/v1/me', ts: 'User', idem: false, dry: false, confirm: false },
-  // §2.8, index row 40: the logout. Like login/local it declares no parameters —
-  // not even X-Cmxweb — so noCsrf pins the same omission; the client sends the
-  // marker whatever the spec declares (§2.5's rule is unconditional).
-  { method: 'logout', verb: 'POST', specPath: '/api/v1/logout', path: '/api/v1/logout', ts: 'LoginResult', idem: false, dry: false, confirm: false, noCsrf: true },
+  // §2.8, index row 40: the logout. WP65/F25 declared `X-Cmxweb` on this operation and on
+  // login/local, so no row pins the omission any more; the client sends the marker
+  // whatever the spec declares (§2.5's rule is unconditional).
+  { method: 'logout', verb: 'POST', specPath: '/api/v1/logout', path: '/api/v1/logout', ts: 'LoginResult', idem: false, dry: false, confirm: false },
   // §3 row 4.
   { method: 'version', verb: 'GET', specPath: '/api/v1/version', path: '/api/v1/version', ts: 'VersionInfo', idem: false, dry: false, confirm: false },
   // §4 rows 5–14.
@@ -295,7 +287,9 @@ describe('api/client.ts against api/openapi.yaml', () => {
       expect(hasParam(e.specPath, e.verb, 'dryRun'), `${e.method} dryRun`).toBe(e.dry);
       expect(hasParam(e.specPath, e.verb, 'confirm'), `${e.method} confirm`).toBe(e.confirm);
       if (e.verb !== 'GET') {
-        expect(hasParam(e.specPath, e.verb, 'X-Cmxweb'), `${e.method} X-Cmxweb`).toBe(!e.noCsrf);
+        // §2.5 / WP65-F25: every write declares the parameter now, so the row grades
+        // its presence, not the absence the `noCsrf` flag used to pin.
+        expect(hasParam(e.specPath, e.verb, 'X-Cmxweb'), `${e.method} X-Cmxweb`).toBe(true);
       }
     }
   });
