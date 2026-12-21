@@ -99,23 +99,61 @@ func (c Config) Normalize() Config {
 	return c
 }
 
+// validateKubeconfig is the precondition the kubeconfig branch of RESTConfig runs before handing the
+// file to clientcmd. It exists because of F23: the substitution below happens *inside*
+// BuildConfigFromFlags, so no check on its return value can see it — a substituted in-cluster config
+// has a perfectly good host. LoadFromFile is the loader BuildConfigFromFlags itself uses, so this is
+// not a second parser: it is the same parse, done where the result is still inspectable.
+//
+// The check rejects the shapes the loader accepts and is not a kubeconfig: a document with no
+// clusters, and one whose current-context does not resolve to a context naming an existing cluster.
+// A file that fails to parse errors here too, in the same message shape the branch used before.
+// The messages name the file and never echo its contents: a kubeconfig carries credentials.
+func validateKubeconfig(path string) error {
+	cfg, err := clientcmd.LoadFromFile(path)
+	if err != nil {
+		// The yaml/decoder error quotes a line number or a missing kind, never the document.
+		return fmt.Errorf("kube: kubeconfig %s: %w", path, err)
+	}
+	if len(cfg.Clusters) == 0 {
+		return fmt.Errorf("kube: kubeconfig %s: not a kubeconfig: no clusters defined", path)
+	}
+	ctx := cfg.Contexts[cfg.CurrentContext]
+	if ctx == nil || ctx.Cluster == "" {
+		return fmt.Errorf("kube: kubeconfig %s: no cluster for the current context", path)
+	}
+	if _, ok := cfg.Clusters[ctx.Cluster]; !ok {
+		return fmt.Errorf("kube: kubeconfig %s: no cluster for the current context", path)
+	}
+	return nil
+}
+
 // RESTConfig builds the client-go rest.Config: kubeconfig if named, else an explicit API+token pair,
 // else in-cluster credentials.
 func (c Config) RESTConfig() (*rest.Config, error) {
 	c = c.Normalize()
 	switch {
 	case c.Kubeconfig != "":
+		// validateKubeconfig runs *before* BuildConfigFromFlags because clientcmd's merged-client
+		// builder (client-go v0.37.1, merged_client_builder.go:96-127) swallows the empty-config
+		// error a bogus file produces and — when KUBERNETES_SERVICE_HOST/PORT are present — returns
+		// the pod's own in-cluster config instead. In a pod, a parseable file that is not a
+		// kubeconfig would otherwise start the process talking to a cluster the operator never
+		// configured, with the bad file named nowhere.
+		if err := validateKubeconfig(c.Kubeconfig); err != nil {
+			return nil, err
+		}
 		cfg, err := clientcmd.BuildConfigFromFlags("", c.Kubeconfig)
 		if err != nil {
 			return nil, fmt.Errorf("kube: kubeconfig %s: %w", c.Kubeconfig, err)
 		}
 		// An empty Host is never a legitimate answer here. The two sibling branches say so for free:
 		// the API branch takes the host from the value that selected it, the in-cluster branch builds
-		// one, and this is the only branch that derives the address from a file whose contents it does
-		// not inspect. A document that parses as YAML but is not a kubeconfig has no clusters, no
-		// contexts and no authinfos, and BuildConfigFromFlags reports that as an empty config rather
-		// than as a parse failure — so an empty Host means the file named a client with no address,
-		// which is a process that started happily and points nowhere.
+		// one, and this is the only branch that derives the address from a file whose contents it
+		// does not inspect. WP59 added this guard on the theory that BuildConfigFromFlags reports a
+		// bogus file as an empty config; WP63's measurement says it errors or substitutes instead,
+		// so the guard cannot fire on any shape F23 enumerates — it stays as defense in depth for
+		// the shapes neither measurement covered, not as the check that catches F23.
 		//
 		// The message names the file and never its contents: a kubeconfig carries credentials.
 		if cfg.Host == "" {
