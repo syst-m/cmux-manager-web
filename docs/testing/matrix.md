@@ -6,16 +6,23 @@ a refresh of WP12's numbers: WP13 and WP14 landed component tests for all 20 com
 which closes four of WP12's eleven gaps outright, and one row's claim turned out to be false (the
 `restarts` cell, below). Every row was re-read against the files rather than copied.
 
-**The counts, measured on this branch:** 38 vitest files / 284 tests (`npx vitest run --reporter=json`,
+**The counts, measured on this branch:** 38 vitest files / 288 tests (`npx vitest run --reporter=json`,
 every file `passed`), 47 Playwright tests across 13 legs (`npx playwright test --list` → "Total: 47 tests in
-13 files"), plus the Go suite (`go test ./internal/...`, 82.5% — see §6). WP48 re-derived every figure here
+13 files"), plus the Go suite (`go test ./internal/...`, 82.4% — see §6). WP48 re-derived every figure here
 on 2026-12-21 at `505feaf`; the numbers this paragraph replaced (39/287, 38 across 11 legs, 84.8%) were the
 tree of WP23's re-derivation, and four of the gaps in §4's register had closed underneath them.
+
+**"Measured on this branch" is the phrase that ages fastest, and WP48 is the proof of it.** Its figures
+were right for `505feaf`, its own base, and were stale on the commit they merged into: WP51 landed between
+the measurement and the merge and moved the suite from 284 tests to 288. That is the same defect WP48
+documents in WP23 one remove down — a number carried in from a package instead of re-measured on the
+merged tree — so the figures above are re-run against `204ef92` rather than copied from the package, and
+§6's coverage is re-run too.
 
 | Layer | Runs | What it can see | What it structurally cannot see |
 |---|---|---|---|
 | `go test ./internal/...` (`make test`, `make cover`) | Go only | handlers, auth, the kube projections, the DTOs | anything about rendering |
-| vitest + jsdom (`cd web && npm test`) — 38 files, 284 tests | `web/src/**/*.test.ts(x)` | component logic, the fetch contract in `api/client.ts`, the DOM the components produce | the built bundle, CSS, asset paths, real fetch, real navigation |
+| vitest + jsdom (`cd web && npm test`) — 38 files, 288 tests | `web/src/**/*.test.ts(x)` | component logic, the fetch contract in `api/client.ts`, the DOM the components produce | the built bundle, CSS, asset paths, real fetch, real navigation |
 | Playwright (`make e2e`) — `e2e/journeys/*.spec.ts`, 13 legs, 47 tests | a real Chromium on the real `bin/cmxweb` | the embedded bundle, the CSS token system surviving a build, real HTTP against the fixture cluster, cross-checking rendered values against `e2e/fixtures/kube.json` | a state the fixture cluster cannot produce (see the gaps register) |
 
 The matrix's core column is the **bug class only the third layer catches**: a page that renders fine but
@@ -120,17 +127,24 @@ WP48 re-derives the register at `505feaf`, and it reproduces the disease at one 
 closed with the handler merges their own "closes when" clauses named (`internal/api/sessions.go`
 implements the events route; `stubs_test.go` keeps only the two query rows), **G9**'s live half closed
 with G3, and **G11** closed by legs 12 and 13 the `wp33-e2e-components` merge had already landed — four
-gaps the merges closed and nobody marked. Three remain: G1 — no longer "blocked on M3" but a live
-package of its own, WP52 — G4, and G6's per-page half.
+gaps the merges closed and nobody marked. The three that remained have all moved since: **G1** closed by
+WP52 (`5f969d1`, merged `204ef92`), **G6**'s per-page half closed by WP51 (`752045d`, merged `d362aa7`),
+and **G4**'s named blocker removed by WP50 (`a18528f`, merged `edf5e95`) with its login-form leg still
+open. The register now has no fully-open gap and two named residuals — G1's fixture and journey legs, and
+G4's leg — each of them a package to write rather than a question left to answer.
 
 | Gap | What is not covered, and why | Status | Closes when |
 |---|---|---|---|
-| **G1** | Overview's "Needs input" tile is always 0, and the `needs` StatusDot state is unreachable. `attentionItems()` (`web/src/state/app.ts:122`) counts state `needs`, which a pod-backed API never emits. **A projection gap, not a route gap** — `GET /api/v1/sessions` was never the problem, though this row filed it under M3's unimplemented endpoints until WP48 did: the single place the API mints a session's state, `podState()` (`internal/api/sessions.go:983`), returns either `terminating` or the lowercased pod phase, so it cannot spell `needs` | **in progress — package: WP52** (`docs/work-packages/wave16-needs-input.md`, cut at `daf237a`, base `192ad63`; not landed as of `505feaf`) | WP52 closes it contract-first: the state enters `api/openapi.yaml`, `docs/api.md` §4.1 and `internal/api/sessions.go` with its test — the way `drift` entered, as a declared default specified ahead of its signal (`sessions.go:843-845` ships `out.Drift = false` with the same caveat). Until it lands, the `pending.length > 0` table on `/attention` is unreachable in the live app, and 11 asserts the empty branch and says so. `needs` is not reachable *today* by any reading of the fixtures: the namespace publishes only the five Kubernetes conditions, so no condition in it names input-needed either |
+| **G1** | Overview's "Needs input" tile is always 0, and the `needs` StatusDot state is unreachable. `attentionItems()` (`web/src/state/app.ts:122`) counts state `needs`, which a pod-backed API never emits. **A projection gap, not a route gap** — `GET /api/v1/sessions` was never the problem, though this row filed it under M3's unimplemented endpoints until WP48 did: the single place the API mints a session's state, `podState()` (`internal/api/sessions.go:983`), returns either `terminating` or the lowercased pod phase, so it cannot spell `needs` | **closed — WP52** (`5f969d1`, merged `204ef92`; cut at `daf237a` on base `192ad63`) | WP52 closes it contract-first: the state enters `api/openapi.yaml`, `docs/api.md` §4.1 and `internal/api/sessions.go` with its test — the way `drift` entered, as a declared default specified ahead of its signal (`sessions.go:843-845` ships `out.Drift = false` with the same caveat). Until it lands, the `pending.length > 0` table on `/attention` is unreachable in the live app, and 11 asserts the empty branch and says so. `needs` is not reachable *today* by any reading of the fixtures: the namespace publishes only the five Kubernetes conditions, so no condition in it names input-needed either. **Residual, and it is a package, not a question:**
+`e2e/fixtures/kube.json` must gain the condition on one pod, `e2e/lib/fixtures.ts:194` `stateOf()` must
+read it, and `11-attention.spec.ts:44`'s `expect(attentionCount).toBe(0)` must become the populated
+branch — in one commit, because a fixture change that lands without the assertion depending on it reads as
+a regression in every run between the two |
 | **G2** | MachineDetail's Events card always read "No events in the recent window." — `GET /api/v1/sessions/{id}/events` was the M2 scaffold (501), so the list was empty for every machine, in every run | **closed — the handler landed with WP28 and was never marked; re-derived by WP48** | Closed. `handleSessionEvents` is `internal/api/sessions.go:125`, and the route is a live entry in `router.go`'s map. The clause this row owed has happened: 04 grades the Events panel against the endpoint's body — one row per event with its reason, count and message, or the empty hint when the window carries none |
 | **G3** | The Logs and Terminal pages were permanently in their pre-data state in the live app: `/containers`, `/logs`, `/connect`, `/stats`, `/drift` and all three websocket routes were 501. Consequences documented per row above — Logs never issued the tail request, so its error panel could not render; the terminal mounted xterm but had no stream; every meter showed zero usage | **closed — WP28 (the sessions family), WP29 (the three `/ws/*` protocols), through the M4-merge line; re-derived by WP48** | Closed. `internal/api/stubs_test.go` keeps exactly two rows — `GET /api/v1/query` and `GET /api/v1/query_range` — and neither is an unimplemented route left over from the build: `internal/api/query.go` implements both handlers fully and `cmd/cmxweb/main.go` wires the collector, so the routes are live in production. The 501 those two rows pin is the `deps.Collector == nil` branch on the lean test fixture — the file says so at its head — and `TestQueryRoutes` (`stubs_test.go:509`, assertions at `:541-586`) exercises both with a real collector attached. Watch the phrasing: "the two surviving stub rows" is not "the two routes still stubbed", and the register should not be where that misreading gets repeated. Every route this gap named has a handler, and the split is the one `merged-branches.md` records: **WP28** implemented 18 of the 21 stub rows — `/containers`, `/logs`, `/stats`, `/drift`, `/connect`, the events route and the writes, all of which live in `internal/api/sessions.go` (the bodies of `handleSessionEvents`, `handleSessionStats` and `handleSessionDrift` all landed in `26bdf61`, by line-log) — and **WP29** the three `/ws/*` protocols. The journeys now grade content where they once graded the 501 envelope, which is what the original "closes when" promised |
-| **G4** | The login **form** is unreachable in a browser in every auth mode except `off`: `internal/auth` serves the OIDC redirect for a logged-out browser, so Playwright cannot fill the form. Leg 01 tests the endpoint contract (`POST /api/v1/login/local`, the cookie's attributes, the 401 envelope, the `/login` redirect) and the component test covers the form itself | **open — blocked on the harness, not on M3** | A second harness profile in `auth.mode: off` (the form renders only when there is no auth to redirect through). `e2e/server.sh` currently generates one config with `auth.mode: local`; adding a second profile is a harness change, not a spec change |
+| **G4** | The login **form** is unreachable in a browser in every auth mode except `off`: `internal/auth` serves the OIDC redirect for a logged-out browser, so Playwright cannot fill the form. Leg 01 tests the endpoint contract (`POST /api/v1/login/local`, the cookie's attributes, the 401 envelope, the `/login` redirect) and the component test covers the form itself | **half closed — the harness landed with WP50** (`a18528f`, merged `edf5e95`); **the leg is open** | A second harness profile in `auth.mode: off` (the form renders only when there is no auth to redirect through). `e2e/server.sh` currently generates one config with `auth.mode: local`; adding a second profile is a harness change, not a spec change. That profile now exists: WP50 added an `E2E_AUTH` knob to `e2e/server.sh`, `e2e/lib/topology.ts` carrying both URLs, and a two-entry `webServer` array in `e2e/playwright.config.ts` so a local and an off server come up on one run — which also required `internal/auth` to stop refusing `GroupApp + ModeOff`, the `ValidateFor` check that was the actual reason the profile could not exist. **What is left is the leg itself:** a spec importing `OFF_BASE_URL`, navigating by absolute URL (relative navigations resolve against the local server via `baseURL`), asserting the form's fields, filling the seeded credential, and confirming the authenticated shell replaces the screen |
 | **G5** | Three components are rendered by **no page**: `Chip.tsx`, `Drawer.tsx`, `SegmentedBar.tsx`. No journey can reach them, so the e2e layer can never cover them; and no component test existed | **closed by WP13** (`Chip.test.tsx` 4, `Drawer.test.tsx` 6, `SegmentedBar.test.tsx` 7); **wired by WP45** | Closed twice over. The residual fact — no page imports them — got the two answers this row's own text offered: `Chip` is wired into `MachineCard` and `Drawer` into `Audit.tsx` (`web/src/pages/Audit.tsx:15,118`), and `SegmentedBar` was deleted outright, test file and all. No leg opens the drawer live yet, so `Drawer` remains §5's one `component only` row that is not a state module |
-| **G6** | The **loading** state is asserted by only two of the eleven page tests (`Overview` `.skel-stat`, `Audit` `.skel-rows`) and by one journey leg (05, the only page the live server genuinely leaves in a skeleton) | **closed at the component layer by WP13** (`Skeleton.test.tsx` 7, all three exports); **open as per-page wiring** | The component is now tested directly, which is what WP12 asked for. The remaining half — nine pages render a skeleton their own page test does not assert — is not closeable from the e2e side (the live server answers too fast to hold a page in `loading` except where a 501 parks it there), and would need each page test to assert its own pre-fetch render |
+| **G6** | The **loading** state is asserted by only two of the eleven page tests (`Overview` `.skel-stat`, `Audit` `.skel-rows`) and by one journey leg (05, the only page the live server genuinely leaves in a skeleton) | **closed at both layers** — component by WP13 (`Skeleton.test.tsx` 7, all three exports), per-page wiring by WP51 (`752045d`, merged `d362aa7`) | The component is now tested directly, which is what WP12 asked for. The remaining half — nine pages render a skeleton their own page test does not assert — is not closeable from the e2e side (the live server answers too fast to hold a page in `loading` except where a 501 parks it there), and would need each page test to assert its own pre-fetch render. It does now, and the selector was the finding: `.skel-rows` alone is wrong for absence assertions, because `FilesTab` and `EventsList` reuse that class as a plain row container — every assertion now targets `.skel-rows[aria-busy="true"]`, and the attribute is what separates a skeleton from a row list. The orchestrator's mutation set `aria-busy="false"` and 9 tests across 7 files failed, which is the proof that the attribute is load-bearing and not the render alone |
 | **G7** | `Terminal.tsx` is `vi.mock`'ed by `TerminalPage.test.tsx`, so the component layer never executes xterm. The journey layer does (06 loads the real lazy chunk) | **closed by WP13** (`Terminal.test.tsx` 13, with its own deliberate xterm/socket stub) | Closed. The stub is documented in the test's docblock as deliberate — the surface under test is the frame protocol, not the widget — so this stays in the register as the division of labour, not as a hole |
 | **G8** | `App.tsx` and `routes.ts` have no test file, and neither do the components only `App.tsx` renders (`CommandPalette`, `Toasts`, `ErrorBoundary`) | **closed by WP13** (`App.test.tsx` 9, `routes.test.ts` 9, `CommandPalette.test.tsx` 9, `Toasts.test.tsx` 5, `ErrorBoundary.test.tsx` 8) | Closed — the shell's owner turned out to be WP13, not a separate package |
 | **G9** | `Sparkline`'s path geometry, `Meter`'s tone selection from a non-zero used value, and `Tabs`' routed prop variant | **closed at the component layer by WP13** (`Sparkline.test.tsx` 7, `Meter.test.tsx` 8, `Tabs.test.tsx` 5 — all three now asserted, incl. the tone ladder's exact boundaries and the routed `Tabs` flavour); **live half closed with G3**, re-derived by WP48 | Closed for the component tests. The live-app half closed with **G3**: `/stats` is no longer 501 (`handleSessionStats`, `internal/api/sessions.go:180`), and 04 asserts each meter's used side against the stats body — a meter above zero is now graded in the live app, which is the half that was left |
@@ -151,11 +165,11 @@ package of its own, WP52 — G4, and G6's per-page half.
   `component only` rows shrank to one — `Chip`, `Drawer` and `SegmentedBar` answered G5 (two wired into
   pages, one deleted, all by WP45) while `CommandPalette` and `LogRow` found their legs (12, and 05
   once **G3** closed).
-- **3 gaps remain open** (G1 — in flight as WP52 this wave, no longer blocked on M3 — G4, and G6's
-  per-page half). **Closed since WP12: G5, G7, G8**
-  (WP13/WP14's merges, the last wired by WP45), **G10** (WP23), and — re-derived by WP48 at `505feaf` —
+- **0 gaps remain fully open; 2 residuals are named** — G1's fixture + journey legs, and G4's
+  login-form leg. **Closed since WP12: G5, G7, G8** (WP13/WP14's merges, the last wired by WP45),
+  **G10** (WP23), **G6**'s per-page half (WP51), **G1** (WP52), and — re-derived by WP48 at `505feaf` —
   **G2, G3, G9's live half and G11**, four more gaps the merges closed and nobody marked.
-- **47 journey tests** across 13 legs, **284 vitest tests** across 38 files, plus the Go suite.
+- **47 journey tests** across 13 legs, **288 vitest tests** across 38 files, plus the Go suite.
 
 ---
 
@@ -166,12 +180,12 @@ package of its own, WP52 — G4, and G6's per-page half.
 
 | Scope | Command | Total |
 |---|---|---|
-| `./internal/...` | `go test ./internal/... -count=1 -coverprofile=dist/coverage.out` | **82.5%** |
-| `./...` | `go test ./... -count=1 -coverprofile=dist/coverage.out` | **80.3%** |
+| `./internal/...` | `go test ./internal/... -count=1 -coverprofile=dist/coverage.out` | **82.4%** |
+| `./...` | `go test ./... -count=1 -coverprofile=dist/coverage.out` | **80.4%** |
 
 Both clear the gate. The per-package spread is why the number is quoted with its scope: `internal/auth`
-95.5%, `internal/metrics` 100%, `internal/version` 100%, `internal/logx` 96.4%, `internal/store` 93.8%,
-`internal/collector` 90.9%, `internal/lease` 82.4%, `internal/api` 80.1%, `internal/kube` 52.6%,
+95.2%, `internal/metrics` 100%, `internal/version` 100%, `internal/logx` 96.4%, `internal/store` 93.8%,
+`internal/collector` 90.9%, `internal/lease` 82.4%, `internal/api` 80.1%, `internal/kube` 52.9%,
 `internal/api/dto` (no statements — the DTOs are struct tags and field projections covered via
 `internal/api`), `cmd/cmxweb` 48.6%, `web` 0.0% (a `//go:embed` declaration with no functions). The two
 low numbers are glue, and they are what the `./...` figure is mostly made of — which is the argument for
