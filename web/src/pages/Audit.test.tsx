@@ -7,6 +7,10 @@
  * object), and every field on the wire is optional, so the row has to render
  * `aud_2`'s null `actor.addedBy`-style holes as well as `aud_1`'s full record.
  * Cursor pagination is asserted from the recorded request, not the DOM.
+ *
+ * WP45 moved the row detail out of its expansion `<tr>` and into the page-level
+ * side sheet, so the first test now opens the drawer instead of counting a third
+ * row — and pins that the table stays one `<tr>` per entry either way.
  */
 
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -24,7 +28,7 @@ const page = (
 describe('Audit', () => {
   beforeEach(() => resetStores());
 
-  it('renders the rows, then the recorded before/after when a row is expanded', async () => {
+  it('renders the rows, then the recorded before/after in the side sheet when a row is opened', async () => {
     const m = mount('/audit', page);
     expect(m.container.querySelector('.skel-rows')).toBeTruthy(); // skeleton until the read lands
     await m.load();
@@ -40,11 +44,15 @@ describe('Audit', () => {
     expect(text(rows[1])).toContain('ada via oidc');
     expect(text(rows[1])).toContain('secret.reveal');
 
-    // Expanding shows what the server recorded — not a client-side diff guess.
+    // Opening a row shows what the server recorded — not a client-side diff guess —
+    // in the side sheet (ux.md's "Drawers over new pages"). The table keeps one <tr>
+    // per entry either way, so the expansion-row count this used to assert is gone.
     click(rows[0].querySelector('button[aria-expanded]') as Element);
-    const after = [...m.container.querySelectorAll<HTMLTableRowElement>('tbody tr')];
-    expect(after.length).toBe(3);
-    const detail = text(after[1]);
+    expect([...m.container.querySelectorAll('tbody tr')].length).toBe(2);
+    const drawer = m.container.querySelector('.drawer') as HTMLElement;
+    expect(drawer).toBeTruthy();
+    expect(drawer.querySelector('h3')?.textContent).toBe('Audit · session.restart');
+    const detail = text(drawer);
     expect(detail).toContain('id aud_1');
     expect(detail).toContain('request req_1');
     expect(detail).toContain('idempotency 3f2a1c9e-0000-4000-8000-000000000001');
@@ -52,6 +60,10 @@ describe('Audit', () => {
     expect(detail).toContain('node: "node-7"'); // before
     expect(detail).toContain('node: "node-3"'); // after
     expect(detail).toContain('cmxweb-web/1.0.0');
+
+    // …and closing it again unmounts the sheet entirely — the drawer's own contract.
+    click(rows[0].querySelector('button[aria-expanded]') as Element);
+    expect(m.container.querySelector('.drawer')).toBeNull();
   });
 
   it('sends the actor and action filters as the query the spec declares', async () => {

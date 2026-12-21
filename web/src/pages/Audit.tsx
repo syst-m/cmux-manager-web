@@ -1,7 +1,10 @@
 /**
  * Audit — the append-only trail. Cursor pagination straight from the API
- * (`nextCursor`), filters by actor and action, and the row expansion shows
- * the before/after the server recorded — not a client diff guess.
+ * (`nextCursor`), filters by actor and action, and a row's before/after opens
+ * in the side sheet — not a client diff guess. The drawer is the audit-detail
+ * of ux.md's "Drawers over new pages": the machine behind the sheet stays
+ * visible so context isn't lost. (WP45 wired `Drawer` here; before this wave
+ * the detail was an inline expansion `<tr>` and the component sat unused.)
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -9,6 +12,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api/client';
 import type { AuditEntry } from '../api/types';
 import { Card, CardHead } from '../components/Card';
+import { Drawer } from '../components/Drawer';
 import { EmptyState, ErrorPanel } from '../components/EmptyState';
 import { SkelRows } from '../components/Skeleton';
 import { initials, relTime } from '../lib/format';
@@ -19,7 +23,9 @@ export function Audit() {
   const [actor, setActor] = useState('');
   const [action, setAction] = useState('');
   const [err, setErr] = useState<Error | null>(null);
-  const [open, setOpen] = useState<string | null>(null);
+  // The open row's key plus its entry — the drawer below renders the detail, so
+  // the table itself stays one <tr> per entry.
+  const [open, setOpen] = useState<{ key: string; entry: AuditEntry } | null>(null);
 
   const load = useCallback(
     async (reset: boolean) => {
@@ -90,7 +96,7 @@ export function Audit() {
                 {entries.map((e, i) => {
                   // `id` is optional in the spec — fall back to a stable composite.
                   const key = e.id ?? `${e.at ?? 'row'}-${i}`;
-                  return <EntryRow key={key} entry={e} open={open === key} onToggle={() => setOpen(open === key ? null : key)} />;
+                  return <EntryRow key={key} entry={e} open={open?.key === key} onToggle={() => setOpen(open?.key === key ? null : { key, entry: e })} />;
                 })}
               </tbody>
             </table>
@@ -104,7 +110,42 @@ export function Audit() {
           )}
         </Card>
       )}
+
+      {/* One drawer for the whole page: the audit-detail of ux.md's "Drawers over
+          new pages". Rendered outside the table so its divs are never <tr> children,
+          and unmounted entirely when no row is open. */}
+      {open && (
+        <Drawer open onClose={() => setOpen(null)} title={`Audit · ${open.entry.action ?? 'entry'}`}>
+          <EntryDetail entry={open.entry} />
+        </Drawer>
+      )}
     </>
+  );
+}
+
+/** What the server recorded for one entry — the sheet's whole body. */
+function EntryDetail({ entry }: { entry: AuditEntry }) {
+  return (
+    <div className="diff">
+      <div className="ctx">
+        id {entry.id}
+        {entry.requestId ? ` · request ${entry.requestId}` : ''}
+        {entry.idempotencyKey ? ` · idempotency ${entry.idempotencyKey}` : ''}
+      </div>
+      {Object.entries(entry.before ?? {}).map(([k, v]) => (
+        <div key={`b-${k}`}>
+          <span className="ctx">{k}: </span>
+          <span className="del">{JSON.stringify(v)}</span>
+        </div>
+      ))}
+      {Object.entries(entry.after ?? {}).map(([k, v]) => (
+        <div key={`a-${k}`}>
+          <span className="ctx">{k}: </span>
+          <span className="add">{JSON.stringify(v)}</span>
+        </div>
+      ))}
+      {entry.userAgent && <div className="ctx">{entry.userAgent}</div>}
+    </div>
   );
 }
 
@@ -129,37 +170,13 @@ function EntryRow({ entry, open, onToggle }: { entry: AuditEntry; open: boolean;
           {entry.sessionId ? <Link to={`/machines/${encodeURIComponent(entry.sessionId)}`}>{entry.sessionId}</Link> : '—'}
         </td>
         <td style={{ textAlign: 'right' }}>
-          <button className="btn btn-sm btn-ghost" onClick={onToggle} aria-expanded={open}>
+          <button className="btn btn-sm btn-ghost" onClick={onToggle} aria-expanded={open} aria-label={`Audit detail for ${entry.action ?? 'entry'}`}>
             {open ? '−' : '+'}
           </button>
         </td>
       </tr>
-      {open && (
-        <tr>
-          <td colSpan={5} style={{ background: 'var(--surface-2)' }}>
-            <div className="diff">
-              <div className="ctx">
-                id {entry.id}
-                {entry.requestId ? ` · request ${entry.requestId}` : ''}
-                {entry.idempotencyKey ? ` · idempotency ${entry.idempotencyKey}` : ''}
-              </div>
-              {Object.entries(entry.before ?? {}).map(([k, v]) => (
-                <div key={`b-${k}`}>
-                  <span className="ctx">{k}: </span>
-                  <span className="del">{JSON.stringify(v)}</span>
-                </div>
-              ))}
-              {Object.entries(entry.after ?? {}).map(([k, v]) => (
-                <div key={`a-${k}`}>
-                  <span className="ctx">{k}: </span>
-                  <span className="add">{JSON.stringify(v)}</span>
-                </div>
-              ))}
-              {entry.userAgent && <div className="ctx">{entry.userAgent}</div>}
-            </div>
-          </td>
-        </tr>
-      )}
+      {/* No expansion row any more: the detail lives in the page-level <Drawer> below
+          the table, so the table keeps exactly one <tr> per entry. */}
     </>
   );
 }
