@@ -554,8 +554,27 @@ and may be the only cover.
 > `${r.ts} stdout ${r.text}` : r.text));``` — the one place e2e's log bytes are shaped, and it
 > always shapes the parseable kind.
 
-**Status: Open** as a coverage note, filed by WP66 while closing F18: the closure is only as good as
-`go test ./internal/api/` can attest.
+**Status: Closed**, by WP70 (wave 24), on the fixture's side. `syntheticLog` brackets the stamped run
+with two records carrying an empty `ts` (`seq=0` and `seq=LOG_LINES+1`), and `logRecords` now
+prefixes only a record that has a stamp to prefix, so an unlabelled record is served bare under
+either `timestamps` value. The entry's own hedge — *"a go-level table test is the current cover and
+may be the only cover"* — is disproved rather than argued: the existing 53 e2e tests still pass with
+the fixture changed, and the two parsers' fallback is now reached from Playwright too.
+
+Those records fall out of any `sinceSeconds` window — `Date.parse('')` is NaN and an undatable line
+cannot be placed in a time window — which is the **stated decision** rather than an inherited side
+effect. The alternative, keeping every undatable line, would model a runtime that keeps lines it
+cannot date, which nothing here has evidence for. The cost is that a leg reading with `since` grades
+only the stamped run, so `05-logs` reads without one.
+
+Two assertions keep them there: a count, and the exact text
+`INFO <container>: heartbeat seq=0` / `seq=25`, spelled out in the spec rather than read from the
+fixture. The second is load-bearing and was found the hard way. A `logRecords` regression to
+always-prefix turns those two into `" stdout INFO …"` — still an empty `ts`, so still counted as
+unlabelled, and both parsers agree about that line either way, so nothing downstream of the fixture
+notices. Only the answer's own text does. The first version of the assertion used
+`/^\S+ (stdout|stderr) /`, which a leading space defeats, and always-prefix survived a full e2e run
+under it before the literals replaced it.
 
 ## 5 · Kube client
 
@@ -787,6 +806,28 @@ on the day it was written.
 
 **Status: Open.** Found by WP62, wave 22, by re-running both greps against `35d5b7f`.
 
+### F49 — `LogRow` renders no `stream`, so F18's stream half is unobservable at e2e
+
+`web/src/components/LogRow.tsx` renders `ts`, a level glyph derived from the text, and `text`.
+Nothing reads `LogLine.stream`. Playwright therefore cannot observe the field, and F18's `stream`
+half stays covered by `TestLogLineParsersAgreeOnOneLine` alone however rich the fixture gets. F39's
+closure moved the `text` and `ts` halves and this is the residue: a one-line diff in `LogRow` would
+expose it, but `web/src/**` was unowned in wave 24, so WP70 reported the diff rather than making it.
+
+**Status: Open**, filed by WP70 (wave 24). Not fixed by it — `web/src/**` is not the package's to
+edit this wave.
+
+### F50 — `web/src/api/types.ts:352` types `stream: 'stdout' | 'stderr'`, admitting no empty value
+
+The server answers `stream: ""` for a line the prefix cut cannot read (`internal/api/dto/dto.go:280-284`
+declare the field with no `omitempty`), so the declared union is one value narrower than the wire.
+Latent for the same reason F49 went unnoticed: nothing reads the field. It becomes live the moment
+F49's rendering lands, and `'stdout' | 'stderr' | ''` is what the DTO actually answers.
+
+**Status: Open**, filed by WP70 (wave 24). Same ownership constraint as F49; the two are fixed
+together or not at all, since widening the union without rendering the field would make the type
+correct and the coverage still absent.
+
 ## 7 · The docs/rendered-artefact pair
 
 The first three entries below are wave 22's own findings, recorded under the wave-22 package's
@@ -864,10 +905,12 @@ F8"*. The status line had stayed *Open* past the fix; WP65 flipped it.
 
 ## 8 · Stale sites the wave-23 fixes exposed
 
-The three entries below are not defects found in the code. They are sites the tree now contradicts —
-two Go docblocks that cite a state WP65's own edits just ended, and one false premise in the
-wave-23 package file itself — recorded so the next reader does not re-derive them. Same treatment as
-F33: the file is not this package's to edit, so the wording travels in WP65's report for the merge
+Seven entries sit below. None is a defect found in the code: each is a site the tree now contradicts —
+Go docblocks citing a state a later wave's own edits ended, false premises in two wave-package files,
+and a test comment describing a divergence WP44 had already removed. The section's count was "three"
+from WP54 through WP68 and then went stale twice over, once by WP69's F44/F45 and once by WP70's
+F48; it is now derived from the headings rather than carried. Same treatment as F33: where the cited
+file is not the finding package's to edit, the wording travels in that package's report for the merge
 to apply.
 
 ### F34 — `sessions.go`'s secret-metadata docblock still says the asking "is in FOLLOW-UPS"
@@ -880,9 +923,14 @@ same frozen state F33's `local.go` comment carried, one step earlier in the chai
 > **Pointed at by** `internal/api/sessions.go:1388` — *"Asking WP31 to name them in §6.1 is in
 > FOLLOW-UPS."*
 
-**Status: Open** — a wording fix, not a defect. `internal/api/sessions.go` is not WP65's to edit;
-suggested wording travels in WP65's report: *"Asking WP31 to name them in §6.1 was in FOLLOW-UPS;
-WP65 named them there"* — past tense and kept as the record, per F33's precedent.
+**Status: Closed**, by WP70 (wave 24). `internal/api/sessions.go:1394-1401` now reads *"Asking
+WP31 to name them in §6.1 was in FOLLOW-UPS; WP65 named them there"* — past tense, kept as the
+record, per F33's precedent for a comment that names the register. The entry's own two citations
+were stale by the same amount and are corrected here: the docblock paragraph is `:1394-1401` and
+the cited sentence `:1399-1400`; the entry said `:1385-1389` and `:1388`, which were correct at
+`f65a1da` and moved when WP66's `driftReport` extraction added eleven lines above them. That is
+this register's own F40 defect class — a citation that was right and went stale — recorded on the
+entry it affects rather than filed as a new one.
 
 ### F35 — `ws.go`'s exec docblock still recites §13.3's old table
 
@@ -896,10 +944,11 @@ answered — both in one sentence.
 > and Terminal.tsx sends them as text … so the handler accepts both and the FOLLOW-UPS records which
 > side should change."*
 
-**Status: Open** — a wording fix, not a defect. `internal/api/ws.go` is WP66's file this wave;
-suggested wording travels in WP65's report: the table now records that keystrokes ride either frame
-type (WP65 closed FOLLOW-UPS F17), and the handler accepts both because the SPA's xterm.js binding
-sends text.
+**Status: Closed**, by WP70 (wave 24). `internal/api/ws.go:518-521` now states that §13.3's table
+records keystrokes riding either frame type (WP65 closed F17) and that the handler accepts both
+because the SPA's xterm.js binding sends text — so neither side has to change, which is the answer
+the docblock's own question was asking for. The reflow takes the docblock from five lines to four,
+which moves `wsParseLogLine`'s parseable-branch return from `:812` to `:811`; F48 cites both.
 
 ### F36 — the wave-23 package calls `login/local` one of "the two routes whose prose already names the header"
 
@@ -996,6 +1045,36 @@ rejected cheaper options were shipping the check alone, which is correct and red
 can merge — or naming `40-monitoring.yaml` in the exemption list, which freezes the very gap this
 entry describes. Proven load-bearing by injection: renaming the §6.6 block's `metadata.name` in
 the doc turns the gate red, naming the unembedded pair.
+
+### F48 — `05-logs.spec.ts` documented a parser divergence WP44 had already removed, and left the
+stream rows' text ungraded because of it
+
+The journey asserted the appended rows' *count* and not their text, and the comment excused it:
+*"They arrive through a different parser. The REST arm's parseLogLine cuts the `<RFC3339> <stream> `
+prefix the subresource emits and puts the message in `text`; ws.go's wsParseLogLine cuts only the
+timestamp, so its `text` still carries the `stdout ` token."* `internal/api/ws.go:795-797` says the
+same thing in the past tense — *"Before WP44 this half cut only the timestamp"* — and the code
+confirms it: `wsParseLogLine`'s parseable branch returns `dto.LogLine{Ts: rfc3339(ts), Stream:
+stream, Text: msg}` (`ws.go:812`, `:811` since WP70), `msg` the message without the token, from the
+same `parseLogLineParts` call the REST arm uses.
+
+A test comment is a claim like any other, and this one cost coverage: it was the stated reason the
+journey left the stream rows' content ungraded, so the two parsers' post-WP44 agreement was graded
+by Go alone.
+
+**Status: Closed**, by WP70 (wave 24), as an upgrade rather than a correction. The paragraph is
+replaced with the current state and the rows are compared as **tiling** — whole copies of the log, an
+exact multiple of the tail's length, reading as that log repeated. Not `===` against
+`slice(lines.length, 2 * lines.length)`: the page's own reconnect (`web/src/pages/Logs.tsx:129-133`,
+three seconds after the socket closes) legitimately appends another copy, and exact equality would
+fail on correct behaviour. Batching is not the overshoot the old comment meant — the 250 ms pump
+window decides *when* rows arrive, not *how many*. Tiling still catches a frame duplicated inside one
+copy. `Text: msg` → `Text: text` kills both the Go table test and the new assertion.
+
+Placed here rather than in section 4 or 6, where the brief put it: the entry's subject is a stale
+citation, which is this section's class, and it is one of four entries WP70 closed in a single
+commit — the other three (F34, F35, F39) are already placed. F39's entry in section 4 carries the
+cross-reference.
 
 ---
 
