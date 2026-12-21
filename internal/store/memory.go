@@ -337,6 +337,9 @@ func AuditDTO(ev logx.AuditEvent) dto.AuditEntry {
 		At:     ev.At,
 		Actor:  dto.AuditActor{ID: ev.Actor, Username: ev.Actor, Via: ev.ActorMode},
 		Action: ev.Action,
+		// WP41 item 4's wire half: the flag was on logx.AuditEvent since WP41 and
+		// dropped here, so GET /audit could not show it.
+		DryRun: ev.DryRun,
 	}
 	if ev.Session != "" {
 		session := ev.Session

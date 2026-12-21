@@ -356,6 +356,16 @@ type ConfigFilesResponse struct {
 	Files     []ConfigFile `json:"files,omitempty"`
 }
 
+type ConfigEnvWriteRequest struct {
+	Value   *string `json:"value"`
+	Message string  `json:"message,omitempty"`
+}
+
+type ConfigFileWriteRequest struct {
+	Content *string `json:"content"`
+	Message string  `json:"message,omitempty"`
+}
+
 type ConfigWriteResult struct {
 	Key                       *string `json:"key,omitempty"`
 	File                      *string `json:"file,omitempty"`
@@ -532,6 +542,7 @@ type AuditActor struct {
 }
 
 type AuditEntry struct {
+	DryRun         bool       `json:"dryRun"`
 	ID             string     `json:"id,omitempty"`
 	At             Timestamp  `json:"at,omitempty"`
 	Actor          AuditActor `json:"actor,omitempty"`

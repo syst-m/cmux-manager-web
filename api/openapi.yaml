@@ -1147,12 +1147,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [value]
-              properties:
-                value: {type: string, description: The new value.}
-                message: {type: string, description: Commit message for the history entry.}
+            schema: {$ref: "#/components/schemas/ConfigEnvWriteRequest"}
       responses:
         "200":
           description: Write result for one env value.
@@ -1202,12 +1197,7 @@ paths:
         required: true
         content:
           application/json:
-            schema:
-              type: object
-              required: [content]
-              properties:
-                content: {type: string, description: Base64-encoded file content.}
-                message: {type: string, description: Commit message for the history entry.}
+            schema: {$ref: "#/components/schemas/ConfigFileWriteRequest"}
       responses:
         "200":
           description: Write result for one file blob.
@@ -2334,7 +2324,7 @@ components:
             type: object
             properties:
               container: {type: string}
-              metric: {type: string, example: container_cpu}
+              metric: {type: string, example: session_cpu}
               points:
                 type: array
                 items:
@@ -2499,6 +2489,30 @@ components:
       properties:
         configMap: {type: string, example: ade-agent-files}
         files: {type: array, items: {$ref: "#/components/schemas/ConfigFile"}}
+    ConfigEnvWriteRequest:
+      type: object
+      description: >-
+        PUT /api/v1/config/env/{key} body (§7.3). `value` is required and nullable:
+        the nullability is what makes the generated field a *string, so a body of
+        `{}` is distinguishable from one that sets the key to the empty string —
+        the difference between a 422 and a 200. WP41 item 2 found the handler's
+        local struct carried that pointer and the schema did not; this component is
+        the schema half of that fix, named so the generator emits it.
+      required: [value]
+      properties:
+        value: {type: ["string", "null"], description: The new value.}
+        message: {type: string, description: Commit message for the history entry.}
+    ConfigFileWriteRequest:
+      type: object
+      description: >-
+        PUT /api/v1/config/files/{name} body (§7.3). Same required-and-nullable
+        argument as ConfigEnvWriteRequest, on `content`: the handler's
+        configFileWriteRequest declares Content *string and the schema said plain
+        string. Base64-encoded, per §7.3.
+      required: [content]
+      properties:
+        content: {type: ["string", "null"], description: Base64-encoded file content.}
+        message: {type: string, description: Commit message for the history entry.}
     ConfigWriteResult:
       type: object
       description: '§7.3 — mcp.json writes return restartRequired; init-copy files return persistsAcrossReplacement: false.'
@@ -2702,7 +2716,18 @@ components:
         via: {type: string, enum: [oidc, local, token, none]}
     AuditEntry:
       type: object
+      # dryRun is required so the generator emits it without `,omitempty`: on a bool
+      # that tag drops `false`, and a client could not tell an executed action from a
+      # field that was never sent. See the note above the two *WriteRequest components.
+      required: [dryRun]
       properties:
+        dryRun:
+          type: boolean
+          description: >-
+            True when the row records a §1.7 dry-run plan rather than an execution —
+            WP41 item 4. The response's X-DryRun header is the source, not the request's
+            ?dryRun parameter: the parameter is the client's wish, the header is what the
+            handler did.
         id: {type: string, example: "10422"}
         at: {$ref: "#/components/schemas/Timestamp"}
         actor: {$ref: "#/components/schemas/AuditActor"}

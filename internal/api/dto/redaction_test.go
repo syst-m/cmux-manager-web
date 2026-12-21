@@ -63,8 +63,10 @@ var allowedSecretFields = map[string]string{
 	"SessionConfig.secretRefs": "§4.8/§12.1: names + fingerprints only",
 
 	// — config-plane material: env values and file blobs are configuration, not credentials —
-	"ConfigEnvResponse.values": "§4.8: the env keys' values — a config projection",
-	"ConfigFile.content":       "§7.3: the file blob, base64 — the config file itself",
+	"ConfigEnvResponse.values":       "§4.8: the env keys' values — a config projection",
+	"ConfigEnvWriteRequest.value":    "§7.3: the env value being written — write-side, the client handing it in; §12 governs the read paths",
+	"ConfigFileWriteRequest.content": "§7.3: the file blob, base64 — write-side, handed in by the caller",
+	"ConfigFile.content":             "§7.3: the file blob, base64 — the config file itself",
 
 	// — observability and object naming —
 	"SessionMetricsResponseSeriesPoints.value": "§4.6/§11: a metric sample — CPU or memory, never a key",

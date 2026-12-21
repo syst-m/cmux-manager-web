@@ -473,6 +473,8 @@ func dtoTypeTable() []dtoEntry {
 		{"ConfigFile", reflect.TypeOf(ConfigFile{})},
 		{"ConfigFileMount", reflect.TypeOf(ConfigFileMount{})},
 		{"ConfigFilesResponse", reflect.TypeOf(ConfigFilesResponse{})},
+		{"ConfigEnvWriteRequest", reflect.TypeOf(ConfigEnvWriteRequest{})},
+		{"ConfigFileWriteRequest", reflect.TypeOf(ConfigFileWriteRequest{})},
 		{"ConfigHistoryResponse", reflect.TypeOf(ConfigHistoryResponse{})},
 		{"ConfigRevision", reflect.TypeOf(ConfigRevision{})},
 		{"ConfigWriteResult", reflect.TypeOf(ConfigWriteResult{})},
