@@ -807,7 +807,7 @@ func (r *Router) handleSessionSecretReveal(w http.ResponseWriter, req *http.Requ
 	})
 	// writeJSON, not writeDTO: §12.3 forbids an ETag on a revealed value, and writeBody would mint one.
 	w.Header().Set("Cache-Control", "no-store")
-	_ = writeJSON(w, http.StatusOK, dto.SecretRevealResponse{
+	_ = writeJSON(w, req, http.StatusOK, dto.SecretRevealResponse{
 		Revealed:   true,
 		Key:        name,
 		Value:      value,
@@ -1424,7 +1424,7 @@ func (r *Router) writeGate(w http.ResponseWriter, req *http.Request, plan dto.Dr
 		})
 		// WP40: the header and the write moved to response.go's writeDryRun —
 		// the declaration in docs/api.md now has one Go implementation behind it.
-		_ = writeDryRun(w, plan)
+		_ = writeDryRun(w, req, plan)
 		return false
 	}
 	if confirmRequired && !strings.EqualFold(req.URL.Query().Get("confirm"), "true") {

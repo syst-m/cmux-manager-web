@@ -204,7 +204,7 @@ func TestWriteDryRunCarriesTheHeaderAndMintsNoETag(t *testing.T) {
 		After:  map[string]any{"session": "sess-wp40", "ttl": "24h"},
 	}
 	rec := httptest.NewRecorder()
-	if err := writeDryRun(rec, plan); err != nil {
+	if err := writeDryRun(rec, httptest.NewRequest(http.MethodPost, "/x", nil), plan); err != nil {
 		t.Fatalf("writeDryRun: %v", err)
 	}
 	if rec.Code != http.StatusOK {
@@ -319,5 +319,123 @@ func TestThe429OnTheWireCarriesRetryAfter(t *testing.T) {
 	}
 	if secs < 1 || secs > 15*60 {
 		t.Errorf("Retry-After = %d, want 1..900 (the 15-minute window in seconds)", secs)
+	}
+}
+
+// ——— WP44: §1.3.1's header on the success path ———
+//
+// Before WP44 the X-Cmxweb-Request-Id header rode on two carriers: the global middleware chain, and
+// WriteError alone. writeJSON and writeBody set nothing, so a 200 — the response §1.3.1 singles out
+// ("so a call that *succeeded* is correlatable with the audit log too") — carried the header only
+// as long as withRequestID ran first, and a handler invoked without the chain answered with no id at
+// all. The two tests below pin the halves the package separates: the wire contract through the full
+// router, and the writers standing on their own underneath it.
+
+// TestSuccessResponsesCarryTheRequestID is the wire-contract pin: every 200 the router answers —
+// the probes, the version, a list read, the OpenAPI bytes — carries X-Cmxweb-Request-Id in the
+// §1.3.1 shape. It does not depend on the writer's own stamp (the middleware would satisfy it), so
+// what it grades is the header never disappearing from the response again, whichever layer loses it.
+func TestSuccessResponsesCarryTheRequestID(t *testing.T) {
+	router, token := newRouterFixture(t)
+	for _, tc := range []struct{ path, tok string }{
+		{"/readyz", ""},
+		{"/api/v1/version", token},
+		{"/api/v1/sessions", token},
+		{"/api/openapi.yaml", token}, // the 401 arm it took under newRouterFixture — the SPA trio is gated here
+	} {
+		rec := doRequest(router, http.MethodGet, tc.path, tc.tok)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d, want 200: %s", tc.path, rec.Code, truncate(rec.Body.String()))
+		}
+		id := rec.Header().Get(HeaderRequestID)
+		if !strings.HasPrefix(id, "req_") || len(id) != 12 {
+			t.Errorf("GET %s: %s = %q, want the minted %s shape", tc.path, HeaderRequestID, id, HeaderRequestID)
+		}
+	}
+}
+
+// TestWritersEchoASuppliedRequestID is the pin underneath the contract: a request that never meets
+// the middleware — §1.3.1 lets a client supply its own id, and RequestID falls back to the request
+// header — handed to each writer directly. The response header can then only come from the writer
+// itself, which is exactly the mutation the pin exists for: delete the Header().Set inside
+// setRequestID and every assertion below loses the echoed id.
+func TestWritersEchoASuppliedRequestID(t *testing.T) {
+	const supplied = "req_deadbeef"
+	newReq := func(path string) *http.Request {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(HeaderRequestID, supplied)
+		return req
+	}
+
+	check := func(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		if got := rec.Header().Get(HeaderRequestID); got != supplied {
+			t.Errorf("%s: %s = %q, want the id the request supplied (%q)", what, HeaderRequestID, got, supplied)
+		}
+	}
+
+	rec := httptest.NewRecorder()
+	_ = writeJSON(rec, newReq("/x"), http.StatusOK, dto.HealthResponse{Status: "ok"})
+	check(t, "writeJSON", rec)
+
+	rec = httptest.NewRecorder()
+	_ = writeBody(rec, newReq("/x"), http.StatusOK, "application/json; charset=utf-8", []byte(`{}`))
+	check(t, "writeBody", rec)
+
+	// The 304 arm: §1.3.1 says a 304 carries the header too, and writeBody stamps before the
+	// If-None-Match branch rather than after it.
+	rec = httptest.NewRecorder()
+	req := newReq("/x")
+	req.Header.Set("If-None-Match", "*")
+	_ = writeBody(rec, req, http.StatusOK, "application/json; charset=utf-8", []byte(`{}`))
+	if rec.Code != http.StatusNotModified {
+		t.Fatalf("writeBody with If-None-Match:* = %d, want 304", rec.Code)
+	}
+	check(t, "writeBody (304)", rec)
+
+	// Through a real handler, still below the middleware chain: handleVersion answers a 200 via
+	// writeDTO → writeBody, and the header must survive that path on its own.
+	router, _ := newRouterFixture(t)
+	rec = httptest.NewRecorder()
+	router.handleVersion(rec, newReq("/api/v1/version"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("direct handleVersion = %d, want 200", rec.Code)
+	}
+	check(t, "handleVersion", rec)
+
+	// And the error writer: WriteError's inline stamp moved into writeJSON's setRequestID call, so
+	// the 50 WriteErrorf sites now carry the header by the same one-line mechanism.
+	rec = httptest.NewRecorder()
+	WriteErrorf(rec, newReq("/x"), http.StatusNotFound, "not_found", "no such thing")
+	check(t, "WriteErrorf", rec)
+}
+
+// TestWriteAuthErrorCarriesASuppliedRequestID is the sibling of the F-10 pin above: there, a
+// request with no id left the body's requestId empty and the test said so on purpose ("this pins
+// the message, not the id"). WP44 makes it possible to pin the id half too — a request that
+// carries one must come back with it in the envelope, not only in the header.
+func TestWriteAuthErrorCarriesASuppliedRequestID(t *testing.T) {
+	const supplied = "req_0abc1234"
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	req.Header.Set(HeaderRequestID, supplied)
+	WriteAuthError(rec, req, errors.New("collector: get https://prometheus:9090/api/v1/query: nope"))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+	var body struct {
+		Error struct {
+			Code      string `json:"code"`
+			RequestID string `json:"requestId"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode 500 body: %v (body %s)", err, rec.Body.String())
+	}
+	if body.Error.RequestID != supplied {
+		t.Errorf("envelope requestId = %q, want the supplied %q", body.Error.RequestID, supplied)
+	}
+	if got := rec.Header().Get(HeaderRequestID); got != supplied {
+		t.Errorf("%s = %q, want the supplied %q — the header and the body carry the same id", HeaderRequestID, got, supplied)
 	}
 }
