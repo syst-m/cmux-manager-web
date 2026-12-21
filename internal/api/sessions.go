@@ -1837,6 +1837,33 @@ func readLogLines(stream io.Reader, tail int64) ([]dto.LogLine, bool, error) {
 	return lines, truncated, nil
 }
 
+// parseLogLineParts splits one kube log line — the "<RFC3339> <stream> <message>" shape the
+// subresource emits with timestamps on — into the three parts dto.LogLine carries. ok is false for a
+// line without a parseable prefix (a container whose log predates the flag, or a truncated first
+// line), which is what lets a caller keep the whole line as the text instead of losing the message
+// to a parse error.
+//
+// WP44: the cut lives once here, shared by both transports. parseLogLine (the REST tail) and
+// wsParseLogLine (the WS stream) used to cut differently — this one dropped the "<stream> " token
+// and that one did not — so the same pod's log rendered one way over REST and another over the
+// WebSocket. §13.2's frame example carries "stream": "stderr", so the stream is read from the line
+// rather than assumed; a line the cut cannot split simply fails.
+func parseLogLineParts(line string) (ts time.Time, stream, text string, ok bool) {
+	stamp, rest, found := strings.Cut(line, " ")
+	if !found {
+		return ts, "", "", false
+	}
+	parsed, err := time.Parse(time.RFC3339, stamp)
+	if err != nil {
+		return ts, "", "", false
+	}
+	stream, text, found = strings.Cut(rest, " ")
+	if !found || (stream != "stdout" && stream != "stderr") {
+		return ts, "", "", false
+	}
+	return parsed, stream, text, true
+}
+
 // parseLogLine splits one kube line into dto.LogLine. With Timestamps=true the subresource prefixes
 // "<RFC3339> <stream> ", and that prefix is the only source for the ts and stream fields the dto requires
 // beside the text; a line without a parseable prefix (a container whose log predates the flag, or a
@@ -1844,21 +1871,11 @@ func readLogLines(stream io.Reader, tail int64) ([]dto.LogLine, bool, error) {
 // error.
 func parseLogLine(raw []byte) dto.LogLine {
 	out := dto.LogLine{Text: string(raw)}
-	tsField, rest, ok := strings.Cut(string(raw), " ")
-	if !ok {
-		return out
+	if ts, stream, text, ok := parseLogLineParts(string(raw)); ok {
+		out.Ts = rfc3339(ts)
+		out.Stream = stream
+		out.Text = text
 	}
-	ts, err := time.Parse(time.RFC3339, tsField)
-	if err != nil {
-		return out
-	}
-	stream, text, ok := strings.Cut(rest, " ")
-	if !ok || (stream != "stdout" && stream != "stderr") {
-		return out
-	}
-	out.Ts = rfc3339(ts)
-	out.Stream = stream
-	out.Text = text
 	return out
 }
 

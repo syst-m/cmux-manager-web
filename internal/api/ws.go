@@ -787,22 +787,26 @@ func (c *wsOnceCloser) Close() error {
 //
 // With timestamps=true the API server prefixes each line with its RFC3339 instant and a space, which
 // is the only way the DTO's `ts` can be truthful; without it the line is stamped with the server's
-// clock. `stream` is always "stdout" for a pods/log read: the runtime merges a container's output
-// before the API serves it, so a log line carries no mark of which fd produced it — the field exists
-// because the REST projection declares it (see the FOLLOW-UPS note).
+// clock. When the prefix parses, `stream` is read from the line — §13.2's frame example carries
+// "stream": "stderr", so the field is a fact about the line, not an assumption — and `text` is the
+// message alone.
+//
+// WP44: the prefix cut is sessions.go's parseLogLineParts, the REST tail's parser, so the two
+// transports render one line the same way. Before WP44 this half cut only the timestamp, so its
+// `text` still carried a leading "stdout " while the REST half's did not — the same pod's log
+// rendered one way over REST and another over the WebSocket (WP43 reported it, and
+// e2e/journeys/05-logs.spec.ts documents the divergence in its own comment). The fallback is the
+// one real difference left between the two parsers: an unparseable line is stamped with the
+// server's clock here and keeps its whole text, where the REST half leaves `ts` empty. When no
+// prefix can be read the stream is unknown, and "stdout" is the documented stand-in — the field
+// exists because the REST projection declares it (see the FOLLOW-UPS note).
 func wsParseLogLine(text string, timestamps bool) dto.LogLine {
 	if timestamps {
-		if stamp, rest, ok := strings.Cut(text, " "); ok && wsIsTimestamp(stamp) {
-			return dto.LogLine{Ts: stamp, Stream: "stdout", Text: rest}
+		if ts, stream, msg, ok := parseLogLineParts(text); ok {
+			return dto.LogLine{Ts: rfc3339(ts), Stream: stream, Text: msg}
 		}
 	}
 	return dto.LogLine{Ts: nowString(), Stream: "stdout", Text: text}
-}
-
-// wsIsTimestamp reports whether s parses as the RFC3339 instant the log prefix carries.
-func wsIsTimestamp(s string) bool {
-	_, err := time.Parse(time.RFC3339, s)
-	return err == nil
 }
 
 // wsLogQuery builds the pods/log request for one container from the connect query string. The REST
