@@ -10,6 +10,7 @@ import type { SessionSummary } from '../api/types';
 import { gib, humanQuantity, parseQuantity, relTime } from '../lib/format';
 import { StatusDot, uiState } from './StatusDot';
 import { Meter } from './Meter';
+import { Chip } from './Chip';
 
 export function MachineCard({ m }: { m: SessionSummary }) {
   const cpuReq = m.resources?.requests?.cpu;
@@ -53,8 +54,11 @@ export function MachineCard({ m }: { m: SessionSummary }) {
         </div>
       </div>
       <div className="mcard-foot">
-        {m.drift && <span className="chip chip-serious" title="Live object differs from the committed spec">drift</span>}
-        <span className="chip">{cpuCores >= 1 ? `${cpuCores} vCPU` : `${Math.round(cpuCores * 1000)}m vCPU`}</span>
+        {/* The chip pair the component was built for (WP45): the card used to hand-write the
+            same `.chip` markup inline. The `⇥ open` link stays a raw `.chip` because a Chip
+            renders a <span> and this one has to be an <a>. */}
+        {m.drift && <Chip tone="serious" title="Live object differs from the committed spec">drift</Chip>}
+        <Chip>{cpuCores >= 1 ? `${cpuCores} vCPU` : `${Math.round(cpuCores * 1000)}m vCPU`}</Chip>
         <span className="spacer" />
         {m.connect?.ssh && (
           <Link to={`/machines/${encodeURIComponent(m.id)}/terminal`} className="chip" style={{ textDecoration: 'none' }}>

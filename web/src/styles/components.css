@@ -315,52 +315,8 @@
   color: var(--ink-2);
 }
 
-/* ─── Segmented bars ────────────────────────────────────────────────────── */
-/* 8px (4px dense), fully rounded, 2px surface gap between segments, no text.
- * The tall variant: 28px max, 4px corners, share printed inside at the
- * leading edge — a block too narrow for its label prints none. */
 
-.segbar {
-  display: flex;
-  gap: 2px;
-  height: 8px;
-  width: 100%;
-  border-radius: var(--r-full);
-  overflow: hidden;
-}
-.segbar.dense { height: 4px; }
-.segbar > i {
-  display: block;
-  height: 100%;
-  background: var(--ink-3);
-}
-.segbar > i:nth-child(1) { background: var(--s1); }
-.segbar > i:nth-child(2) { background: var(--s2); }
-.segbar > i:nth-child(3) { background: var(--s3); }
-.segbar > i:nth-child(4) { background: var(--s4); }
 
-.segbar-tall {
-  display: flex;
-  gap: 2px;
-  width: 100%;
-  max-height: 28px;
-}
-.segbar-tall > i {
-  display: flex;
-  align-items: center;
-  padding-left: var(--s-1);
-  border-radius: var(--r-xs);
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--ink-on-accent);
-  overflow: hidden;
-  white-space: nowrap;
-  background: var(--ink-3);
-}
-.segbar-tall > i:nth-child(1) { background: var(--s1); }
-.segbar-tall > i:nth-child(2) { background: var(--s2); }
-.segbar-tall > i:nth-child(3) { background: var(--s3); }
-.segbar-tall > i:nth-child(4) { background: var(--s4); }
 
 /* ─── Machine cards ─────────────────────────────────────────────────────── */
 
