@@ -75,9 +75,13 @@ data:
         client_secret_file: /etc/cmxweb/auth/oidc-client-secret
 
     prometheus:
-      base_url: http://prometheus-operated.monitoring.svc.cluster.local:9090
-      timeout:  5s
-      cache:    30s
+      base_url:       http://prometheus-operated.monitoring.svc.cluster.local:9090
+      timeout:        5s
+      # Two TTLs: data-flow.md §5's pair, stated as two numbers (WP73 / FOLLOW-UPS F31). `cache`
+      # is the deprecated legacy key — it still sets both wherever cache_instant/cache_range are
+      # absent, and logs a warning on every use.
+      cache_instant:  15s
+      cache_range:    60s
 
     log:
       level:  info      # debug | info | warn | error

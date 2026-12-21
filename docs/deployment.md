@@ -677,9 +677,13 @@ data:
         client_secret_file: /etc/cmxweb/auth/oidc-client-secret
 
     prometheus:
-      base_url: http://prometheus-operated.monitoring.svc.cluster.local:9090
-      timeout:  5s
-      cache:    30s
+      base_url:       http://prometheus-operated.monitoring.svc.cluster.local:9090
+      timeout:        5s
+      # Two TTLs: data-flow.md §5's pair, stated as two numbers (WP73 / FOLLOW-UPS F31). `cache`
+      # is the deprecated legacy key — it still sets both wherever cache_instant/cache_range are
+      # absent, and logs a warning on every use.
+      cache_instant:  15s
+      cache_range:    60s
 
     log:
       level:  info      # debug | info | warn | error
@@ -774,6 +778,16 @@ stringData:
 The freeidp CA is mounted separately from the freeidp repo or a ConfigMap seeded from
 `freeidp-ca.pem`; it is **not** part of this Secret, because it is public material and mixing it
 in makes the Secret's rotation story ("three keys, two of which are secrets") needless.
+
+**The prometheus block's two cache keys are the one precedence pair in the schema** (WP73 closes
+FOLLOW-UPS F31). `cache_instant` and `cache_range` state data-flow.md §5's two TTLs as two numbers
+— the shipped pair being 15s instant / 60s range. `cache` is the **deprecated legacy key**: it
+still sets both TTLs wherever a specific key is absent, so every deploy in the field carrying
+`cache: 30s` upgrades without its value changing, and any use of it logs a deprecation warning at
+startup. Where a specific key **is** stated it wins its own field and `cache` fills the other;
+where all three are absent the collector's own defaults — the 15s/60s pair — stand. The rule is
+documented twice on purpose: here, and in `prometheusConfig`'s docblock in `cmd/cmxweb/config.go`
+(`TestPrometheusCacheSetsBothTTLs` pins all four shapes).
 
 ### 6.4 Deployment
 

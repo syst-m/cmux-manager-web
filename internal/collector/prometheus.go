@@ -45,9 +45,10 @@ const DefaultTimeout = 5 * time.Second
 // DefaultInstantTTL and DefaultRangeTTL are data-flow.md §5's cache row: instant metrics 15s,
 // range metrics 60s keyed by query+window.
 //
-// config.yaml ships a single `prometheus.cache: 30s` for both, which is the disagreement recorded
-// in the WP6 FOLLOW-UPS. The field split keeps the doc's two TTLs expressible; SetCacheTTL is the
-// seam main.go uses when config supplies one value for both.
+// config.yaml ships the pair WP73 (FOLLOW-UPS F31) split the schema for: `prometheus.cache_instant`
+// and `prometheus.cache_range`, one key per query form. The legacy single key `prometheus.cache`
+// still parses — it sets both fields wherever a specific key is absent, and warns on every use —
+// and SetCacheTTL is the seam main.go uses for that one-value-for-both shape.
 const (
 	DefaultInstantTTL = 15 * time.Second
 	DefaultRangeTTL   = 60 * time.Second
@@ -128,8 +129,10 @@ func (c Config) Normalize() Config {
 	return c
 }
 
-// SetCacheTTL sets both cache lifetimes from one value — the shape config.yaml's single
-// `prometheus.cache:` key has, for deployments that would rather state one number than two.
+// SetCacheTTL sets both cache lifetimes from one value — the shape config.yaml's deprecated
+// `prometheus.cache:` key has, for deployments that would rather state one number than two. The
+// split keys (`cache_instant` / `cache_range`) override the fields directly beside this seam, so
+// it stays exactly what its name says: the single-value entry point.
 func (c *Config) SetCacheTTL(ttl time.Duration) {
 	if ttl <= 0 {
 		return

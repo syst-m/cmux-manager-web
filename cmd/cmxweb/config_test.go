@@ -20,6 +20,7 @@ package main
 // a path nobody had configured and failed to start on it.
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -30,6 +31,7 @@ import (
 	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/collector"
 )
 
 // testLogger is the sink the config tests hand authConfig: it takes a *slog.Logger and logs nothing that
@@ -232,38 +234,94 @@ func TestTrustedProxiesLoadFromTheFile(t *testing.T) {
 	}
 }
 
-// TestPrometheusCacheSetsBothTTLs is WP64's F1, the config half. `prometheus.cache` is one published
-// key and collector.Config has two TTL fields; the mapping used to write the parsed value to
-// InstantTTL only, so the range form never saw the operator's number and answered from collector's
-// default while the file said otherwise. The fix routes the value through SetCacheTTL. Both arms
-// matter: a stated value must land in *both* fields (the regression arm — reverting RangeTTL to the
-// collector default fails this one by name), and an unset key must stay unset, because
-// SetCacheTTL's <=0 no-op plus Config.Normalize is what keeps an unconfigured deploy on
-// data-flow.md §5's 15s/60s pair instead of collapsing the range TTL onto the instant default.
-func TestPrometheusCacheSetsBothTTLs(t *testing.T) {
+// collectorFromYAML writes a config file, loads it through loadFile and maps the prometheus block.
+// The capturing logger is the reason this is a helper: the cache arms below assert on the
+// deprecation warning as well as the two TTLs, and testLogger discards.
+func collectorFromYAML(t *testing.T, body string) (collector.Config, string) {
+	t.Helper()
 	dir := t.TempDir()
 	file := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(file, []byte("prometheus:\n  cache: 30s\n"), 0o600); err != nil {
+	if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
 		t.Fatalf("write config file: %v", err)
 	}
 	cfg, err := loadFile(file)
 	if err != nil {
 		t.Fatalf("loadFile: %v", err)
 	}
-	got, err := cfg.collectorConfig(testLogger())
+	var logs bytes.Buffer
+	got, err := cfg.collectorConfig(slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatalf("collectorConfig: %v", err)
 	}
+	return got, logs.String()
+}
+
+// TestPrometheusCacheSetsBothTTLs is WP64's F1, the config half — and WP73's revision of it.
+//
+// WP64's version pinned one shape: `prometheus.cache` is one published key, collector.Config has
+// two TTL fields, and the one value must land in both. The F1 defect it guarded wrote the parsed
+// value to InstantTTL only, so the range form answered from collector's default while the file
+// said otherwise. WP73 (FOLLOW-UPS F31) split the schema into `cache_instant` / `cache_range`,
+// so the test's premise — one value, one shape — changes, and each arm below is kept or added
+// for a stated reason:
+//
+//   - The legacy arm survives: under the split's compat rule (additive with deprecation) a
+//     file stating only `cache: 30s` must still land 30s/30s. It is F1's guarantee, now the
+//     rule's fallback half — a deploy in the field carries exactly this file. It also pins the
+//     warning: the legacy key used without a specific key must still announce itself.
+//   - The split arm is new: two specific keys set two *different* TTLs. Its values are deliberately
+//     distinct from each other and from the 15s/60s defaults, so an arm that collapses one field
+//     onto the other (the exact shape F1 had) or leaks a default in fails by name.
+//   - The mixed arm is new: `cache` with one specific key present. The specific key wins its own
+//     field; the legacy value fills the other. Both directions are pinned, because the precedence
+//     rule is per-field and a parse that applied it to only one field would pass the other arms.
+//   - The unset arm survives: all three keys absent must stay 0, because SetCacheTTL's <=0 no-op
+//     plus Config.Normalize is what keeps an unconfigured deploy on data-flow.md §5's 15s/60s
+//     pair instead of collapsing the range TTL onto the instant default.
+func TestPrometheusCacheSetsBothTTLs(t *testing.T) {
+	// The legacy arm: F1's regression arm under the split. Reverting either TTL to the collector
+	// default, or dropping the fallback so `cache` is ignored when no specific key is stated,
+	// fails this one by name.
+	got, logs := collectorFromYAML(t, "prometheus:\n  cache: 30s\n")
 	if got.InstantTTL != 30*time.Second {
 		t.Errorf("collectorConfig().InstantTTL = %v, want 30s", got.InstantTTL)
 	}
 	if got.RangeTTL != 30*time.Second {
-		t.Errorf("collectorConfig().RangeTTL = %v, want 30s — one `cache` key sets both TTLs; "+
-			"a range-only value is the F1 regression", got.RangeTTL)
+		t.Errorf("collectorConfig().RangeTTL = %v, want 30s — the legacy `cache` key sets both "+
+			"TTLs wherever no specific key is stated; a dropped fallback is the F1 regression",
+			got.RangeTTL)
+	}
+	if !strings.Contains(logs, "deprecated") {
+		t.Errorf("legacy `cache` key logged no deprecation warning:\n%s", logs)
 	}
 
-	// The unset key: a bare config (not defaultConfig(), which seeds `cache: 15s`) parses to 0,
-	// SetCacheTTL no-ops, and Normalize fills collector's own defaults.
+	// The split arm: the two keys are independent. 10s/90s — neither is a default, and the two
+	// differ from each other, so swapping or collapsing the fields cannot hide here.
+	got, logs = collectorFromYAML(t, "prometheus:\n  cache_instant: 10s\n  cache_range: 90s\n")
+	if got.InstantTTL != 10*time.Second {
+		t.Errorf("collectorConfig().InstantTTL = %v, want 10s", got.InstantTTL)
+	}
+	if got.RangeTTL != 90*time.Second {
+		t.Errorf("collectorConfig().RangeTTL = %v, want 90s", got.RangeTTL)
+	}
+	if strings.Contains(logs, "deprecated") {
+		t.Errorf("a cache-instant/cache-range config logged the legacy-key warning:\n%s", logs)
+	}
+
+	// The mixed arm: `cache` present with one specific key. Per-field precedence, both ways.
+	got, _ = collectorFromYAML(t, "prometheus:\n  cache: 30s\n  cache_range: 60s\n")
+	if got.InstantTTL != 30*time.Second || got.RangeTTL != 60*time.Second {
+		t.Errorf("cache: 30s + cache_range: 60s = %v/%v, want 30s/60s — the specific key wins its "+
+			"own field, the legacy value fills the other", got.InstantTTL, got.RangeTTL)
+	}
+	got, _ = collectorFromYAML(t, "prometheus:\n  cache: 30s\n  cache_instant: 10s\n")
+	if got.InstantTTL != 10*time.Second || got.RangeTTL != 30*time.Second {
+		t.Errorf("cache: 30s + cache_instant: 10s = %v/%v, want 10s/30s", got.InstantTTL, got.RangeTTL)
+	}
+
+	// The unset arm: a bare config (defaultConfig() no longer seeds any cache key, and the
+	// struct literal has none either) parses to 0, SetCacheTTL no-ops, and Normalize fills
+	// collector's own defaults.
 	var bare config
 	blank, err := bare.collectorConfig(testLogger())
 	if err != nil {

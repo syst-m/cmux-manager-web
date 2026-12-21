@@ -110,15 +110,25 @@ type authSection struct {
 	} `yaml:"oidc"`
 }
 
-// prometheusConfig is the `prometheus:` block. `cache` is one key in the file and two TTLs in
-// internal/collector (instant and range), because data-flow.md §5 gives the two query forms different
-// lifetimes. The one key reaches both fields through collector.SetCacheTTL — the seam prometheus.go
-// documents for "config supplies one value for both" (WP64 closed FOLLOW-UPS F1); the schema split
-// into separate cache keys is the deferral recorded there as F31.
+// prometheusConfig is the `prometheus:` block. Two query forms — instant and range — get two
+// TTLs in internal/collector, because data-flow.md §5 gives them different lifetimes. Pre-WP73 the
+// file carried one `cache` key that reached both fields through collector.SetCacheTTL (WP64's F1
+// fix); the schema split (FOLLOW-UPS F31) adds `cache_instant` and `cache_range`, one key per
+// query form, and keeps `cache` as the deprecated legacy key.
+//
+// Precedence: `cache_instant` / `cache_range` set their own TTL when present and non-zero;
+// `cache` sets both wherever either is absent — so `cache` alone behaves exactly as it did since
+// WP64; and with all three absent the TTLs stay 0 and collector.Config.Normalize fills
+// data-flow.md §5's 15s/60s pair. Any use of `cache` logs a deprecation warning, which is what
+// gives the old key a documented end-of-life instead of letting a second permanent spelling of
+// the same value quietly persist. The rule is restated in docs/deployment.md §6.3.
 type prometheusConfig struct {
 	BaseURL string `yaml:"base_url"`
 	Timeout string `yaml:"timeout"`
-	Cache   string `yaml:"cache"`
+	// Cache is the deprecated legacy key: one value for both TTLs, warning on every use.
+	Cache        string `yaml:"cache"`
+	CacheInstant string `yaml:"cache_instant"`
+	CacheRange   string `yaml:"cache_range"`
 }
 
 // logSection is the `log:` block — logx.Config's three fields, same names.
@@ -168,9 +178,15 @@ func defaultConfig() config {
 	c.Auth.OIDC.CAFile = oidc.CABundle
 	c.Auth.OIDC.ClientID = "cmux-manager-web"
 
+	// The three cache keys are the one family deliberately left unseeded. Seeding `cache: 15s`
+	// here (the pre-WP73 shape) would fire the deprecation warning on every run that never
+	// stated the key, and seeding the two specific keys would mask the legacy one: a file
+	// stating only `cache: 30s` would parse against a non-empty `cache_instant` and the 30s
+	// would be dropped in silence. Left empty, unset resolves through collector's own
+	// defaults — which are the committed manifest's values — so the missing-file run lands on
+	// data-flow.md §5's 15s/60s either way.
 	c.Prometheus.BaseURL = collector.DefaultConfig().BaseURL
 	c.Prometheus.Timeout = collector.DefaultConfig().Timeout.String()
-	c.Prometheus.Cache = collector.DefaultConfig().InstantTTL.String()
 
 	c.Log.Level = "info"
 	c.Log.Format = "json"
@@ -408,16 +424,31 @@ func (c config) collectorConfig(logger *slog.Logger) (collector.Config, error) {
 	if err != nil {
 		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.timeout: %w", err)
 	}
-	// One published key, two TTL fields. The cache is parsed against 0, not against base.InstantTTL:
-	// an unset (or zero) key must stay unset so SetCacheTTL's own <=0 no-op leaves both fields at
-	// collector's defaults — data-flow.md §5's 15s/60s pair — rather than writing the instant
-	// default into the range TTL of every unconfigured deploy. A stated value lands in both fields
-	// through the seam prometheus.go:49 names for exactly this shape. The hand-built literal this
-	// replaced (WP64 / FOLLOW-UPS F1) wrote the value to InstantTTL only and let the range form
-	// silently keep collector's default: the operator's number never reached the range queries.
-	cache, err := parseDuration(c.Prometheus.Cache, 0)
+	// Three published keys, two TTL fields (WP73 / FOLLOW-UPS F31). All three parse against 0:
+	// an unset (or zero) key stays 0, so the pair the rule leaves unfilled falls through to
+	// collector's defaults — data-flow.md §5's 15s/60s — via SetCacheTTL's <=0 no-op and
+	// Config.Normalize. The legacy `cache` value is applied through SetCacheTTL, the seam
+	// prometheus.go names for "config supplies one value for both" (WP64's F1 fix), and each
+	// stated specific key then overrides its own field. Order matters: the hand-built literal
+	// F1 replaced wrote the value to InstantTTL only and let the range form silently keep
+	// collector's default, so this rule's load-bearing direction — the range value must never
+	// land in the instant field and vice versa — is what TestPrometheusCacheSetsBothTTLs pins.
+	legacy, err := parseDuration(c.Prometheus.Cache, 0)
 	if err != nil {
 		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.cache: %w", err)
+	}
+	instant, err := parseDuration(c.Prometheus.CacheInstant, 0)
+	if err != nil {
+		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.cache_instant: %w", err)
+	}
+	rng, err := parseDuration(c.Prometheus.CacheRange, 0)
+	if err != nil {
+		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.cache_range: %w", err)
+	}
+	if c.Prometheus.Cache != "" {
+		logger.Warn("prometheus.cache is deprecated; state prometheus.cache_instant and "+
+			"prometheus.cache_range instead — `cache` still sets both TTLs wherever the "+
+			"specific keys are absent", "value", c.Prometheus.Cache)
 	}
 	cfg := collector.Config{
 		BaseURL:   c.Prometheus.BaseURL,
@@ -426,7 +457,13 @@ func (c config) collectorConfig(logger *slog.Logger) (collector.Config, error) {
 		Allowlist: base.Allowlist,
 		Logger:    logger,
 	}
-	cfg.SetCacheTTL(cache)
+	cfg.SetCacheTTL(legacy)
+	if instant > 0 {
+		cfg.InstantTTL = instant
+	}
+	if rng > 0 {
+		cfg.RangeTTL = rng
+	}
 	return cfg, nil
 }
 
