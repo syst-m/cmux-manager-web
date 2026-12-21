@@ -109,6 +109,18 @@ func (c Config) RESTConfig() (*rest.Config, error) {
 		if err != nil {
 			return nil, fmt.Errorf("kube: kubeconfig %s: %w", c.Kubeconfig, err)
 		}
+		// An empty Host is never a legitimate answer here. The two sibling branches say so for free:
+		// the API branch takes the host from the value that selected it, the in-cluster branch builds
+		// one, and this is the only branch that derives the address from a file whose contents it does
+		// not inspect. A document that parses as YAML but is not a kubeconfig has no clusters, no
+		// contexts and no authinfos, and BuildConfigFromFlags reports that as an empty config rather
+		// than as a parse failure — so an empty Host means the file named a client with no address,
+		// which is a process that started happily and points nowhere.
+		//
+		// The message names the file and never its contents: a kubeconfig carries credentials.
+		if cfg.Host == "" {
+			return nil, fmt.Errorf("kube: kubeconfig %s: no cluster for the current context", c.Kubeconfig)
+		}
 		cfg.QPS, cfg.Burst = defaultQPS, defaultBurst
 		return cfg, nil
 	case c.API != "":
