@@ -100,9 +100,9 @@ document itself had never been written.
 ## Status
 
 **M3 in progress.** M0–M2 are closed and every gate passes on `main`: `go test ./...` green across
-14 packages, `make lint` green, `make dist-check` green, and `make e2e` at 47 Playwright tests
-passing. The web suite is 288 vitest tests across 38 files; Go coverage is 82.4%, both re-measured
-on the merged tree and tabulated in [docs/testing/matrix.md](docs/testing/matrix.md).
+14 packages, `make lint` green, `make dist-check` green, and `make e2e` at 51 Playwright tests
+passing. The web suite is 288 vitest tests across 38 files — the Playwright and vitest figures
+re-measured by WP55 — and Go coverage is 82.4%, tabulated in [docs/testing/matrix.md](docs/testing/matrix.md).
 
 The app is deployed to the `ade-sandbox` namespace and serving at `https://10.10.111.144/`. Login
 is the one thing that does not work end-to-end yet: freeidp has no `cmux-manager-web` client row,

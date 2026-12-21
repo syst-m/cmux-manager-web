@@ -13,7 +13,7 @@
  *
  * Mirrored derivations (each citation names the source this file reproduces):
  *   runtime        api/sessions.go podRuntime      — image repo name first ("cmux"/"orca"), label as fallback
- *   state          api/sessions.go podState        — lowercase status.phase
+ *   state          api/sessions.go podState        — deletionTimestamp → cmux.io/NeedsInput condition → lowercase status.phase
  *   ready          api/sessions.go podReady        — AND over status.containerStatuses[].ready
  *   restarts       api/sessions.go (summary)       — sum of containerStatuses[].restartCount
  *   resources      api/sessions.go (summary)       — spec.containers[0].resources, verbatim
@@ -75,6 +75,7 @@ export interface ObjectMeta {
   uid?: string;
   resourceVersion?: string;
   creationTimestamp?: string;
+  deletionTimestamp?: string;
   labels?: Record<string, string>;
   annotations?: Record<string, string>;
   ownerReferences?: OwnerRef[];
@@ -176,6 +177,10 @@ export const CONFIG_MAP_FILES = 'ade-agent-files';
 const CMUX_SSH_PORT = 2222;
 const ORCA_WS_PORT = 6768;
 
+// api/sessions.go's needsInputCondition, matched exactly as the Go does — never by substring, so an
+// `orca.io/NeedsInput` or a suffixed variant is a different condition (WP52).
+const NEEDS_INPUT_CONDITION = 'cmux.io/NeedsInput';
+
 // ——— the api/sessions.go projections, in TypeScript ————————————————————————————————————————
 
 /** podRuntime: the image's repo name is the discriminator, the label is the fallback. */
@@ -191,8 +196,21 @@ export function runtimeOf(pod: Pod): string {
   return '';
 }
 
-/** podState: lowercase phase. */
+/**
+ * podState: three sources in a fixed order, mirroring internal/api/sessions.go's podState() —
+ * `terminating` for a pod carrying a deletion timestamp; `needs` when the pod carries the
+ * cmux.io/NeedsInput condition with status "True" (the literal the Go compares against
+ * corev1.ConditionTrue); else the lowercased phase. The order is the mirror's whole payload: the
+ * deletion check comes first because a terminating pod needs input from nobody, and the condition
+ * comes before the phase because the newer claim wins — a Failed pod whose agent was blocked on a
+ * prompt reads `needs`. `needs` is not gated on readiness. WP55 moved this from "lowercase phase"
+ * to the full mirror; until the fixture carried the condition the two arms were indistinguishable.
+ */
 export function stateOf(pod: Pod): string {
+  if (pod.metadata.deletionTimestamp != null) return 'terminating';
+  for (const cond of pod.status.conditions ?? []) {
+    if (cond.type === NEEDS_INPUT_CONDITION && cond.status === 'True') return 'needs';
+  }
   return pod.status.phase.toLowerCase();
 }
 
@@ -515,10 +533,11 @@ export function machine(id: string): MachineExpectation {
 
 /**
  * The Overview "Needs input" tile. The app counts `state === 'needs'` (state/app.ts
- * attentionItems), a state the k8s-backed API never emits — its states are pod phases — so the
- * correct number against these fixtures is 0 while the vitest fixtures produce a non-zero count.
- * The spec asserts this derived value rather than a literal so the number carries its reason; the
- * divergence itself is recorded as a gap in docs/testing/matrix.md.
+ * attentionItems), and a pod projects to `needs` only through the cmux.io/NeedsInput condition —
+ * the fixture cluster carries it on exactly one pod (cmux-web-1, added by WP55 to close G1), so the
+ * correct number against these fixtures is 1. The spec asserts this derived value rather than a
+ * literal so the number carries its reason; if the fixture moves the condition, every assertion
+ * keyed to it moves with the file.
  */
 export const attentionCount = pods.filter((p) => stateOf(p) === 'needs').length;
 

@@ -16,7 +16,13 @@
     "Secret data values are base64, because that is how JSON encodes Go's map[string][]byte. The",
     "cmxweb-admin Secret is what makes the login journey work: cmd/cmxweb/main.go seeds the bearer",
     "token store and the local users from it (WP8's fix), so admin / e2e-fixture-password authenticates",
-    "against the real binary rather than a mocked client."
+    "against the real binary rather than a mocked client.",
+    "",
+    "cmux-web-1 carries one condition beyond the Kubernetes set: cmux.io/NeedsInput: True, the exact",
+    "type/status internal/api/sessions.go's podState() reads (WP52's needsInputCondition). It makes the",
+    "pod project to state \"needs\" — the fixture half of gap G1, closed by WP55. e2e/lib/fixtures.ts's",
+    "stateOf() mirrors the same precedence (deletionTimestamp, then the condition, then the lowercase",
+    "phase), and 11-attention's populated inbox rests on this one pod."
   ],
 
   "namespace": "ade-sandbox",
@@ -134,7 +140,8 @@
         "hostIP": "10.10.111.139",
         "startTime": "2026-12-16T11:40:03Z",
         "conditions": [
-          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-16T11:40:09Z" }
+          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-16T11:40:09Z" },
+          { "type": "cmux.io/NeedsInput", "status": "True", "lastTransitionTime": "2026-12-16T11:41:00Z" }
         ],
         "containerStatuses": [
           {
