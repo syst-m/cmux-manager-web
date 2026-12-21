@@ -112,6 +112,12 @@ interface Expectation {
   idem: boolean;
   /** the spec declares `?dryRun` for this operation (§1.7) */
   dry: boolean;
+  /**
+   * the spec declares `?confirm` for this operation (§4.7) — the confirmed half of a gated write.
+   * True on the 13 writes the spec marks with `components.parameters.Confirm`; `login/local` and
+   * `:reveal` are writes but ungated, so they pin false.
+   */
+  confirm: boolean;
   /** a method that never fetches (a URL builder / a browser navigation) */
   noFetch?: boolean;
   /**
@@ -129,66 +135,66 @@ interface Expectation {
  */
 const EXPECT: Expectation[] = [
   // §3 rows 1–2: the probes, and their /api/v1 mirrors.
-  { method: 'healthz', verb: 'GET', specPath: '/healthz', path: '/healthz', ts: 'HealthResponse', idem: false, dry: false },
-  { method: 'healthzMirror', verb: 'GET', specPath: '/api/v1/healthz', path: '/api/v1/healthz', ts: 'HealthResponse', idem: false, dry: false },
-  { method: 'readyz', verb: 'GET', specPath: '/readyz', path: '/readyz', ts: 'HealthResponse', idem: false, dry: false },
-  { method: 'readyzMirror', verb: 'GET', specPath: '/api/v1/readyz', path: '/api/v1/readyz', ts: 'HealthResponse', idem: false, dry: false },
+  { method: 'healthz', verb: 'GET', specPath: '/healthz', path: '/healthz', ts: 'HealthResponse', idem: false, dry: false, confirm: false },
+  { method: 'healthzMirror', verb: 'GET', specPath: '/api/v1/healthz', path: '/api/v1/healthz', ts: 'HealthResponse', idem: false, dry: false, confirm: false },
+  { method: 'readyz', verb: 'GET', specPath: '/readyz', path: '/readyz', ts: 'HealthResponse', idem: false, dry: false, confirm: false },
+  { method: 'readyzMirror', verb: 'GET', specPath: '/api/v1/readyz', path: '/api/v1/readyz', ts: 'HealthResponse', idem: false, dry: false, confirm: false },
   // §3 row 3: the one non-JSON endpoint.
-  { method: 'metrics', verb: 'GET', specPath: '/metrics', path: '/metrics', ts: 'string', idem: false, dry: false },
+  { method: 'metrics', verb: 'GET', specPath: '/metrics', path: '/metrics', ts: 'string', idem: false, dry: false, confirm: false },
   // §2: the OIDC entry point is a 302 the browser follows, and the callback is
   // consumed by the redirect chain — neither is fetchable from the SPA.
-  { method: 'loginUrl', verb: 'GET', specPath: '/login', path: '/login', ts: 'string', idem: false, dry: false, noFetch: true },
-  { method: 'loginLocal', verb: 'POST', specPath: '/api/v1/login/local', path: '/api/v1/login/local', ts: 'LoginResult', idem: false, dry: false, noCsrf: true },
+  { method: 'loginUrl', verb: 'GET', specPath: '/login', path: '/login', ts: 'string', idem: false, dry: false, confirm: false, noFetch: true },
+  { method: 'loginLocal', verb: 'POST', specPath: '/api/v1/login/local', path: '/api/v1/login/local', ts: 'LoginResult', idem: false, dry: false, confirm: false, noCsrf: true },
   // §2.7, index row 39: whoami. WP8 added `GET /api/v1/me` to openapi.yaml,
   // so the B1 tripwire this row used to assert is gone and the row is normal.
-  { method: 'me', verb: 'GET', specPath: '/api/v1/me', path: '/api/v1/me', ts: 'User', idem: false, dry: false },
+  { method: 'me', verb: 'GET', specPath: '/api/v1/me', path: '/api/v1/me', ts: 'User', idem: false, dry: false, confirm: false },
   // §3 row 4.
-  { method: 'version', verb: 'GET', specPath: '/api/v1/version', path: '/api/v1/version', ts: 'VersionInfo', idem: false, dry: false },
+  { method: 'version', verb: 'GET', specPath: '/api/v1/version', path: '/api/v1/version', ts: 'VersionInfo', idem: false, dry: false, confirm: false },
   // §4 rows 5–14.
-  { method: 'listSessions', verb: 'GET', specPath: '/api/v1/sessions', path: '/api/v1/sessions', ts: 'SessionList', idem: false, dry: false },
-  { method: 'getSession', verb: 'GET', specPath: '/api/v1/sessions/{id}', path: `/api/v1/sessions/${S}`, ts: 'SessionDetail', idem: false, dry: false },
-  { method: 'sessionEvents', verb: 'GET', specPath: '/api/v1/sessions/{id}/events', path: `/api/v1/sessions/${S}/events`, ts: 'EventList', idem: false, dry: false },
-  { method: 'sessionContainers', verb: 'GET', specPath: '/api/v1/sessions/{id}/containers', path: `/api/v1/sessions/${S}/containers`, ts: 'ContainerStatusResponse', idem: false, dry: false },
-  { method: 'sessionStats', verb: 'GET', specPath: '/api/v1/sessions/{id}/stats', path: `/api/v1/sessions/${S}/stats`, ts: 'SessionStats', idem: false, dry: false },
-  { method: 'sessionMetrics', verb: 'GET', specPath: '/api/v1/sessions/{id}/metrics', path: `/api/v1/sessions/${S}/metrics`, ts: 'SessionMetrics', idem: false, dry: false },
-  { method: 'sessionConnect', verb: 'GET', specPath: '/api/v1/sessions/{id}/connect', path: `/api/v1/sessions/${S}/connect`, ts: 'ConnectInfo', idem: false, dry: false },
-  { method: 'sessionDrift', verb: 'GET', specPath: '/api/v1/sessions/{id}/drift', path: `/api/v1/sessions/${S}/drift`, ts: 'DriftReport', idem: false, dry: false },
-  { method: 'sessionConfig', verb: 'GET', specPath: '/api/v1/sessions/{id}/config', path: `/api/v1/sessions/${S}/config`, ts: 'SessionConfig', idem: false, dry: false },
-  { method: 'sessionLogs', verb: 'GET', specPath: '/api/v1/sessions/{id}/logs', path: `/api/v1/sessions/${S}/logs`, ts: 'LogPage', idem: false, dry: false },
+  { method: 'listSessions', verb: 'GET', specPath: '/api/v1/sessions', path: '/api/v1/sessions', ts: 'SessionList', idem: false, dry: false, confirm: false },
+  { method: 'getSession', verb: 'GET', specPath: '/api/v1/sessions/{id}', path: `/api/v1/sessions/${S}`, ts: 'SessionDetail', idem: false, dry: false, confirm: false },
+  { method: 'sessionEvents', verb: 'GET', specPath: '/api/v1/sessions/{id}/events', path: `/api/v1/sessions/${S}/events`, ts: 'EventList', idem: false, dry: false, confirm: false },
+  { method: 'sessionContainers', verb: 'GET', specPath: '/api/v1/sessions/{id}/containers', path: `/api/v1/sessions/${S}/containers`, ts: 'ContainerStatusResponse', idem: false, dry: false, confirm: false },
+  { method: 'sessionStats', verb: 'GET', specPath: '/api/v1/sessions/{id}/stats', path: `/api/v1/sessions/${S}/stats`, ts: 'SessionStats', idem: false, dry: false, confirm: false },
+  { method: 'sessionMetrics', verb: 'GET', specPath: '/api/v1/sessions/{id}/metrics', path: `/api/v1/sessions/${S}/metrics`, ts: 'SessionMetrics', idem: false, dry: false, confirm: false },
+  { method: 'sessionConnect', verb: 'GET', specPath: '/api/v1/sessions/{id}/connect', path: `/api/v1/sessions/${S}/connect`, ts: 'ConnectInfo', idem: false, dry: false, confirm: false },
+  { method: 'sessionDrift', verb: 'GET', specPath: '/api/v1/sessions/{id}/drift', path: `/api/v1/sessions/${S}/drift`, ts: 'DriftReport', idem: false, dry: false, confirm: false },
+  { method: 'sessionConfig', verb: 'GET', specPath: '/api/v1/sessions/{id}/config', path: `/api/v1/sessions/${S}/config`, ts: 'SessionConfig', idem: false, dry: false, confirm: false },
+  { method: 'sessionLogs', verb: 'GET', specPath: '/api/v1/sessions/{id}/logs', path: `/api/v1/sessions/${S}/logs`, ts: 'LogPage', idem: false, dry: false, confirm: false },
   // §4.7 rows 15–17 — every one answers `anyOf SessionActionResult | DryRunResponse`.
-  { method: 'restart', verb: 'POST', specPath: '/api/v1/sessions/{id}/restart', path: `/api/v1/sessions/${S}/restart`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true },
-  { method: 'rollout', verb: 'POST', specPath: '/api/v1/sessions/{id}/rollout', path: `/api/v1/sessions/${S}/rollout`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true },
-  { method: 'scale', verb: 'POST', specPath: '/api/v1/sessions/{id}/scale', path: `/api/v1/sessions/${S}/scale`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true },
+  { method: 'restart', verb: 'POST', specPath: '/api/v1/sessions/{id}/restart', path: `/api/v1/sessions/${S}/restart`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
+  { method: 'rollout', verb: 'POST', specPath: '/api/v1/sessions/{id}/rollout', path: `/api/v1/sessions/${S}/rollout`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
+  { method: 'scale', verb: 'POST', specPath: '/api/v1/sessions/{id}/scale', path: `/api/v1/sessions/${S}/scale`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
   // §6 rows 18–20.
-  { method: 'sessionKeys', verb: 'GET', specPath: '/api/v1/sessions/{id}/keys', path: `/api/v1/sessions/${S}/keys`, ts: 'KeysList', idem: false, dry: false },
-  { method: 'replaceAuthorizedKey', verb: 'PUT', specPath: '/api/v1/sessions/{id}/keys/authorized', path: `/api/v1/sessions/${S}/keys/authorized`, ts: 'WriteResult<AuthorizedKeyResult>', idem: true, dry: true },
-  { method: 'regenerateHostKey', verb: 'POST', specPath: '/api/v1/sessions/{id}/keys/host:regenerate', path: `/api/v1/sessions/${S}/keys/host:regenerate`, ts: 'WriteResult<HostKeyRegenerateResult>', idem: true, dry: true },
+  { method: 'sessionKeys', verb: 'GET', specPath: '/api/v1/sessions/{id}/keys', path: `/api/v1/sessions/${S}/keys`, ts: 'KeysList', idem: false, dry: false, confirm: false },
+  { method: 'replaceAuthorizedKey', verb: 'PUT', specPath: '/api/v1/sessions/{id}/keys/authorized', path: `/api/v1/sessions/${S}/keys/authorized`, ts: 'WriteResult<AuthorizedKeyResult>', idem: true, dry: true, confirm: true },
+  { method: 'regenerateHostKey', verb: 'POST', specPath: '/api/v1/sessions/{id}/keys/host:regenerate', path: `/api/v1/sessions/${S}/keys/host:regenerate`, ts: 'WriteResult<HostKeyRegenerateResult>', idem: true, dry: true, confirm: true },
   // §7 rows 21–25.
-  { method: 'configEnv', verb: 'GET', specPath: '/api/v1/config/env', path: '/api/v1/config/env', ts: 'ConfigEnv', idem: false, dry: false },
-  { method: 'configFiles', verb: 'GET', specPath: '/api/v1/config/files', path: '/api/v1/config/files', ts: 'ConfigFilesWithEtag', idem: false, dry: false },
-  { method: 'configHistory', verb: 'GET', specPath: '/api/v1/config/history', path: '/api/v1/config/history', ts: 'ConfigHistoryResponse', idem: false, dry: false },
-  { method: 'configHistoryDiff', verb: 'GET', specPath: '/api/v1/config/history/{revId}/diff', path: `/api/v1/config/history/${REV}/diff`, ts: 'ConfigDiffResponse', idem: false, dry: false },
-  { method: 'putConfigEnv', verb: 'PUT', specPath: '/api/v1/config/env/{key}', path: `/api/v1/config/env/${KEY}`, ts: 'WriteResult<ConfigWriteResult>', idem: true, dry: true },
-  { method: 'putConfigFile', verb: 'PUT', specPath: '/api/v1/config/files/{name}', path: `/api/v1/config/files/${FILE}`, ts: 'WriteResult<ConfigWriteResult>', idem: true, dry: true },
+  { method: 'configEnv', verb: 'GET', specPath: '/api/v1/config/env', path: '/api/v1/config/env', ts: 'ConfigEnv', idem: false, dry: false, confirm: false },
+  { method: 'configFiles', verb: 'GET', specPath: '/api/v1/config/files', path: '/api/v1/config/files', ts: 'ConfigFilesWithEtag', idem: false, dry: false, confirm: false },
+  { method: 'configHistory', verb: 'GET', specPath: '/api/v1/config/history', path: '/api/v1/config/history', ts: 'ConfigHistoryResponse', idem: false, dry: false, confirm: false },
+  { method: 'configHistoryDiff', verb: 'GET', specPath: '/api/v1/config/history/{revId}/diff', path: `/api/v1/config/history/${REV}/diff`, ts: 'ConfigDiffResponse', idem: false, dry: false, confirm: false },
+  { method: 'putConfigEnv', verb: 'PUT', specPath: '/api/v1/config/env/{key}', path: `/api/v1/config/env/${KEY}`, ts: 'WriteResult<ConfigWriteResult>', idem: true, dry: true, confirm: true },
+  { method: 'putConfigFile', verb: 'PUT', specPath: '/api/v1/config/files/{name}', path: `/api/v1/config/files/${FILE}`, ts: 'WriteResult<ConfigWriteResult>', idem: true, dry: true, confirm: true },
   // §8 rows 26–29 — the lease group the pre-WP7 client was missing entirely.
-  { method: 'issueSessionLease', verb: 'POST', specPath: '/api/v1/sessions/{id}/leases', path: `/api/v1/sessions/${S}/leases`, ts: 'WriteResult<LeaseWithToken>', idem: true, dry: true },
-  { method: 'sessionLeases', verb: 'GET', specPath: '/api/v1/sessions/{id}/leases', path: `/api/v1/sessions/${S}/leases`, ts: 'LeaseListResponse', idem: false, dry: false },
-  { method: 'revokeLease', verb: 'POST', specPath: '/api/v1/leases/{leaseId}:revoke', path: `/api/v1/leases/${LEASE}:revoke`, ts: 'WriteResult<Lease>', idem: true, dry: true },
-  { method: 'rotateLease', verb: 'POST', specPath: '/api/v1/leases/{leaseId}:rotate', path: `/api/v1/leases/${LEASE}:rotate`, ts: 'WriteResult<LeaseWithToken>', idem: true, dry: true },
+  { method: 'issueSessionLease', verb: 'POST', specPath: '/api/v1/sessions/{id}/leases', path: `/api/v1/sessions/${S}/leases`, ts: 'WriteResult<LeaseWithToken>', idem: true, dry: true, confirm: true },
+  { method: 'sessionLeases', verb: 'GET', specPath: '/api/v1/sessions/{id}/leases', path: `/api/v1/sessions/${S}/leases`, ts: 'LeaseListResponse', idem: false, dry: false, confirm: false },
+  { method: 'revokeLease', verb: 'POST', specPath: '/api/v1/leases/{leaseId}:revoke', path: `/api/v1/leases/${LEASE}:revoke`, ts: 'WriteResult<Lease>', idem: true, dry: true, confirm: true },
+  { method: 'rotateLease', verb: 'POST', specPath: '/api/v1/leases/{leaseId}:rotate', path: `/api/v1/leases/${LEASE}:rotate`, ts: 'WriteResult<LeaseWithToken>', idem: true, dry: true, confirm: true },
   // §9 rows 30–32.
-  { method: 'listUsers', verb: 'GET', specPath: '/api/v1/users', path: '/api/v1/users', ts: 'UserListResponse', idem: false, dry: false },
-  { method: 'putUserRole', verb: 'PUT', specPath: '/api/v1/users/{id}/role', path: `/api/v1/users/${USER}/role`, ts: 'WriteResult<User>', idem: true, dry: true },
-  { method: 'listUserTokens', verb: 'GET', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'TokenListResponse', idem: false, dry: false },
-  { method: 'createUserToken', verb: 'POST', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'WriteResult<TokenCreateResult>', idem: true, dry: true },
-  { method: 'deleteUserToken', verb: 'DELETE', specPath: '/api/v1/users/{id}/tokens/{tokenId}', path: `/api/v1/users/${USER}/tokens/${TOK}`, ts: 'WriteResult<void>', idem: true, dry: true },
+  { method: 'listUsers', verb: 'GET', specPath: '/api/v1/users', path: '/api/v1/users', ts: 'UserListResponse', idem: false, dry: false, confirm: false },
+  { method: 'putUserRole', verb: 'PUT', specPath: '/api/v1/users/{id}/role', path: `/api/v1/users/${USER}/role`, ts: 'WriteResult<User>', idem: true, dry: true, confirm: true },
+  { method: 'listUserTokens', verb: 'GET', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'TokenListResponse', idem: false, dry: false, confirm: false },
+  { method: 'createUserToken', verb: 'POST', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'WriteResult<TokenCreateResult>', idem: true, dry: true, confirm: true },
+  { method: 'deleteUserToken', verb: 'DELETE', specPath: '/api/v1/users/{id}/tokens/{tokenId}', path: `/api/v1/users/${USER}/tokens/${TOK}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
   // §10 row 33, §11 row 34, §12 row 35.
-  { method: 'audit', verb: 'GET', specPath: '/api/v1/audit', path: '/api/v1/audit', ts: 'AuditListResponse', idem: false, dry: false },
-  { method: 'query', verb: 'GET', specPath: '/api/v1/query', path: '/api/v1/query', ts: 'QueryResult', idem: false, dry: false },
-  { method: 'queryRange', verb: 'GET', specPath: '/api/v1/query_range', path: '/api/v1/query_range', ts: 'QueryResult', idem: false, dry: false },
+  { method: 'audit', verb: 'GET', specPath: '/api/v1/audit', path: '/api/v1/audit', ts: 'AuditListResponse', idem: false, dry: false, confirm: false },
+  { method: 'query', verb: 'GET', specPath: '/api/v1/query', path: '/api/v1/query', ts: 'QueryResult', idem: false, dry: false, confirm: false },
+  { method: 'queryRange', verb: 'GET', specPath: '/api/v1/query_range', path: '/api/v1/query_range', ts: 'QueryResult', idem: false, dry: false, confirm: false },
   // The audited reveal: `X-Cmxweb` yes, `Idempotency-Key` no, `dryRun` no (§12).
-  { method: 'revealSecret', verb: 'POST', specPath: `/api/v1/sessions/{id}/secrets/{key}:reveal`, path: `/api/v1/sessions/${S}/secrets/${SECRET}:reveal`, ts: 'RevealResult', idem: false, dry: false },
+  { method: 'revealSecret', verb: 'POST', specPath: `/api/v1/sessions/{id}/secrets/{key}:reveal`, path: `/api/v1/sessions/${S}/secrets/${SECRET}:reveal`, ts: 'RevealResult', idem: false, dry: false, confirm: false },
   // §13 rows 36–38 — upgrade URLs, not fetches.
-  { method: 'wsUrl', verb: 'GET', specPath: '/api/v1/ws/live', path: '/api/v1/ws/live', ts: 'string', idem: false, dry: false, noFetch: true },
+  { method: 'wsUrl', verb: 'GET', specPath: '/api/v1/ws/live', path: '/api/v1/ws/live', ts: 'string', idem: false, dry: false, confirm: false, noFetch: true },
 ];
 
 /** Every method of `api`, invoked with the fixture arguments. */
@@ -276,9 +282,12 @@ describe('api/client.ts against api/openapi.yaml', () => {
         expect(fromClient, `${e.method}: client says ${e.ts}, spec says ${declared}`).toEqual(fromSpec);
       }
 
-      // §1.7 — the key and the dry-run flag exist on exactly the operations that declare them.
+      // §1.7 — the key and the dry-run flag exist on exactly the operations that declare them,
+      // and §4.7's `confirm` on exactly the 13 gated writes — a row that lies about its own
+      // operation fails here (WP40 declared the parameter so this column could grade).
       expect(hasParam(e.specPath, e.verb, 'Idempotency-Key'), `${e.method} Idempotency-Key`).toBe(e.idem);
       expect(hasParam(e.specPath, e.verb, 'dryRun'), `${e.method} dryRun`).toBe(e.dry);
+      expect(hasParam(e.specPath, e.verb, 'confirm'), `${e.method} confirm`).toBe(e.confirm);
       if (e.verb !== 'GET') {
         expect(hasParam(e.specPath, e.verb, 'X-Cmxweb'), `${e.method} X-Cmxweb`).toBe(!e.noCsrf);
       }

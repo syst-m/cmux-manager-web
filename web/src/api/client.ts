@@ -1,6 +1,7 @@
 /**
  * The typed API client — one method per row of api/openapi.yaml's path catalog
- * (the spec's 46 paths / 48 operations, and the §3 index's 39 rows). Every method spells its URL
+ * (the spec's 49 paths / 51 operations — 46 / 48 before WP40 declared the three routes it
+ * omitted and `confirm` — and the §3 index's 39 rows). Every method spells its URL
  * out in full, so this file is readable as the endpoint index M3's Go handlers
  * are built against: method → URL → params → response type.
  *
