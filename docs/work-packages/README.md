@@ -618,6 +618,28 @@ option viable at all, so the two are sequenced rather than concurrent.
 (Go-only, and `make e2e` would grade a `web/dist` it does not change). Wave 16's single-port
 allocation table is the reason this wave states the pair explicitly instead of the port.
 
+**Closed.** Both packages merged: WP56 via `d8403e6` (tip `5bc1396`), then WP55 via `83930e3`
+(tip `5605e3f`). The gate was run on the merged tree rather than inherited from the branches —
+`go test ./...` exit 0 across the 12 packages that have tests, `make lint` exit 0 with
+`0 issues.`, `E2E_PORT=8147 make e2e` exit 0 with `51 passed (25.4s)`, `make dist-check` exit 0
+with the tree clean afterwards. The e2e count matters twice over here: it is WP55's own headline
+claim and it is the first run of a bundle that also contains WP56's Go change, so one number
+verifies both merges. WP56's mutation was a fourth one, not the author's three — dropping the
+empty-string clause while keeping the placeholder clause — chosen because none of the author's
+mutations tested the empty-secret half.
+
+Two findings came out of the wave and both are wave 20's, neither owned by the packages that found
+them. WP55 reports that `authenticate()` short-circuits `ModeOff` to `Anonymous()` *before* the
+session lookup, so on the off profile the cookie `POST /api/v1/login/local` mints never
+authenticates again and `/api/v1/me` 401s with it — its new spec pins that 401 as the assertion a
+future fix flips, which is the honest way to record a defect you are not allowed to fix in the
+package that found it. And the debugger's pass over `internal/kube` found that
+`client.go:113-121` sets `cfg.BearerToken` (a string read once at `New()`) and never
+`cfg.BearerTokenFile`, so the 3600-second projected service-account token the Deployment mounts at
+`:148-150` goes stale an hour after every pod start while `/readyz` keeps answering 200 — the
+`client_test.go:143` assertion pinning the untrimmed `"  sa-token\n"` is what has been protecting
+it.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
