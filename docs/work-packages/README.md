@@ -438,6 +438,25 @@ so neither can decide its small config edit is not really *the config*.
 a busy port rather than grading a server it did not build, which is the only reason three concurrent
 e2e runs are safe to schedule at all.
 
+**Closed.** All five packages merged — WP48 `8c05306`, WP49 `46d35b2`, WP50 `edf5e95`, WP51
+`d362aa7`, WP52 `204ef92`; tip SHAs in [merged-branches.md](merged-branches.md). Closing it turned
+up two things the five merge messages do not carry.
+
+The port table above allocates one port per package, and since WP50 that is no longer what a run
+consumes: `Makefile:311` derives the off-profile server's port as `E2E_PORT + 1` — the same rule
+`e2e/lib/topology.ts` implements, and `make e2e`'s preflight now probes both. So every run takes a
+*pair*, and these five allocations overlap pairwise: 8131 and 8132 can no longer run concurrently,
+because the 8131 run also claims 8132. Three usable slots, not five. The table is left as written —
+it is what wave 16 allocated, and rewriting it would hide that WP50 changed the unit — but the next
+wave's cut should allocate pairs, not ports.
+
+`## Wave 15 packages` was deleted from this file by `505feaf`, the wave-16 cut: the header line
+went, the section body under it stayed, and every docs commit since inherited the orphan — including
+this file's own wave-18 cut. Restored below. Nothing in the gate reads markdown, which is the same
+reason `docs/README.md`'s `Lines` column and the root README's status line were both stale for about
+twenty waves: a fact that lives only in prose is a fact nobody checks.
+
+## Wave 15 packages
 
 Four packages, built from wave 14's queue plus the two items wave 14 explicitly deferred to itself.
 `main` @ `1958183`, gate green on the base before launch (`make lint` 0, `go test ./...` 0,
@@ -498,6 +517,11 @@ One package. `main` @ `51d6fe2`, with wave 16's four merged packages in it and
 | Pkg | Owns | Model |
 |---|---|---|
 | [wave17-plan-rederive](wave17-plan-rederive.md) | `docs/plan.md` — the M4, M5 and M6 rows only | standard |
+
+**Closed** in `b3dbca6`. The `wp49-palette-leg still live` clause describes the tree at this wave's
+cut, not the tree now — WP49 merged afterwards in `46d35b2`, and wave 16's section carries that
+closure. What it says is waiting on WP49 is therefore unblocked: G1's fixture + journey legs and
+G4's login-form leg, both owned by `e2e/journeys/**`, are the open `e2e` work from here.
 
 **Why one package and not four.** The wave-16 rule was that a wave is the open list, not a
 feature invented to look busy, and the same test applies here. The internal work that is
