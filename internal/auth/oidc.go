@@ -9,12 +9,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
 
 // OIDCConfig is the relying-party configuration api.md §2.2 describes: the freeidp endpoints, the
@@ -43,8 +46,10 @@ type OIDCConfig struct {
 	// manifest has been carrying (and the Deployment mounting at /etc/cmxweb/auth/oidc-client-secret)
 	// since the manifest was written while nothing here read them.
 	//
-	// Exchange sends it *iff it is non-empty*, and that condition is the whole design rather than a
-	// detail. freeidp's token endpoint rejects a `none` client that presents a secret and rejects a
+	// Exchange sends it *iff one is configured* — hasClientSecret: non-empty and past the unrotated
+	// placeholder, docs/deployment.md:601's "REPLACE-ME", which the deployed secret at ade-sandbox
+	// still decodes to — and that condition is the whole design rather than a detail. freeidp's
+	// token endpoint rejects a `none` client that presents a secret and rejects a
 	// `confidential` client that presents none (internal/oidc/endpoints.go:2591-2597 and its mirror at
 	// :2640), so the two states that authenticate are (row `none`, sends nothing) and (row
 	// `confidential`, sends the secret) — and every unconditional choice is correct in exactly one of
@@ -91,6 +96,29 @@ func (c OIDCConfig) Validate() error {
 	return nil
 }
 
+// placeholderClientSecret is the unrotated value docs/deployment.md:601 ships for the OIDC client
+// secret, and the string the deployed secret at ade-sandbox decodes to. It exists so the
+// "is a client secret configured?" question has one answer in one place: a plain `!= ""` cannot be
+// that question, because the placeholder is non-empty, and a deploy that never rotated it would
+// otherwise authenticate as a confidential client holding a value that is definitionally not a
+// credential (F22).
+//
+// The constant lives here rather than in cmd/cmxweb/config.go because the question it answers —
+// which auth shape the token endpoint sees — is Exchange's. config.go is the other side of the
+// seam: the file where the value arrives already trimmed of surrounding whitespace, which is why
+// hasClientSecret may compare verbatim.
+const placeholderClientSecret = "REPLACE-ME"
+
+// hasClientSecret reports whether the config names a credential the token endpoint can actually be
+// told about: non-empty and past the unrotated placeholder. Both of Exchange's client-auth sites
+// call this and only this. The pair of raw tests it replaced (`== ""` at the body site, `!= ""` at
+// the header site) must move together: fix only one and the request carries neither a body
+// client_id nor an Authorization header — the body/header disagreement the Exchange docblock names,
+// which is no client authentication at all.
+func (c OIDCConfig) hasClientSecret() bool {
+	return c.ClientSecret != "" && c.ClientSecret != placeholderClientSecret
+}
+
 // oidcConfigured reports whether any part of the OIDC config was supplied. New uses it to gate
 // Validate: the check must fire when a deployment actually configured OIDC (WP19 finding 2), not
 // when a caller built auth.Config with a zero OIDCConfig and no mode that consults it — cmd/cmxweb's
@@ -128,6 +156,11 @@ type OIDCRP struct {
 	// jwks is the cached issuer key set Verify verifies signatures against (F-01's M3 half). Its own
 	// mutex and its own policy — see jwksCache.
 	jwks *jwksCache
+
+	// logger receives the RP's construction warnings — today the one about the unrotated client
+	// secret placeholder (F22). NewOIDCRP names it logx.LoggerAuth; newOIDCRP takes it as a
+	// parameter so a test can capture it without swapping os.Stdout.
+	logger *slog.Logger
 }
 
 // LoginState is a pending authorization redirect: the code_verifier that must accompany the code at
@@ -145,12 +178,39 @@ type LoginState struct {
 // configured-but-unreadable pin fell back to the system root pool indistinguishably from no pin
 // at all).
 func NewOIDCRP(cfg OIDCConfig) (*OIDCRP, error) {
+	// auth.go calls this with the config alone — the Authenticator's Logger is wired one level up,
+	// out of this file's reach — so the RP names its own logger the way internal/collector and
+	// internal/lease do: logx's default sink, partitioned under the auth logger.
+	return newOIDCRP(cfg, logx.Named(nil, logx.LoggerAuth))
+}
+
+// newOIDCRP is NewOIDCRP with the sink injected, so the placeholder warning's test can capture the
+// line without swapping os.Stdout.
+func newOIDCRP(cfg OIDCConfig, logger *slog.Logger) (*OIDCRP, error) {
 	rp := &OIDCRP{
 		cfg:      cfg,
 		client:   &http.Client{Timeout: 15 * time.Second},
 		states:   map[string]*LoginState{},
 		stateTTL: 5 * time.Minute,
 		jwks:     newJWKSCache(),
+		logger:   logger,
+	}
+	// A placeholder secret counts as unconfigured — the client behaves as the public client it
+	// actually is — but the switch is not silent: it gets one warning at construction rather than
+	// refusing to start. The live deployment at ade-sandbox still carries the placeholder, and a
+	// startup refusal would turn a login defect into a dead pod; the warning is what keeps the
+	// degradation honest instead of a mode change nobody can explain from the logs (F22).
+	//
+	// It names the config key and the mounted file and never echoes the value: project rule 6 says
+	// a secret is never returned raw, and the unrotated placeholder is the one value that would
+	// tempt the rule's exemption.
+	if cfg.ClientSecret != "" && !cfg.hasClientSecret() {
+		logger.Warn("auth: oidc: client_secret still holds the unrotated placeholder "+
+			"(placeholderClientSecret); token requests use the public-client form "+
+			"until a rotated secret is configured",
+			slog.String("field", "auth.oidc.client_secret_file (fallback auth.oidc.client_secret_env)"),
+			slog.String("file", "/etc/cmxweb/auth/oidc-client-secret"),
+		)
 	}
 	if cfg.CABundle != "" {
 		pool, err := caPool(cfg.CABundle)
@@ -326,19 +386,22 @@ func (a *Audience) UnmarshalJSON(b []byte) error {
 
 // Exchange posts the authorization code with its verifier to the token endpoint (RFC 7636 §4.5).
 //
-// Client authentication rides on the request in one of two shapes, chosen by whether a client secret
-// is configured (see OIDCConfig.ClientSecret for why the condition, not the choice, is the design):
-// with a secret, RFC 6749 §2.3.1's client password — the `client_secret_basic` form, an Authorization
-// header built by SetBasicAuth — and no `client_id` in the body, because the header already names the
-// client and sending it twice is how a body/header disagreement becomes a silent `invalid_client`;
-// without one, the public-client form, `client_id` in the body and no header at all.
+// Client authentication rides on the request in one of two shapes, chosen by hasClientSecret —
+// whether a client secret is configured rather than merely present: the REPLACE-ME placeholder
+// counts as none (F22; see OIDCConfig.ClientSecret for why the condition, not the choice, is the
+// design): with a secret, RFC 6749 §2.3.1's client password — the `client_secret_basic` form, an
+// Authorization header built by SetBasicAuth — and no `client_id` in the body, because the header
+// already names the client and sending it twice is how a body/header disagreement becomes a silent
+// `invalid_client`; without one, the public-client form, `client_id` in the body and no header at
+// all. Both sites call the one predicate; either one alone is the disagreement this function's
+// docblock has always named.
 func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*TokenResponse, error) {
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
 	form.Set("code", code)
 	form.Set("redirect_uri", rp.redirectURL())
 	form.Set("code_verifier", codeVerifier)
-	if rp.cfg.ClientSecret == "" {
+	if !rp.cfg.hasClientSecret() {
 		form.Set("client_id", rp.cfg.ClientID)
 	}
 
@@ -349,7 +412,7 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if rp.cfg.ClientSecret != "" {
+	if rp.cfg.hasClientSecret() {
 		req.SetBasicAuth(rp.cfg.ClientID, rp.cfg.ClientSecret)
 	}
 
