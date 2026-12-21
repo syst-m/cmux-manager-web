@@ -152,6 +152,12 @@ function resourceList(group) {
 // wsParseLogLine both cut it and require it to parse as time.RFC3339, and a record whose prefix does
 // not parse keeps its whole text with no metadata. The stamp therefore carries microseconds, the form
 // CRI emits.
+//
+// …except for the unlabelled records (WP70, F39), which carry no stamp to prefix and are served bare
+// whatever the `timestamps` parameter says. Every record this fake served had a prefix, so under e2e
+// neither parser's unparseable-line branch — the one F18 settled — was ever reached: the fallback
+// was graded by go-unit alone. A record with an empty `ts` is the real-world case that branch exists
+// for, and it is served unprefixed so both parsers meet it.
 const LOG_LINES = 24;
 const LOG_LINE_INTERVAL_MS = 5_000;
 
@@ -159,6 +165,11 @@ const LOG_LINE_INTERVAL_MS = 5_000;
 function syntheticLog(pod, container) {
   const anchor = Date.parse(pod?.status?.startTime ?? pod?.metadata?.creationTimestamp ?? '2026-12-15T09:00:00Z') || 0;
   const lines = [];
+  // Two unlabelled records, one at each end of the run. The leading one is the case parseLogLine's
+  // own docblock names — a truncated first line — and the far one is here so the pair is not a single
+  // record that a future edit to the loop below could quietly drop. Their `ts` is empty; that is the
+  // marker logRecords keys on, not a guess about the text.
+  lines.push({ ts: '', text: `INFO ${container}: heartbeat seq=0` });
   for (let i = 1; i <= LOG_LINES; i++) {
     // toISOString() lands on milliseconds; the CRI form carries microseconds.
     const ts = new Date(anchor + i * LOG_LINE_INTERVAL_MS).toISOString().replace(/\.\d{3}Z$/, '.000000Z');
@@ -172,6 +183,7 @@ function syntheticLog(pod, container) {
             : `INFO ${container}: heartbeat seq=${i}`;
     lines.push({ ts, text });
   }
+  lines.push({ ts: '', text: `INFO ${container}: heartbeat seq=${LOG_LINES + 1}` });
   return lines;
 }
 
@@ -181,6 +193,12 @@ function syntheticLog(pod, container) {
  *   sinceSeconds only records at or after now − N. The fixture's log predates any small window, so
  *                a recent `since` legitimately answers with an empty log — which is what a real API
  *                server does for a container that has been quiet since before the window opened.
+ *                The unlabelled records fall out of this filter and always have: Date.parse('') is
+ *                NaN, and a line with no timestamp cannot be placed in a time window. That is the
+ *                decision, taken in WP70 rather than inherited — the alternative (keeping every
+ *                undatable line) would model a runtime that keeps lines it cannot date, which nothing
+ *                here has evidence for. The cost is that a leg reading with `since` grades only the
+ *                stamped run, so 05-logs reads without one.
  *   timestamps   the `<RFC3339> stdout ` prefix; false leaves the bare text
  * `previous=true` is not modelled: a synthetic log has no previous container, so the same records
  * answer either way.
@@ -195,7 +213,9 @@ function logRecords(pod, container, query) {
     records = records.filter((r) => Date.parse(r.ts) >= cutoff);
   }
   const stamps = (query.get('timestamps') ?? 'true') !== 'false';
-  return records.map((r) => (stamps ? `${r.ts} stdout ${r.text}` : r.text));
+  // Prefix only a record that has a stamp to prefix. An unlabelled record is served bare under either
+  // `timestamps` value: there is nothing to put in front of it.
+  return records.map((r) => (stamps && r.ts !== '' ? `${r.ts} stdout ${r.text}` : r.text));
 }
 
 /**

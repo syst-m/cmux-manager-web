@@ -1397,7 +1397,7 @@ const (
 	// kubernetes convention for write metadata and the only place a write can put them without changing
 	// the key. A Secret without them returns the fields empty (dto's Timestamp is "" and addedBy is
 	// null), which is the honest answer for material the manifest created. Asking WP31 to name them in
-	// §6.1 is in FOLLOW-UPS.
+	// §6.1 was in FOLLOW-UPS; WP65 named them there.
 	secretAddedAtAnnotation = "cmux.io/added-at"
 	secretAddedByAnnotation = "cmux.io/added-by"
 )
