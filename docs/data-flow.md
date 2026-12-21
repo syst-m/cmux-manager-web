@@ -273,6 +273,11 @@ the original query string so the UI can render a "open in Prometheus" link.
 | Grafana panel data | none (iframe/deeplink) | — | — |
 | audit rows | none | append-only | — |
 
+Since WP73 the two collector rows are stateable independently: the ConfigMap's
+`prometheus.cache_instant` / `prometheus.cache_range` keys set the two TTLs as two numbers
+(deployment.md §6.3). The legacy `prometheus.cache` key still sets both — a specific key wins its
+own field — and is deprecated, warning on every use.
+
 Anything older than its TTL is rendered with an explicit timestamp, not as if it were current.
 The stale-marker is a design requirement, not a nice-to-have: the alternative is a UI that
 quietly lies during a Prometheus outage.
