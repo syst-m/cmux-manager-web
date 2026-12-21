@@ -145,6 +145,22 @@ collector"*, which it now does. `internal/api/sessions_test.go` is not WP65's to
 travels in WP65's report — the helper can go back to `collector.DefaultAllowlist()`, and the
 comment can read past tense, as F33's did.
 
+### F54 — `defaultConfig()`'s cache seeding contradicted the comment that justified parsing against 0
+
+`cmd/cmxweb/config.go` (pre-WP73) carried the argument — *"an unset (or zero) key must stay unset so
+SetCacheTTL's <=0 no-op leaves both fields at collector's defaults … rather than writing the instant
+default into the range TTL of every unconfigured deploy"* — three lines above a `defaultConfig()` that
+did exactly the forbidden thing: `c.Prometheus.Cache = collector.DefaultConfig().InstantTTL.String()`
+seeded `cache: 15s`, so any run whose file omitted the key (or had no file) landed on 15s/**15s**, the
+instant default written into the range TTL of every unconfigured deploy. Latent, not a field defect —
+every deploy shipped the key — but a docblock that argued against a behaviour the code 240 lines below
+it performed. WP73 resolved it by leaving the cache family unseeded (which the split then required
+anyway, so the warning would not fire on every un-stated run).
+
+> **Pointed at by** `cmd/cmxweb/config.go:411-414` (pre-split line numbers) against `:173`.
+
+**Status: Closed**, by WP73 (wave 25), found during F31 and fixed within the package.
+
 ## 2 · Auth
 
 ### F5 — `/login` declared no parameter for the thing the flow is aimed by
@@ -342,14 +358,50 @@ to read the body on the non-200 path, parse §5.2's `error` field, and return a 
 falling through. `docs/api.md` §1.3's table needs a row for it: the table covers `invalid_request` 400
 for "§2.2's callback" but names no code for a code the IdP rejected.
 
+*This prescription was superseded by WP71 and the closure below records what shipped instead of it.*
+The entry asked for `400 invalid_grant` and a **new §1.3 row**; WP71 returned a constructed `*AuthError`
+and let `auth.Status`/`auth.Code` route it through the row the table **already carries** —
+`unauthenticated` at 401 (`docs/api.md:57`) — so no row was added and `auth.go` was not touched. The
+codes are distinguished in the message rather than in a new code, which is what the entry's actual
+complaint (three causes arriving as one indistinguishable error) needed. The 400-vs-401 difference is
+the part the entry and the brief disagreed on; the brief's typed-error design is the newer text and is
+what the code implements.
+
 `internal/auth/oidc_test.go:857` **demonstrates the discard rather than catching it** — the row feeds a
 body of `{"error":"invalid_grant"}` with a 400 and asserts only the string
 `"auth: oidc: token exchange: unexpected status 400"`, so the test pins the loss instead of pinning the
 `error` field. A test that asserted the parsed `invalid_grant` would fail today, which is the point.
 
-**Status: Open**, filed by the orchestrator while probing the deployed app for M3's second half. Not
-delegatable into wave 24: `internal/auth/oidc.go` is not a wave-24 file, and the fix pairs with an
-`docs/api.md` §1.3 row that wave 24's ownership assigns elsewhere.
+**Status: Closed**, by WP71 (wave 25). `Exchange`'s non-200 path reads the body through
+`io.LimitReader` capped at 64 KiB (`maxTokenErrorBodyBytes`; the package's precedent is `jwks.go`'s
+`jwksMaxBytes`, sixteen times larger — a JWKS grows with rotation history, a §5.2 envelope is two
+fields), and `tokenRejectedError` turns it into a **constructed** `*AuthError`. `auth.Status` and
+`auth.Code` branch on the type (`auth.go:205` compares `ae == ErrCSRF` by pointer), so the rejection
+lands on §1.3's existing `unauthenticated` 401 row: no new row is needed and `auth.go` is untouched.
+The Cause carries the IdP's RFC 6749 §5.2 `error` value when it is code-shaped (`[a-z0-9_-]`, ≤64
+bytes) and the `error_description` when present, under a 160-rune rune-boundary cap; a body with
+nothing parseable falls back to the exact pre-F51 wording, so the new sentence appears only when there
+is a fact to state. Constructed rather than sentinel like `ErrCSRF` because a sentinel's Cause is fixed
+at package init and cannot say *which* OAuth error the IdP named. `TestOIDCRPExchangeRejection`
+replaces the pinned-loss row at `oidc_test.go:857`: across `invalid_grant`/`invalid_client`/
+`server_error` and the malformed-body cases it asserts the Status/Code pair, the surviving value, and
+that no two rows share a message.
+
+### F52 — the token exchange success path decodes the response body unbounded
+
+`Exchange`'s 200 path (`internal/auth/oidc.go:459-461` at `94dd8ec`; `:465-468` after WP71) decodes
+with `json.NewDecoder(resp.Body).Decode(&tr)`. `json.Decoder` streams, so a compromised or malicious
+token endpoint answering 200 can pick the size of every string it lands on `TokenResponse` — the same
+memory claim WP71 bounded on the error path (F51's brief made it a finding rather than a silent fix:
+*"if it does not [read bounded], that is a finding for F52"*). `jwks.go` already reads its fetches
+through `io.ReadAll(io.LimitReader(resp.Body, jwksMaxBytes))`; the fix is the same shape around the
+success decode.
+
+> **Pointed at by** `internal/auth/oidc.go:465-468` — the `var tr TokenResponse` /
+> `json.NewDecoder(resp.Body).Decode(&tr)` pair, which WP71 left deliberately untouched because
+> bounding it is a separate change from bounding the error path.
+
+**Status: Open**, filed by WP71 (wave 25) while bounding the F51 error-path read.
 
 ### F12 — the metrics example named a metric the allowlist does not serve
 
@@ -814,8 +866,22 @@ half stays covered by `TestLogLineParsersAgreeOnOneLine` alone however rich the 
 closure moved the `text` and `ts` halves and this is the residue: a one-line diff in `LogRow` would
 expose it, but `web/src/**` was unowned in wave 24, so WP70 reported the diff rather than making it.
 
-**Status: Open**, filed by WP70 (wave 24). Not fixed by it — `web/src/**` is not the package's to
-edit this wave.
+**Status: Closed**, by WP72 (wave 25). `web/src/components/LogRow.tsx` now carries the field on the
+row as `data-stream={line.stream}`. The attribute was chosen over the two alternatives the package put
+forward: a visible `stdout`/`stderr` label would be a fourth grid column in a row `design.md:299`
+specifies as three, costing `web/src/styles/components.css` and an amendment to the design's own row
+spec; and folding `stream` into the `logLevelOf` glyph would make the left rule mean severity *and*
+provenance at once, which is a change to the level scale rather than F49's fix. The attribute sits
+where the level's hook already sits — `lv-*` for the rule's colour, `data-k` on the stacked tables'
+cells — so the DOM carries the fact the design does not paint, and `[data-stream="stderr"]` can paint
+it later with no markup change.
+
+The entry's own hedge — *"a one-line diff in `LogRow` would expose it, but `web/src/**` was unowned in
+wave 24"* — is the whole closure: the diff is that line. `readRows` in `05-logs.spec.ts` reads the
+attribute and the F18 attestation asserts it on both arms, so F18's stream half is no longer
+go-unit-only. **Correction carried from WP70's report:** it says the file's `stream` grep *"hits only
+three prose lines"*; against `d237cb1` the count is **two** (lines 2 and 4, both prose about the two
+transports) — the same shape as the stale-grep entries above, a count nobody re-measured.
 
 ### F50 — `web/src/api/types.ts:352` types `stream: 'stdout' | 'stderr'`, admitting no empty value
 
@@ -824,9 +890,43 @@ declare the field with no `omitempty`), so the declared union is one value narro
 Latent for the same reason F49 went unnoticed: nothing reads the field. It becomes live the moment
 F49's rendering lands, and `'stdout' | 'stderr' | ''` is what the DTO actually answers.
 
-**Status: Open**, filed by WP70 (wave 24). Same ownership constraint as F49; the two are fixed
-together or not at all, since widening the union without rendering the field would make the type
-correct and the coverage still absent.
+**Status: Closed**, by WP72 (wave 25), with F49 — the two fixed together or not at all, as the
+register's own framing required. `LogLine.stream` is now `'stdout' | 'stderr' | ''`, which is what
+`dto.LogLine` answers when the prefix cut cannot read the line. The widening was checked against every
+consumer: `grep -rn 'LogLine' web/src` finds `LogRow.tsx`, `types.ts`, `pages/Logs.tsx` and
+`LogRow.test.tsx`, and `grep -rn '\.stream\b' web/src` finds no read but the new one — no exhaustive
+`switch` and no `Record<LogLine['stream'], …>` anywhere, so nothing breaks. `make typecheck` exits 0.
+The empty value is not merely legal in the type: `LogRow` renders it verbatim, `LogRow.test.tsx`
+asserts `getAttribute('data-stream')` is `''` and not `null` and not `"stdout"`, and the e2e leg
+asserts the unlabelled record answers `''` on both arms — the value that stopped being a guess when
+WP66 pointed `wsParseLogLine`'s fallback at the REST half's answer.
+
+### F53 — `e2e/**` is outside the type-check gate; Playwright strips types without checking them
+
+`web/tsconfig.json:20` is the repository's only `tsconfig` — `"include": ["src", "vite.config.ts"]` —
+and it is the only thing `Makefile:258`'s `typecheck` target runs (`cd web && npm run typecheck`, a
+script that is itself `tsc --noEmit`, `web/package.json:14`). Nothing type-checks `e2e/`: there is no
+`e2e/tsconfig.json`, `@types/node` is not installed in `web/node_modules`, and no file under `e2e/` so
+much as names `tsc`. Playwright transpiles the journeys and drops their types on the floor, so a type
+error in a spec is found only if the assertion happens to reach it at run time — and never if the code
+path is cold.
+
+Found by WP72 (wave 25) in the act of extending `readRows`: `stream: row.getAttribute('data-stream')` —
+a `Promise<string>` assigned to a field declared `string | null` — passed `make typecheck`, passed the
+commit, and surfaced only as `Expected: "" / Received: Promise {}` in the first `make e2e` run after
+it. `npx tsc --noEmit` aimed at a spec does not substitute: it reports `Cannot find module
+'node:crypto'` and `Cannot find name 'process'` for every `e2e/lib/**` file, which is noise large
+enough to bury the one error being looked for. The repo's other self-auditing targets (`sha-check`,
+`dist-check`, `doc-copies-check`) each grade an artefact; the type of `e2e/**` is the artefact none of
+them grades.
+
+> **Pointed at by** `web/tsconfig.json:20` — `"include": ["src", "vite.config.ts"]` — and
+> `Makefile:257`, whose own header names the blind spot: *"## typecheck: tsc --noEmit over web/src and
+> vite.config.ts"*.
+
+**Status: Open**, filed by WP72 (wave 25). Fix is a tsconfig for `e2e/` (or widening the existing one)
+plus `@types/node`, added to `typecheck` — but `e2e/**` and the `Makefile` are not this package's to
+own, so it is reported rather than done.
 
 ## 7 · The docs/rendered-artefact pair
 
@@ -846,8 +946,28 @@ state data-flow.md §5's two TTLs as two numbers instead of trading one away.
 > **Pointed at by** `docs/work-packages/wave22-doc-manifest-sync.md:41` — *"Whichever you pick,
 > record the schema split as a new finding if you did not do it."*
 
-**Status: Open**, as a named follow-up. A config-schema change is larger than a drift package: the
-schema is the published contract and every deploy carries the old key, so it wants its own wave.
+**Status: Closed**, by WP73 (wave 25). The split landed as *additive with deprecation*:
+`prometheus.cache_instant` and `prometheus.cache_range` are now the published keys, one per query form,
+and the shipped config states data-flow.md §5's pair — `cache_instant: 15s`, `cache_range: 60s`.
+`prometheus.cache` remains as the **deprecated legacy key**: it still sets both TTLs wherever a specific
+key is absent, so every field deploy carrying `cache: 30s` upgrades without its value changing, and any
+use of it logs a deprecation warning at startup — the documented end-of-life that keeps the old key from
+persisting as a second permanent spelling of the same value. A **hard cut** was rejected: the schema is
+the published contract and the repo itself ships the old key, so an upgraded deploy would either fail on
+a required-but-absent key or silently drop the operator's number; **additive without the warning** was
+rejected because it fixes the contract's ambiguity in name only — two spellings forever, no migration
+path off the old one. `defaultConfig` no longer seeds the cache family (seeding `cache` would trip the
+warning on every un-stated run; seeding the specific keys would mask the legacy one), so unset resolves
+through the collector's own 15s/60s defaults. The rule is documented in `prometheusConfig`'s docblock
+and in deployment.md §6.3. Evidence: `TestPrometheusCacheSetsBothTTLs`, revised rather than deleted —
+legacy arm 30s/30s plus warning, split arm 10s/90s, mixed arms 30s/60s and 10s/30s, unset arm 15s/60s
+after `Normalize` — with both mutations (range-value-into-instant-field; dropped legacy fallback)
+grep-confirmed and each killing the test by name. Template, rendered plain-yaml and deployment.md's §6.3
+true copy moved together; `make render-check` and `doc-copies-check` green.
+
+The entry's own framing — *"A config-schema change is larger than a drift package … so it wants its own
+wave"* — was honoured by giving it its own **package** (WP73) inside a three-package wave rather than
+its own wave: the concern was package size, not wave size.
 
 ### F32 — deployment.md's embedded manifests are an abridged copy, not a copy
 
