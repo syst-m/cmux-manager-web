@@ -296,3 +296,72 @@ exit 0 (0 issues, now including `doc-copies-check`), `make render-check` exit 0,
 `E2E_PORT=8184` exit 0 twice with **53 passed** both times. Pushed and verified against
 `git ls-remote origin refs/heads/main`. All four branches deleted with their tips recorded above; no
 worktrees remain.
+
+## Wave 24
+
+Two packages, cut from the register the same way wave 23's were, and sized to the orchestrator's
+verification throughput rather than to the finding count. Of wave 23's eleven open findings, three are
+terminal (F3's TOML grammar, closed by never adding a parser; F26 and F27, this session's own process
+findings), one explicitly wants its own wave (F31's `prometheus.cache` schema split), and one is not
+delegatable at all (M3's browser half). That left five actionable findings across four files, and
+pairing them by *gate* rather than by *feature* collapsed three plausible packages into two: F34 and
+F35 are one-sentence docblock fixes whose own package would have run the full Go gate to ship eight
+lines of prose, so they ride with the e2e work that has to run that gate anyway.
+
+**WP69** (tip `3229757`, merged `d328299`) closed F44 and F45 — the two things `make lint`'s new
+`doc-copies-check` could not see, both of which WP68 had filed rather than fixed. It took the durable
+half of F44's fork: rather than deleting the §6.1 version line, the marker syntax grew an
+`expect="KEY=VALUE"` attribute the gate checks against the *rendered* output, so a snippet that quotes
+a rendered value can now be graded without being a copy of it, and the stale `v0.1.3` fails today. On
+F45 it added the mirror direction — every rendered manifest's `(kind, metadata.name)` must appear in
+the doc — and then had to write the missing section to be mergeable, since the check alone ships red:
+§6.6 embeds `deploy/plain-yaml/40-monitoring.yaml` as a true copy, two paragraphs and a block, and
+`DOC_EXEMPT` ships empty. It also corrected two dangling §6.7 cross-references to §6.6.
+
+The report volunteered a limitation rather than smoothing it over: mutation B (coverage compared by
+kind only) is not differentially provable on this tree, because attribution pins every block
+contributing to `covered`, so `covered ⊆ manifest pairs` and each kind lives in exactly one file — the
+two comparisons agree on every reachable injection. The brief had asked for a mutation the tree cannot
+isolate. The merge message records the answer instead of a pass.
+
+**WP70** (tip `b4fef51`, merged `634ebfb`) closed F34, F35 and F39 and filed and closed F48 in the same
+commit. The two docblocks took the register's pre-written wording verbatim, and the F34 closure also
+corrects the register's own two citations in place — `:1385-1389` and `:1388` were correct at
+`f65a1da` and moved eleven lines when WP66's `driftReport` extraction landed above them, which is this
+register's F40 class rather than a new finding. F39's fix is the substantive half: `syntheticLog` now
+brackets the stamped run with two records carrying an empty `ts`, and `logRecords` prefixes only a
+record that has a stamp to prefix, so the unparseable-line branch F18 settled is finally reached under
+Playwright. The entry's hedge — *"a go-level table test … may be the only cover"* — is disproved by
+running the suite: the existing 53 tests pass with the fixture changed.
+
+F48 is the finding the brief did not have and the value of opening a comment against the code it
+describes. `05-logs.spec.ts` excused asserting only the stream rows' *count* by describing a parser
+divergence WP44 had already removed, and that stale comment was the stated reason the stream's content
+went ungraded — so correcting it upgraded an assertion rather than only fixing prose. The rows are now
+compared as **tiling**: whole copies of the log, an exact multiple of the tail's length, reading as
+that log repeated. `===` against the prescribed slice would fail on correct behaviour, because
+`Logs.tsx:129-133` reconnects three seconds after the socket closes and legitimately appends another
+copy. The package also corrected the old comment's *reasoning* about overshoot: the 250 ms pump window
+decides when rows arrive, not how many, so batching was never why the count could exceed two tails.
+
+WP70's report self-reported a near-miss that is worth more than a clean result. Its first version of
+the F39 assertion used `/^\S+ (stdout|stderr) /`, and the always-prefix mutation **passed the whole
+suite** under it — `${''} stdout ${text}` yields a leading space the regex cannot match, and both
+parsers agree about that line either way, so nothing downstream of the fixture notices. Exact literals
+replaced the regex. It is the same class of hole F39 was filed for, found in the package that closes
+F39, and it was caught by a re-run rather than by the report's own confidence. The report also caught
+its own `sed` slip: the F35 reflow had moved `wsParseLogLine`'s parseable-branch return from `:812` to
+`:811`, so a line-number-pinned patch would have silently hit a blank line — the grep-before-reading
+discipline caught it, and F48's entry now cites both numbers.
+
+F49 and F50 came out of that work and are reported rather than fixed: `LogRow` renders no `stream`, so
+F18's stream half is unobservable at e2e however rich the fixture gets, and `web/src/api/types.ts:352`
+types `stream: 'stdout' | 'stderr'` where the DTO answers `""`. Both live in `web/src/**`, which no
+package owned this wave, so they went to the register instead of the diff.
+
+Gated on the merged tree at `f2edebe`: `go build ./...` and `go vet ./...` exit 0, `go test ./...
+-count=1` exit 0 (12 packages), `make -s lint` exit 0, `make e2e E2E_PORT=8186` exit 0 twice with **53
+passed** both times, `cd web && npm test` exit 0 at **291 passed / 38 files**. `make render-check` was
+run on WP69's branch and merged tree, not on WP70's, which changes no rendered artefact. Pushed and
+verified against `git ls-remote origin refs/heads/main`. Both branches deleted with their tips recorded
+above; no worktrees remain.

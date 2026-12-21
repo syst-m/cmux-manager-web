@@ -892,6 +892,39 @@ WP69 is a doc and a checking script. WP70 is allocated `E2E_PORT=8186`, which si
 8187. `web/src` has no owner this wave, so `make web` and `make dist-check` run nowhere and `npm ci` is
 forbidden in both worktrees.
 
+**Gated at `f2edebe`.** WP69 merged at `d328299` (branch tip `3229757`) and WP70 at `634ebfb` (tip
+`b4fef51`); the register text WP70 could not commit itself went in at `f2edebe`. Both merges were
+scope-checked against their own merge-base before merging — WP70's `main..branch` diff lists eight
+files, four of them WP69's, purely because main had moved past its base, and the diff against
+`6fbc198` is the four files it owns.
+
+| Gate | WP69 (branch, then merged) | WP70 (branch, then merged) |
+|---|---|---|
+| `make -s lint` | 0 | 0 |
+| `go test ./... -count=1` | 0, 12 packages | 0, 12 packages |
+| `make render-check` | 0 | n/a (no bundle change) |
+| `make e2e E2E_PORT=8186` | n/a | 53 passed ×3 on the branch, ×2 on merged main |
+| `cd web && npm test` | n/a | 291 passed / 38 files, identical to the baseline captured first |
+
+My two mutations were again not the authors'. For WP69 I neutered `equal_values`
+(`bad = [value … if not equal_values(…)]` → `bad = []`) where the author had dropped the whole
+`expect=` capture, which also removes the key-existence check and so proves more than the package
+claims; the gate went green with `v0.1.0` still injected, isolating the value comparison as the
+load-bearing half. For WP70 I mutated the `readRows` selector (`.ts` → `.msg`) where the author had
+mutated `wsParseLogLine`'s `Text` field and the fixture's prefixing rule — neither of the two
+prescribed mutations reaches the F18 `ts` attestation, because changing the parser's `Text` leaves the
+stream arm's `ts` alone and changing the fixture's prefix leaves the tail's `ts` alone. It failed
+naming the defect. A second Go-side mutation, `Stream: stream` → `Stream: ""` in the parseable branch,
+failed to *build* (`declared and not used: stream`) — counted as a broken build, not a test result, and
+replaced by the pre-F18 regression (`Stream: "stdout"` in the fallback), which fails
+`TestLogLineParsersAgreeOnOneLine` on all four unparseable cases.
+
+WP69's mutation B is recorded as not differentially provable, and the reason is in its merge message:
+attribution pins every block contributing to `covered`, so `covered ⊆ manifest pairs` and each kind
+lives in exactly one file, which makes the kind-only and full-pair comparisons agree on every reachable
+injection here. The brief asked for a mutation the tree cannot isolate; the package said so rather than
+manufacturing a pass.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
