@@ -9,7 +9,8 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
-// login.go — api.md §2.2 and §2.3, the three entry points that establish a credential.
+// login.go — api.md §2.2 and §2.3, the three entry points that establish a credential — plus
+// §2.8's logout (WP61), the one entry that ends it.
 //
 // They are implemented rather than stubbed because everything they need already exists in internal/auth
 // and because they are the front door: an unimplemented /login means nothing behind it is reachable.
@@ -147,6 +148,39 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 	r.setAuditSubject(req, sub)
 	// The body is the credential's own summary — the cookie is set in the same response, and this is
 	// what a non-browser client reads to confirm which identity it got.
+	_ = writeDTO(w, req, http.StatusOK, dto.LoginResult{Username: sub.Username, Role: dto.Role(sub.Role)})
+}
+
+// handleLogout is POST /api/v1/logout (api.md §2.8, index row 40): end the caller's own session.
+//
+// The two halves F10's missing method names, done in one call via Sessions.Logout: the session row
+// is revoked server-side — a captured cookie stops resolving — and the cmxweb_session cookie is
+// expired in the same response. The route sits in the app group, so the caller is already past the
+// gate with a resolved subject; a Bearer caller's logout still works, its Revoke is a no-op on the
+// empty SessionID and the Clear writes a cookie the client may ignore. refreshOnUse runs before
+// this handler and may have re-set the live cookie; the expired Set-Cookie written here wins
+// because a browser applies Set-Cookie headers in order.
+//
+// The body reuses §2.3's dto.LoginResult — the ended credential's own summary — so a non-browser
+// client can confirm which identity it dropped without a schema the DTO generator does not carry.
+func (r *Router) handleLogout(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Auth == nil || r.deps.Auth.Sessions == nil {
+		notImplemented(w, req)
+		return
+	}
+	sub, ok := auth.SubjectFrom(req)
+	if !ok {
+		// The app group's gate always stores a subject before the handler runs; a missing one is a
+		// wiring bug and reports like every other handler-side failure (the same branch handleMe
+		// carries).
+		WriteErrorf(w, req, http.StatusInternalServerError, "internal", "no authenticated subject on the request")
+		return
+	}
+	r.deps.Auth.Sessions.Logout(sub.SessionID, w)
+	// auditWrite builds this POST's row from the pre-gate request; hand it the resolved subject the
+	// way handleLoginLocal does, so the audit row names the user who logged out instead of
+	// serialising the actor as {} (WP36's fix, same shape).
+	r.setAuditSubject(req, sub)
 	_ = writeDTO(w, req, http.StatusOK, dto.LoginResult{Username: sub.Username, Role: dto.Role(sub.Role)})
 }
 

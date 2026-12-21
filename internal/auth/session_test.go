@@ -468,9 +468,10 @@ func TestSessionStoreRevoke(t *testing.T) {
 
 func TestSessionStoreClear(t *testing.T) {
 	// Clear is the *client-side* half of a logout response: MaxAge -1 + epoch expiry tells the browser to
-	// drop the cookie. It deliberately leaves the server-side table alone — the store has no
-	// "logout" method that combines both, which the WP9 FOLLOW-UPS report as the reason a captured
-	// cookie stays valid server-side after a Clear-only logout.
+	// drop the cookie. It deliberately leaves the server-side table alone. The store had no "logout"
+	// method that combines both — the WP9 FOLLOW-UPS (F10) named that absence as the reason a captured
+	// cookie stays valid server-side after a Clear-only logout; WP61 added Logout below, and this test
+	// keeps Clear's half honest on its own.
 	store := NewSessionStore()
 	sub := Subject{ID: "u1", Username: "alice", Role: RoleMember, Credential: KindOIDC}
 	id, err := store.Issue(sub, nil)
@@ -503,6 +504,62 @@ func TestSessionStoreClear(t *testing.T) {
 		t.Error("Clear removed the session from the store, want it to leave the server-side row in place")
 	}
 	store.Clear(nil) // the nil-w guard
+}
+
+func TestSessionStoreLogout(t *testing.T) {
+	// Logout is the combined method WP61's F10 names as missing: the server half (Revoke) and the
+	// client half (Clear) in one call. Each assertion names the half a mutation would remove — drop
+	// the Revoke line from Logout and the still-valid-session check below fails; drop the Clear line
+	// and the cookie checks fail.
+	store := NewSessionStore()
+	aliceID, err := store.Issue(Subject{ID: "u1", Username: "alice", Role: RoleMember, Credential: KindOIDC}, nil)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	bobID, err := store.Issue(Subject{ID: "u2", Username: "bob", Role: RoleMember, Credential: KindOIDC}, nil)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	store.Logout(aliceID, rec)
+
+	// Server half: alice's session no longer resolves — a captured cookie stops being a credential.
+	if _, ok := store.Lookup(bearerlessCookieRequest(t, aliceID)); ok {
+		t.Errorf("Logout left alice's session %q resolvable: the server half did not run and the session stays valid until its idle timeout", aliceID)
+	}
+	// Logout ends the caller's session, not the store: bob's row survives.
+	if _, ok := store.Lookup(bearerlessCookieRequest(t, bobID)); !ok {
+		t.Error("Logging out alice also removed bob's session")
+	}
+	if n := store.Len(); n != 1 {
+		t.Errorf("Len() = %d, want 1", n)
+	}
+
+	// Client half: the response expires the cmxweb_session cookie.
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("Set-Cookie count = %d, want 1", len(cookies))
+	}
+	c := cookies[0]
+	if c.Name != CookieName {
+		t.Errorf("Name = %q, want %q", c.Name, CookieName)
+	}
+	if c.Value != "" {
+		t.Errorf("Value = %q, want the empty string — the browser still holds the logged-out cookie", c.Value)
+	}
+	if c.MaxAge != -1 {
+		t.Errorf("MaxAge = %d, want -1 — the cookie would survive a reload", c.MaxAge)
+	}
+	if !c.Expires.Equal(time.Unix(0, 0)) {
+		t.Errorf("Expires = %v, want the epoch", c.Expires)
+	}
+
+	// The nil-w guard still holds through Logout (Clear's), and the second call lands the second half.
+	store.Logout(bobID, nil)
+	if n := store.Len(); n != 0 {
+		t.Errorf("Len() = %d after both logouts, want 0", n)
+	}
 }
 
 func TestSessionStoreConcurrentAccess(t *testing.T) {

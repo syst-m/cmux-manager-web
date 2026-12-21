@@ -40,12 +40,13 @@ Each entry carries:
 
 - **what the follow-up is**, in the words the citing site used;
 - **Pointed at by** — the `file:line` that sent the reader here, and the sentence;
-- **Status** — one of four labels.
+- **Status** — one of five labels.
 
 | Status | Means |
 |---|---|
 | **Open** | nothing in the tree says it was fixed. |
 | **Closed** | the tree says so, and the entry names the evidence — a spec row that now declares the parameter, a docblock that now reads differently. |
+| **Closed, description corrected** | the finding is closed **and the entry's own description turns out to have been wrong** in some respect. The correction rides along with the closure, so the next reader does not re-verify a premise that never held. |
 | **Not recovered** | the citing site asserts that something was recorded here without saying what, and the text survives only in an agent report that is not in the tree. It is labelled, not reconstructed. |
 | **Recorded** | a shape the code documents on purpose. No fix is owed by anyone; the entry exists so the next reader does not mistake it for a defect. F20 is this; F17 is `Open` on its resolution only. |
 
@@ -227,7 +228,12 @@ Clear-only logout.
 > table alone — the store has no 'logout' method that combines both, which the WP9 FOLLOW-UPS report
 > as the reason a captured cookie stays valid server-side after a Clear-only logout."*
 
-**Status: Open** as the test's own comment leaves it. Not re-checked by WP54.
+**Status: Closed**, in WP61. The store now carries the combined method: `SessionStore.Logout` —
+`Revoke` then `Clear` — and `POST /api/v1/logout` (index row 40, api.md §2.8) calls it, so the
+Clear-only logout the entry describes is a shape the app can no longer produce through its own
+endpoint. Evidence: `internal/auth/session.go` (`Logout`), `internal/auth/session_test.go`
+(`TestSessionStoreLogout` — each half observed failing independently under mutation), and
+`internal/api/login.go` (`handleLogout`).
 
 ### F11 — the OIDC audience check is skipped when no `client_id` is set
 
@@ -239,7 +245,23 @@ minted for anyone verifies. `Validate` requires the client id, but `New` never c
 > calls Validate (see the WP9 FOLLOW-UPS), so --auth=oidc with an empty --oidc-client-id starts and
 > then accepts any audience."*
 
-**Status: Open** as the test's own comment leaves it. Not re-checked by WP54.
+**Status: Closed — description corrected**, in WP60. `NewOIDCRP` called `Validate()` nowhere:
+`Validate` has always required the client id and the constructor never asked. `newOIDCRP` now does,
+gated on the new `oidcEndpointsComplete` — the full endpoint set `DefaultOIDCConfig` returns, the
+shape `cmd/cmxweb` assembles — so an invalid OIDC config is a construction error rather than a
+permissive runtime. The gate is the measured part: ungated, the constructor breaks 143 tests across
+`internal/api`, `internal/auth` and the proofs, because every consumer but `auth.go` builds its
+config by hand out of two or three fields. Two caveats the register should carry, both found while
+measuring. (i) The original citation grepped `Validate()` inside `oidc.go` only; `auth.go:311` has
+called it since WP19 under `oidcConfigured(cfg.OIDC) && consulted`, so the deploy path `--auth=oidc`
+with an empty client id was already a startup error. F11's live residual was every caller that is
+not `auth.New`. (ii) `Verify`'s audience check is still gated on `rp.cfg.ClientID != ""` — the
+package chose the constructor fix over making the request-time check unskippable, and that half is
+deliberately left as it was.
+
+*(WP61 re-checked caveat (i) against the tree while writing this line: `internal/auth/auth.go:310`
+reads `if oidcConfigured(cfg.OIDC) && (app.Accepts(KindOIDC) || metricsMode.Accepts(KindOIDC))`,
+and `:311` calls `cfg.OIDC.Validate()`.)*
 
 ### F22 — `oidc.go`'s `!= ""` guard counts the `REPLACE-ME` placeholder as a configured client secret
 
@@ -409,7 +431,37 @@ YAML document that merely is not a kubeconfig and hands back an empty config rat
 > kubeconfig is tolerated by clientcmd and yields an empty config rather than an error — recorded in
 > the FOLLOW-UPS.)"*
 
-**Status: Open.** Not re-checked by WP54.
+**Status: Closed — description corrected**, in WP59. The guard the package specified is in:
+`RESTConfig()`'s kubeconfig branch rejects the empty `Host` after `BuildConfigFromFlags` succeeds,
+with an error naming the file and not its contents. But WP59 measured the premise the entry rests
+on before building on it, and the premise was wrong: `BuildConfigFromFlags` cannot produce a
+hostless `rest.Config` at all — 144 inputs enumerated, zero hostless — the loader either errors or
+silently substitutes the in-cluster config. So the empty-`Host` result described above cannot come
+from the path the citation quotes; the guard is defense in depth for a case measurement says never
+fires, and the live defect sits beside it. That half is F23. Evidence: `internal/kube/client.go`
+(the kubeconfig branch of `RESTConfig`) and `internal/kube/client_test.go` (the new case beside the
+unparseable-file assertion).
+
+### F23 — a parseable kubeconfig that is not a kubeconfig silently becomes the in-cluster config
+
+The live half of F21, split out when WP59 verified the premise. `BuildConfigFromFlags` was measured
+across 144 inputs — parseable documents that are not kubeconfigs, in the shapes the loader admits —
+and returned a hostless `rest.Config` for none of them: the loader either errors outright or
+silently substitutes the in-cluster config. The substitution is the half that bites:
+`kube.kubeconfig: <a parseable file that is not a kubeconfig>` in a pod does not hand back a config
+pointing nowhere the way F21 described — it produces whatever cluster the pod's ServiceAccount
+points at, and the bad file is never named anywhere. WP59's guard cannot catch it: a substituted
+in-cluster config has a host and passes the empty-`Host` check.
+
+> **Pointed at by** `docs/work-packages/wave21-kubeconfig-validation.md:24-25` — *"clientcmd finds
+> no clusters, no contexts and no authinfos, and hands back a `*rest.Config` whose `Host` is the
+> empty string."* — the premise the same package ordered verified (*"Check it against the library
+> and the two sibling branches … say so in the report rather than implementing a check that rejects
+> a working config"*); WP59 checked, found the premise false, and the measurement reaches the
+> register through the wave-21 merge, the report not being in the tree.
+
+**Status: Open.** Found by WP59, numbered by WP61: the report proposed it as F22, and F22 is the
+`REPLACE-ME` finding above — the register's highest number — so the entry took the next open one.
 
 ---
 
@@ -489,6 +541,10 @@ The remaining entries — F4, F9, F10, F11, F14, F15, F17, F18, F19, F20, F21 �
 citing site gives. F9's closure is stated by `docs/work-packages/wave5-wiring-api.md`, which is the
 record that survived in the tree; the rest were not independently re-derived and are not claimed to
 have been.
+
+*(Appended after wave 21: three of these — F10, F11 and F21 — are now closed by WP61, WP60 and
+WP59 respectively. The WP54 sentence above is left as written; each entry's own status line carries
+the closure and its evidence.)*
 
 ## Adding an entry
 

@@ -224,6 +224,16 @@ func (s *SessionStore) Clear(w http.ResponseWriter) {
 	http.SetCookie(w, c)
 }
 
+// Logout ends one session — the combined method F10 names as missing: the server half Revoke does
+// and the client half Clear does, in one call. Both halves or neither. Revoke alone expires the
+// session but hands the browser back a cookie that still resolves for anything that did not call
+// this; Clear alone is the bug F10 described — a logout that only cleans up the browser while the
+// session stays valid server-side until its idle timeout.
+func (s *SessionStore) Logout(id string, w http.ResponseWriter) {
+	s.Revoke(id)
+	s.Clear(w)
+}
+
 // Len reports the live session count (a metric hook and a test affordance).
 func (s *SessionStore) Len() int {
 	s.mu.RLock()

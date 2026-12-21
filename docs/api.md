@@ -299,6 +299,22 @@ end of the table rather than beside the auth rows above, so the insertion did no
 (WP8). In v1 roles resolve per request from the Secret / freeidp group claim; `lastSeenAt` fills
 with v1.1's users table.
 
+### 2.8 `POST /api/v1/logout` — log out [v1]
+
+The other half of the auth pair: §2.7 reads the caller's identity, this ends the session it was
+issued under. **Both halves, in one call** — the session behind the caller's credential is revoked
+server-side (`SessionStore.Logout`, the combined method F10 named as missing: `Revoke` on the
+session id), and the `cmxweb_session` cookie is expired in the same response (MaxAge `-1`, epoch
+expiry, §2.5's policy preserved) — so a captured cookie stops resolving *and* the browser drops its
+own. A Clear-only logout is exactly the bug F10 described: the browser cleans up, the session
+stays valid until its idle timeout. Group **app**, not open: an open logout answers 200 to an
+unauthenticated request while revoking nothing. A caller holding either credential (§2.1) can
+meaningfully end it — cookie callers send `X-Cmxweb: 1` (§2.5); a Bearer caller's revoke is a
+no-op on the empty session id. The body is the ended credential's summary — the `LoginResult` of
+§2.3, not a logout-only shape. Endpoint index row **40**: appended after row 39 by the same rule
+row 39 set (WP8) — appended, not inserted, so §3's numbering and every row citation survive it.
+(WP61. The SPA sign-out button that calls this is wave 22's.)
+
 ---
 
 ## 3. Endpoint index
@@ -346,6 +362,7 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 | 37 | WS | `/api/v1/ws/logs` | log stream | R | app | v1 |
 | 38 | WS | `/api/v1/ws/exec` | terminal (pods/exec bridge) | M | app | v1 |
 | 39 | GET | `/api/v1/me` | whoami — the caller's own user | R | app | v1 |
+| 40 | POST | `/api/v1/logout` | log out — revoke the caller's session, clear the cookie | R | app | v1 |
 
 ---
 
