@@ -925,6 +925,64 @@ lives in exactly one file, which makes the kind-only and full-pair comparisons a
 injection here. The brief asked for a mutation the tree cannot isolate; the package said so rather than
 manufacturing a pass.
 
+## Wave 25 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [WP71 — F51: the OIDC token exchange discards the error body](wave25-auth-error-body.md) | `internal/auth/oidc.go`, `internal/auth/oidc_test.go`, `docs/api.md` | deep-coder |
+| [WP72 — F49 and F50: `LogRow` renders a `stream` it never shows](wave25-logrow-stream.md) | `web/src/components/LogRow.tsx`, `web/src/components/LogRow.test.tsx`, `web/src/api/types.ts`, `web/dist/**`, `e2e/journeys/05-logs.spec.ts` | deep-coder |
+| [WP73 — F31: splitting `prometheus.cache` into two TTLs is the published-contract change wave 22 deferred](wave25-config-schema-split.md) | `cmd/cmxweb/config.go`, `cmd/cmxweb/config_test.go`, `internal/collector/prometheus.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md`, `docs/data-flow.md` | deep-coder |
+
+**Three packages, not four, and the fourth is deferred on purpose.** Wave 24 closed four entries (F34,
+F35, F39, F48) and left nine open. Of those nine, three are terminal (F3's TOML grammar, closed by never
+adding a parser; F26 and F27, this session's own process findings), one is not delegatable (M3's browser
+half — a callback arriving with a real code needs a browser holding a freeidp session), and the
+remaining actionable set is F51, F37, F49+F50, and F31 — four packages. **F37 is deferred to wave 26.**
+It is a real cost (`ws.go:1054-1056` states it plainly: every snapshot and every 2 s poll re-runs the
+secret comparison for every pod, one Secret read per secret reference, multiplied by connections) but
+fixing it needs a design decision the brief cannot make for the agent — *where does the fingerprint
+cache live* — and a package whose main output is an argument produces a branch the orchestrator has to
+re-litigate. The skill's ceiling is the orchestrator's verification throughput, not the agent count, and
+three verified merges beat four argued ones.
+
+**Step 0 findings, all four verified against `94dd8ec` rather than carried forward.**
+
+1. **F51's own register text cites `oidc.go:456-457` and the citation is right** — the token exchange
+   returns `fmt.Errorf("auth: oidc: token exchange: unexpected status %d", …)` and drops the body. The
+   finding that *isn't* right is the register's implication that §1.3 already covers it: `unauthenticated`
+   at 401 exists at `docs/api.md:57`, so no new row is needed, and the brief says so rather than
+   inventing one.
+2. **WP72's premise corrects WP70's report.** WP70's report said `grep -n stream web/src/components/LogRow.tsx`
+   "hits only three prose lines"; the file has **two** occurrences (lines 2 and 4), both prose about
+   transports. The brief carries the corrected count and tells the agent to verify it.
+3. **WP73's site list gains a sixth row the register's own five-site list omits.**
+   `cmd/cmxweb/config_test.go:235`'s `TestPrometheusCacheSetsBothTTLs` is WP64's F1 test — the test that
+   pins *one key, both TTLs* — and the split's whole point is that they are no longer one value. The
+   brief forbids deleting it and requires the report to name which rows survive.
+4. **`.github/workflows/ci.yml` is *not* a site.** It has `cache:` hits at lines 151 and 204, but they
+   are `actions/setup-node` cache settings, not the prometheus key — so ci.yml is unaffected and WP73
+   does not own it. That would have been a false ownership claim if the register's list had been taken
+   at face value.
+
+**Finding numbers pre-allocated; no new sections.** WP71 → F52. WP72 → F53. WP73 → F54. All belong in
+existing sections (the register's numbered sections are 1, 2, 4, 5, 6, 7, 8 — there is no section 3,
+which the briefs' "sections 1–8" phrasing obscures; noted in wave 24's close-out rather than corrected,
+since inventing a section 3 is a larger claim than the gap).
+
+**`docs/FOLLOW-UPS.md` has no owner this wave — the orchestrator owns it.** Wave 23 gave it four
+co-owners and one merge conflicted; wave 24 gave it one. With three packages this wave the pattern that
+actually removed the contention is the report-only one: every brief puts its register text in the report
+and the orchestrator applies it at merge. That is also why WP71 owns `docs/api.md` and WP72 does not —
+`docs/api.md` is a seam this wave and it gets exactly one of the three.
+
+**Ports: three pairs, one per package.** WP71 → `E2E_PORT=8186` (claims 8187), WP72 → 8188 (8189),
+WP73 → 8190 (8191). `Makefile:311` derives the off-profile server's port as `E2E_PORT + 1`, so each
+allocation claims two. All three run `make e2e`: WP71 changes a Go path the login journey exercises,
+WP72 changes the bundle the served app renders from, WP73 changes the config the e2e binary loads — an
+e2e green is the only proof a shipped config still parses. `web/src` and `web/dist` have exactly one
+owner (WP72), so `make web` and `make dist-check` run in WP72's worktree only and `npm ci` is forbidden
+in all three.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
