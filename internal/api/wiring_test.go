@@ -391,11 +391,18 @@ func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Rou
 	}); err != nil {
 		t.Fatalf("tokens.Add: %v", err)
 	}
+	// The budget is set so the fixture carries §14's limiter in the production shape rather than
+	// the disabled zero value: a local-credentials failure budget of 5 per 15 minutes. Nothing
+	// else in the suite spends more than a couple of failed logins per fixture, and the honest
+	// configuration is the one that lets the 429's Retry-After pin (response_test.go) run through
+	// the real endpoint instead of only through writeRateLimited's unit pin.
+	localCfg := auth.DefaultLocalConfig()
+	localCfg.Users = []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+	}
 	authenticator, err := auth.New(auth.Config{
 		Auth: "token", AuthMetrics: "none", Tokens: tokens, OnAuthError: WriteAuthError,
-		Local: auth.LocalConfig{Users: []auth.LocalUser{
-			{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
-		}},
+		Local: localCfg,
 	})
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)

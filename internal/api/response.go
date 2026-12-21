@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
@@ -47,6 +48,44 @@ const (
 // — and the wire value keeps the repo's X-Cmxweb- family (the value this file shipped before the
 // collapse), so response headers do not move and the SPA's and the manifests' agreements hold.
 const HeaderRequestID = auth.HeaderRequestID
+
+// HeaderDryRun marks §1.7's dry-run responses. WP40: the header has been declared in docs/api.md and
+// the schema's per-path headers since the dry-run contract landed, but the three lines that set it
+// lived inline in writeGate's dry-run arm in sessions.go. They now live here, beside the writer they
+// configure, so "the Go sets X-DryRun" is a property of response.go rather than of whichever handler
+// happens to own the arm — and the other dry-run call sites (leases, tokens) get the header by going
+// through the same gate.
+const HeaderDryRun = "X-DryRun"
+
+// writeDryRun writes §1.7's plan response: the body is the dto.DryRunResponse, the header rides on
+// it, and no ETag is minted — a body that describes work not done is not a versioned resource.
+// Cache-Control is set here rather than left to writeBody because writeJSON writes directly; the
+// plan is per-request output, so like writeBody's 200s it is no-store.
+func writeDryRun(w http.ResponseWriter, plan dto.DryRunResponse) error {
+	w.Header().Set(HeaderDryRun, "true")
+	w.Header().Set("Cache-Control", "no-store")
+	return writeJSON(w, http.StatusOK, plan)
+}
+
+// HeaderRetryAfter is §14's back-off promise on a 429. It sat in the contract — §14 and the spec's
+// x-error-codes table both promised it — while the Go sent no 429 carrying it; writeRateLimited is
+// the one place a 429 is written, so the header cannot again be promised in one document and sent
+// by none.
+const HeaderRetryAfter = "Retry-After"
+
+// writeRateLimited writes the 429 rate_limited envelope with the Retry-After header, delay-seconds.
+// The wait is rounded up to whole seconds and never sent as zero: a 429 that says "retry now" says
+// nothing, and the sub-second remainder of the window is exactly when the next attempt fails.
+func writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Duration, format string, args ...any) {
+	if retryAfter > 0 {
+		secs := (retryAfter + time.Second - 1) / time.Second
+		if secs < 1 {
+			secs = 1
+		}
+		w.Header().Set(HeaderRetryAfter, strconv.FormatInt(int64(secs), 10))
+	}
+	WriteErrorf(w, r, http.StatusTooManyRequests, "rate_limited", format, args...)
+}
 
 // writeJSON serialises v and writes it with status. The encoder writes straight to w rather than
 // through a buffer so a large list does not cost two allocations, and the returned error is the
@@ -167,6 +206,15 @@ func matchETag(r *http.Request, tag string) bool {
 // It is exported because auth.Config takes it as OnAuthError — the Authenticator renders its own
 // failures through this function so there is exactly one error shape on the wire, whether the failure
 // came from the gate or from a handler.
+//
+// WP40: the envelope now serialises through dto.Error — the type components.schemas.Error generates —
+// instead of a hand-written struct. The two had drifted apart on the one rule the schema states:
+// `required: [code, message]` means an SDK generated from the schema makes both members mandatory,
+// while the hand-written struct carried `,omitempty` on all four fields and dropped an empty message
+// off the wire entirely. code never was empty in practice (the fallback above), but message and
+// requestId could, and the schema is what a third-party client is generated against. dto.Error's
+// required members take the bare json tag, the optional ones `,omitempty` — the wire spelling is
+// generated once, from the same document the rest of the contract is read from.
 func WriteError(w http.ResponseWriter, r *http.Request, status int, code, message string, details map[string]any) {
 	if code == "" {
 		code = "internal"
@@ -178,14 +226,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 	if r != nil {
 		requestID = RequestID(r)
 	}
-	body := struct {
-		Error struct {
-			Code      string         `json:"code,omitempty"`
-			Message   string         `json:"message,omitempty"`
-			RequestID string         `json:"requestId,omitempty"`
-			Details   map[string]any `json:"details,omitempty"`
-		} `json:"error"`
-	}{}
+	body := dto.Error{}
 	body.Error.Code = code
 	body.Error.Message = message
 	body.Error.RequestID = requestID
