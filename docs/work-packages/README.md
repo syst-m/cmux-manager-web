@@ -490,6 +490,38 @@ Four queue premises checked before writing the packages, and two of them did not
 `cmux-manager-web` client row, which is another session's work and that session is idle — a blocked item
 is queued, not parallelised.
 
+## Wave 17 packages
+
+One package. `main` @ `51d6fe2`, with wave 16's four merged packages in it and
+`wp49-palette-leg` still live on `e2e/journeys/**`.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave17-plan-rederive](wave17-plan-rederive.md) | `docs/plan.md` — the M4, M5 and M6 rows only | standard |
+
+**Why one package and not four.** The wave-16 rule was that a wave is the open list, not a
+feature invented to look busy, and the same test applies here. The internal work that is
+actually left is: `wp49-palette-leg` (in flight), G1's fixture + journey legs and G4's
+login-form leg (both owned by `e2e/journeys/**`, so both wait for WP49 to merge), and
+`docs/plan.md`'s three un-re-derived rows. The `redirect_base` OIDC fix stays blocked on
+freeidp's client row, as wave 16 left it.
+
+**The finding that is this package's deliverable.** M4, M5 and M6 between them list nine open
+queue items; eight are closed and the ninth is a spec gap, not a defect. Verified per item by
+opening the file that closes each one — `internal/api/response.go:77`'s `const HeaderDryRun` and
+`:85`'s `writeDryRun` for the `X-DryRun` item (the production setter, not the test that sets the
+header by hand), `docs/api.md:960`'s own *"recorded by WP31, closed by WP40"* for `Retry-After`,
+`internal/api/dto/dto.go:31`'s missing `omitempty` for the error-envelope item,
+`web/src/components/Terminal.tsx:55,60,110` for the stdin-as-binary item,
+`internal/metrics/exec_sessions.go:11` for the websocket metric, `internal/kube/cache.go:111`
+taking the `ctx` M6 said it was missing. The one genuinely open item is `wsExecCommand` at
+`internal/api/ws.go:135` — and its own docblock at `:130` already says §13.3 does not specify a
+command, so the fix belongs in the spec, not in picking a different shell in Go.
+
+This is the M4 row's own documented disease, reproduced at scale: that row already carries
+*"the row carried a fixed defect as open for eight commits before anyone re-derived it"* about
+one item WP42 had fixed. WP48 re-derived M3's row and the matrix and left these three behind.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
