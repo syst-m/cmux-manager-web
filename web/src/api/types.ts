@@ -270,7 +270,13 @@ export interface DriftReport {
   committedAt?: Timestamp;
 }
 
-/** `SessionMetricsResponse` (§4.6) — `metric` is a string (`container_cpu`), not a union. */
+/**
+ * `SessionMetricsResponse` (§4.6) — `metric` is a string, not a union. The string carries the
+ * collector allowlist's name (`session_cpu` / `session_memory`, internal/collector/queries.go),
+ * which is what the handler echoes per series; openapi's SessionMetricsResponse example once
+ * named `container_cpu`, the raw cadvisor metric inside session_cpu's query rather than a
+ * servable name (WP41 item 3 — the openapi one-line fix is WP40's).
+ */
 export interface MetricsPoint {
   ts?: Timestamp;
   /** Quantity or float as a string; null when the sample is missing. */

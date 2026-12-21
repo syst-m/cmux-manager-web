@@ -93,6 +93,18 @@ rules:
   # manager actually rotates. The cross-namespace shape of this Role was not verifiable from the
   # audit box (namespace-scoped kube context, `kubectl auth can-i` at cluster scope Forbidden);
   # the resourceNames narrowing is the fix WP27 could verify here.
+  #
+  # WP41 item 7 verified the cross-namespace shape from a box that can list namespaces, against
+  # the deployed Role: as system:serviceaccount:ade-sandbox:cmux-manager-web, can-i
+  # get secret/cmux-ssh-key -n ade-sandbox → yes, and get secret/ade-agent-keys -n ade-sandbox →
+  # no (the namespace holds a fourth Secret the rules do not name — the narrowing bites even
+  # inside its own namespace); get secret and create pods/exec in kube-system, monitoring and
+  # freeidp → no; and no ClusterRoleBinding anywhere references the SA. So the Role is
+  # ade-sandbox-only at both levels — and the app's own read path agrees: every informer and
+  # GetSecret is scoped to the one namespace cfg.Kube.Namespace names, so a session in a second
+  # namespace never enters the list the handlers resolve {id} against. Single-namespace is the
+  # intended v1 scoping, not an oversight; v2 widens by namespace opt-in label, as the "Deliberately
+  # absent" note above already says.
   - apiGroups: [""]
     resources: ["pods", "services", "events", "persistentvolumeclaims",
                 "configmaps", "statefulsets"]

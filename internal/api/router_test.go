@@ -437,6 +437,42 @@ func TestEmbeddedSPAAndAssets(t *testing.T) {
 			t.Errorf("GET /assets/nope.css = %d, want 404", rec.Code)
 		}
 	})
+
+	// F-02: a deep link to a client-side route must serve the SPA and be gated like the shell it
+	// comes from. Before Table.Lookup's second pass it resolved to no row, the gate passed the
+	// request through on a RouteError, and an anonymous deep link got the shell the way `/assets/*`
+	// would have if assets were in the open group — a gated path opened through an unauthenticated
+	// route. An anonymous deep link now answers what an anonymous `/` answers: the 401 envelope.
+	t.Run("deep link", func(t *testing.T) {
+		rec := doRequest(router, http.MethodGet, "/machines/sess-1", "")
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous GET /machines/sess-1 = %d, want 401 (the shell's own answer)", rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), `"unauthenticated"`) {
+			t.Errorf("anonymous deep-link body %q, want the unauthenticated envelope", truncate(rec.Body.String()))
+		}
+		rec = doRequest(router, http.MethodGet, "/machines/sess-1", token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /machines/sess-1 with a token = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("deep-link Content-Type %q, want text/html (the client routes from here)", ct)
+		}
+	})
+
+	// The other half of the second pass: a miss under a claimed top-level segment is still a
+	// routing answer, not an auth one — a typo'd /api/v1 path answers the 404 envelope it did
+	// before the deep-link fix, not a 401 that tells the caller to authenticate for an endpoint
+	// that does not exist.
+	t.Run("typo'd API path stays a 404", func(t *testing.T) {
+		for _, tc := range []struct{ name, tok string }{{"anon", ""}, {"auth", token}} {
+			rec := doRequest(router, http.MethodGet, "/api/v1/definitely-not-a-route", tc.tok)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s GET /api/v1/definitely-not-a-route = %d, want 404: %s",
+					tc.name, rec.Code, truncate(rec.Body.String()))
+			}
+		}
+	})
 }
 
 func TestMetricsExposition(t *testing.T) {

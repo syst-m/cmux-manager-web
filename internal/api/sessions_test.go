@@ -1610,6 +1610,70 @@ func TestSessionKeysAuthorizedRoute(t *testing.T) {
 	}
 }
 
+// TestSessionKeysAuthorizedIfMatch is §6.2's precondition half (WP41 item 1): the PUT that accepts any
+// body overwrites the deploy script's key silently, so the test that matters is the mismatch, not the 200
+// — TestSessionKeysAuthorizedRoute above passes a PUT that enforces nothing. The tag the precondition
+// compares against is re-derived from the current KeysResponse (etagForBody), so the client hands back
+// what GET …/keys itself put on the wire and no cached validator is involved.
+func TestSessionKeysAuthorizedIfMatch(t *testing.T) {
+	router, token, st, _ := keysRouter(t)
+	_, newPublic := fixtureKeys(t)
+	path := "/api/v1/sessions/" + fixtureSession + "/keys/authorized"
+
+	get := doRequest(router, http.MethodGet, "/api/v1/sessions/"+fixtureSession+"/keys", token)
+	if get.Code != http.StatusOK {
+		t.Fatalf("GET …/keys = %d, want 200: %s", get.Code, truncate(get.Body.String()))
+	}
+	tag := get.Header().Get("ETag")
+	if tag == "" {
+		t.Fatal(`GET …/keys carried no ETag; the If-Match precondition has nothing to compare against`)
+	}
+
+	// A stale validator — another writer got there first. §1.3's answer is 409 conflict, the code the
+	// two config PUTs use, and the body names the §6.2 failure the precondition exists for.
+	rec := doBodyIfMatch(router, http.MethodPut, path, token, `{"publicKey":"`+newPublic+`"}`, `"W/stale0000000000000"`)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("PUT keys/authorized with a stale If-Match = %d, want 409: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code := errorCode(t, rec); code != "conflict" {
+		t.Errorf("stale If-Match: code = %q, want conflict", code)
+	}
+	if !strings.Contains(rec.Body.String(), "changed since they were read") {
+		t.Errorf("stale If-Match body = %s, want it to say the keys changed since they were read",
+			truncate(rec.Body.String()))
+	}
+	// A rejected write stages no event — the same rule F-07's audit wrapper states for every write.
+	if n := auditCount(t, st, "sessions.keys.authorized"); n != 0 {
+		t.Errorf("audit rows after a rejected PUT = %d, want 0", n)
+	}
+
+	// `*` matches any current representation (§1.3), so it passes the precondition.
+	rec = doBodyIfMatch(router, http.MethodPut, path, token, `{"publicKey":"`+newPublic+`"}`, `*`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf(`PUT keys/authorized with If-Match "*" = %d, want 200: %s`, rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The tag the GET itself attached passes, and does so after a successful write too: kube's fake
+	// folds stringData on a real apiserver but keeps it separate here, so the fake's Data — and with
+	// it the re-derived tag — still holds the original key. That is the fake's limitation the write
+	// test above already documents; here it keeps the tag valid across both passes.
+	rec = doBodyIfMatch(router, http.MethodPut, path, token, `{"publicKey":"`+newPublic+`"}`, tag)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT keys/authorized with the GET's own ETag = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if n := auditCount(t, st, "sessions.keys.authorized"); n != 2 {
+		t.Errorf("audit rows after the two accepted writes = %d, want 2", n)
+	}
+
+	// And the header stays optional, exactly as it is on the config PUTs: an absent If-Match means no
+	// precondition. TestSessionKeysAuthorizedRoute already PUTs without one throughout; this pins it
+	// beside the arms that do send one.
+	rec = doBody(router, http.MethodPut, path, token, `{"publicKey":"`+newPublic+`"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT keys/authorized with no If-Match = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
 // TestSessionHostKeyRegenerateRoute is POST …/keys/host:regenerate (§6.3, role A): the second
 // confirmation-gated action, and the one whose remediation is a footgun — every client's known_hosts entry
 // dies with the old key, which is why the response carries the ssh-keygen command the operator must run.

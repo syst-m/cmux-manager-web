@@ -54,6 +54,15 @@ data:
       # oidc | local | token | both | off (auth.ParseMode); the comment here used to list three of five.
       mode:            both
       local_enabled:   true        # bootstrap floor: works when freeidp is down
+      # The CIDRs whose X-Forwarded-For may assert the client (audit F-03, WP41 item 6). This is the
+      # value the pod must trust because of where it sits: traffic reaches the pod through the
+      # ade-sandbox ingress LoadBalancer at 10.10.111.144, and the MetalLB pool serving it is
+      # serv-net 10.10.111.128/25 — the LB VIP and the nodes that front it all live inside that
+      # range. Without this key the binary ran on the built-in default — trust no proxy — so the
+      # very header the ingress is there to set was ignored, and the login rate limit keyed on
+      # whatever address the pod happened to see. A peer outside the set cannot borrow it: the
+      # header is ignored and the direct peer address is the client.
+      trusted_proxies: ["10.10.111.128/25"]
       oidc:
         issuer:        https://10.10.111.140
         redirect_base: https://10.10.111.144

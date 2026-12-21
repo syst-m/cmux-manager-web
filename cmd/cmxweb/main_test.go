@@ -13,8 +13,14 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -51,7 +57,7 @@ func buildTestDeps(t *testing.T, mode string, secretData map[string][]byte) api.
 		t.Fatalf("kube.NewWithClientset: %v", err)
 	}
 
-	deps, err := buildDeps(cfg, serveFlags{}, client, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	deps, err := buildDeps(t.Context(), cfg, serveFlags{}, client, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatalf("buildDeps: %v", err)
 	}
@@ -132,5 +138,91 @@ func TestBuildDepsMissingSecretStillStarts(t *testing.T) {
 	}
 	if n := len(deps.Auth.Local.Users()); n != 0 {
 		t.Errorf("local users = %d, want 0 with no Secret present", n)
+	}
+}
+
+// TestTrustedProxiesAreEnforcedAgainstThePeer is WP41 item 6's enforcement half. The package is
+// specific that this one must prove enforcement, not reading: a test that only checks a listed proxy
+// works proves the config field is parsed, and the mutant that would pass it is one that trusts
+// everyone's X-Forwarded-For. So the two arms run in opposite directions against the rate limit the
+// set exists to protect — POST /api/v1/login/local's per-(username, IP) budget (§14, MaxAttempts 5):
+//
+//   - An unlisted peer talking to the pod directly, rotating the header per attempt so each attempt
+//     claims a fresh bucket. The peer must NOT be trusted: every failure keys on 203.0.113.9 and the
+//     sixth attempt meets the limit. A mutant that trusts any peer passes this arm too... which the
+//     second arm catches.
+//   - A listed peer — the ingress LB at 10.10.111.144, the value deploy/templates ships — asserting
+//     clients through the header. The limit must key on the asserted address, so unique XFF values
+//     never collide and no attempt ever meets the budget. A mutant that never trusts anyone (the
+//     pre-fix state, which is what shipped for thirteen waves) buckets all eight attempts on the
+//     peer and 429s the sixth.
+//
+// The fixture writes exactly what the template writes and runs the real chain: loadFile →
+// authConfig → buildDeps → NewRouter.
+func TestTrustedProxiesAreEnforcedAgainstThePeer(t *testing.T) {
+	dir := t.TempDir()
+	cfgFile := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgFile, []byte("auth:\n  mode: both\n  trusted_proxies: [\"10.10.111.128/25\"]\n"), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	cfg, err := loadFile(cfgFile)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+
+	hash, err := auth.HashPassword("hunter2")
+	if err != nil {
+		t.Fatalf("auth.HashPassword: %v", err)
+	}
+	client, err := kube.NewWithClientset(kube.Config{Namespace: cfg.Kube.Namespace},
+		fake.NewSimpleClientset(&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: cfg.Auth.Local.SecretName, Namespace: cfg.Kube.Namespace},
+			Data: map[string][]byte{"users.yaml": []byte(
+				"- username: frank\n  role: admin\n  password_hash: " + hash + "\n")},
+		}))
+	if err != nil {
+		t.Fatalf("kube.NewWithClientset: %v", err)
+	}
+	deps, err := buildDeps(t.Context(), cfg, serveFlags{}, client, testLogger())
+	if err != nil {
+		t.Fatalf("buildDeps: %v", err)
+	}
+	router, err := api.NewRouter(deps)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+
+	attempt := func(remoteAddr, xff string) int {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/login/local",
+			strings.NewReader(`{"username":"frank","password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.RemoteAddr = remoteAddr
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	// Arm A: the unlisted attacker. Five rotations must each land a 401 under the same bucket —
+	// the peer's address — and the sixth must meet the limit.
+	for i := 1; i <= 5; i++ {
+		if code := attempt("203.0.113.9:41001", fmt.Sprintf("198.51.100.%d", i)); code != http.StatusUnauthorized {
+			t.Fatalf("unlisted peer, attempt %d = %d, want 401: the header moved the bucket off the peer", i, code)
+		}
+	}
+	if code := attempt("203.0.113.9:41001", "198.51.100.99"); code != http.StatusTooManyRequests {
+		t.Errorf("unlisted peer, attempt 6 = %d, want 429 — an unlisted peer's X-Forwarded-For "+
+			"was honored and the rotation bought a fresh bucket", code)
+	}
+
+	// Arm B: the listed ingress. Eight attempts, each asserting a distinct client; every one must
+	// be 401, because the buckets follow the header and none of them fills.
+	for i := 1; i <= 8; i++ {
+		if code := attempt("10.10.111.144:41002", fmt.Sprintf("198.51.100.%d", 50+i)); code != http.StatusUnauthorized {
+			t.Fatalf("listed peer, attempt %d = %d, want 401 — the ingress's X-Forwarded-For was "+
+				"ignored and every attempt bucketed on the peer (the pre-fix state)", i, code)
+		}
 	}
 }
