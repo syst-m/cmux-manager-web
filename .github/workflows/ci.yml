@@ -109,7 +109,7 @@ jobs:
       - name: licenses audit is current
         run: |
           go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
-          "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           make licenses-check
 
       - name: golangci-lint (pinned v1.64.8 — v1 schema config)
@@ -244,6 +244,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # rules-check extracts spec.groups with python3+PyYAML; setup-python does not
+      # ship it, so install it here (same pin as the lint job's contract above).
+      - name: install PyYAML
+        run: python3 -m pip install --quiet --disable-pip-version-check 'PyYAML>=6.0,<7'
 
       - name: rendered manifests are current
         run: make render-check
