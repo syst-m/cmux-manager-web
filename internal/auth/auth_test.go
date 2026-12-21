@@ -317,8 +317,10 @@ func TestNewValidatesEveryModeAtStartup(t *testing.T) {
 		{"empty app flag", "", "none", true},
 		{"empty metrics flag", "oidc", "", true},
 		{"both empty", "", "", true},
-		{"app off is a contradiction", "off", "none", true},
-		{"app none normalises to off, so it is too", "none", "none", true},
+		// The two WP50 flips: the app group takes off as of WP50 — the e2e harness's
+		// auth.mode: off profile — so off and its normalised alias both start clean.
+		{"app off is the WP50 profile", "off", "none", false},
+		{"app none normalises to off, so it is the profile too", "none", "none", false},
 		{"bogus app mode", "oidcv2", "none", true},
 		{"bogus metrics mode", "oidc", "bogus", true},
 		{"the shipped pair", "oidc", "none", false},
@@ -439,11 +441,15 @@ func TestModeFor(t *testing.T) {
 	if _, err := hand.ModeFor(Group("orbit")); err == nil {
 		t.Error("ModeFor(\"orbit\") = nil, want an error")
 	}
-	// An app group set to off re-validates through ModeFor, so a hand-built Authenticator cannot
-	// bypass ValidateFor by writing the map directly.
-	bad := &Authenticator{Table: Default(), Modes: map[Group]Mode{GroupApp: ModeOff, GroupOpen: ModeOff, GroupMetrics: ModeOff}}
-	if _, err := bad.ModeFor(GroupApp); err == nil {
-		t.Error("ModeFor(app) with mode off = nil, want the ValidateFor contradiction")
+	// A hand-built Authenticator still re-validates through ModeFor — what that check can catch
+	// changed in WP50: app+off used to be the ValidateFor contradiction it refused, and now the
+	// refusals it keeps are the open group's and the unknown group's.
+	handOff := &Authenticator{Table: Default(), Modes: map[Group]Mode{GroupApp: ModeOff, GroupOpen: ModeOff, GroupMetrics: ModeOff}}
+	if _, err := handOff.ModeFor(GroupApp); err != nil {
+		t.Errorf("ModeFor(app) with mode off = %v, want nil since WP50 (the e2e off profile)", err)
+	}
+	if _, err := handOff.ModeFor(Group("orbit")); err == nil {
+		t.Error("ModeFor(orbit) on the off hand-built Authenticator = nil, want an error")
 	}
 }
 
@@ -747,6 +753,57 @@ func TestAuthenticatePrefersBearerOverCookie(t *testing.T) {
 	}
 	if sub.Credential != KindToken || sub.Username != "ci-bot" {
 		t.Errorf("Authenticate = %+v, want the bearer subject ci-bot/token, not the cookie's", sub)
+	}
+}
+
+func TestOffModeAnonymousOnAGatedRoute(t *testing.T) {
+	// WP50: off became a legal mode for the app group — the e2e harness's auth.mode: off profile,
+	// the one in which the login form is fillable in a browser (docs/testing/matrix.md's G4) — and
+	// the role check has to answer it correctly. Under off, authenticate() admits the unauthenticated
+	// subject by design, so a role failure on a gated row is "no credential at all", which api.md
+	// §2.6 answers with 401 — not the 403 a bare RequireRole would produce. The SPA depends on the
+	// 401 half exactly: loadSession renders the login form on a 401 from /api/v1/me and shows the
+	// error panel for anything else (web/src/state/app.ts), so a 403 there would serve the SPA and
+	// still hide the form behind an ErrorPanel.
+	a := newTestAuth(t, Config{Auth: "off", AuthMetrics: "none"})
+
+	// The profile's serving half: a row the table declares with no role — the SPA shell — passes
+	// through as the anonymous subject. The form is served to anyone; that is the whole point.
+	if sub, err := a.AuthenticateGroup(GroupApp, newRequest(t, http.MethodGet, "/")); err != nil {
+		t.Errorf("off app group, GET / = %v, want the anonymous subject", err)
+	} else if sub.Credential != KindNone {
+		t.Errorf("GET / subject = %+v, want the anonymous subject", sub)
+	}
+
+	// The gated half: /api/v1/me requires read-only. The anonymous off-mode subject must fail as
+	// 401 — the error's identity and the status and code Status()/Code() map it to.
+	_, err := a.AuthenticateGroup(GroupApp, newRequest(t, http.MethodGet, "/api/v1/me"))
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("off app group, GET /api/v1/me = %v (%T), want ErrUnauthenticated", err, err)
+	}
+	if got := Status(err); got != http.StatusUnauthorized {
+		t.Errorf("Status(off anonymous on /api/v1/me) = %d, want 401", got)
+	}
+	if got := Code(err); got != "unauthenticated" {
+		t.Errorf("Code(off anonymous on /api/v1/me) = %q, want %q", got, "unauthenticated")
+	}
+
+	// The control the rewrite must not eat: under off, authenticate() ignores credentials entirely —
+	// WP19's bearer rule and the ModeOff switch agree — so even a valid token resolves to the
+	// anonymous subject. A read-only bearer on /api/v1/config/history (an admin row) therefore
+	// answers 401 like everything else: §2.6's 403 half has no off-mode case to live in at all.
+	// That is what makes the rewrite total — it fires on the subjectless and only the subjectless,
+	// never on a credential the gate let through and judged.
+	store := NewMemoryTokenStore()
+	if err := store.Add("cmxweb_"+strings.Repeat("k", 43), TokenRecord{
+		ID: "t1", Owner: "frank", Role: RoleReadOnly, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	a.Tokens = store
+	_, err = a.AuthenticateGroup(GroupApp, bearerRequest(t, http.MethodGet, "/api/v1/config/history", "cmxweb_"+strings.Repeat("k", 43)))
+	if !errors.Is(err, ErrUnauthenticated) {
+		t.Errorf("off app group, read-only bearer on /api/v1/config/history = %v (%T), want ErrUnauthenticated", err, err)
 	}
 }
 

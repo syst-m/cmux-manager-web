@@ -23,6 +23,16 @@
 #
 # Env:
 #   E2E_PORT        the HTTP port cmxweb listens on (default 8090; must be free)
+#   E2E_AUTH        the app group's auth mode for this instance — the profile (default `local`).
+#                   `local` is the suite's original profile: the app group is gated and the legs log
+#                   in through the API. `off` is the second profile WP50 added (matrix G4): the app
+#                   group serves the SPA unauthenticated, which is the only mode in which the login
+#                   *form* is fillable in a browser — the SPA's loadSession renders it on a 401 from
+#                   /api/v1/me, and off is the only mode that answers 401 to an anonymous read while
+#                   still serving `/`. Any value api.md §2.1 names (oidc|local|token|both|off|none)
+#                   is accepted; the two the harness is built around are local and off.
+#                   playwright.config.ts starts one instance per profile on its own port, so a run
+#                   has both.
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
 #   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way). A
 #       kept dir of a live run is spared by the reaper's pid check; of a dead run it is reaped.
@@ -57,6 +67,17 @@ set -m
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${E2E_PORT:-8090}"
+# The profile knob (see the Env block above), and it follows the env-var-driven-mode pattern §0
+# already sets with E2E_CHECK_ONLY / E2E_KILL_LEAKED rather than inventing a second convention.
+# Validated here, not left to the binary: an unknown mode is a startup error either way (auth.
+# ParseMode's closed set), but a check at the harness names the env var that was wrong instead of
+# quoting a Go error out of a log file.
+AUTH="${E2E_AUTH:-local}"
+case "$AUTH" in
+  oidc | local | token | both | off | none) ;;
+  *) printf '\ne2e/server: FAIL: E2E_AUTH=%s — want oidc|local|token|both|off|none (api.md §2.1)\n' "$AUTH" >&2
+     exit 1 ;;
+esac
 BIN="$ROOT/bin/cmxweb"
 HOST="127.0.0.1"
 BASE_URL="http://${HOST}:${PORT}"
@@ -104,6 +125,11 @@ fail() {
 # report-only for the case where a warm server is the *intended* state — Playwright's
 # `reuseExistingServer` fast path — and `E2E_CHECK_ONLY=1` always reports only, since a check that
 # answers a question should not also act on it.
+#
+# WP50's second profile uses that convention deliberately: playwright.config.ts starts a second
+# instance of this script (E2E_AUTH=off, its own E2E_PORT) and gives it E2E_KILL_LEAKED=0, because
+# a check run while the local-profile server is live *by design* would otherwise reap its sibling —
+# the token match cannot tell the two instances apart, and it should not have to.
 if [ ! -f "$ROOT/e2e/lib/reap.sh" ]; then
   log "e2e/lib/reap.sh not found under $ROOT — wrong checkout?"
   exit 1
@@ -223,8 +249,13 @@ EOF
 #     empty dashboard while the fixtures sat unread.
 #   listen.https is empty — the manifest mounts a cert pair at /etc/cmxweb/tls and a run outside the
 #     pod has none; leaving it set would make runServers warn and, with http also unset, fail outright.
-#   auth.mode is local, not oidc — the journey logs in through the form, and the credentials come from
-#     the cmux-manager-web-auth Secret the fixtures seed (main.go's WP8 seeding path).
+#   auth.mode is `$E2E_AUTH` (default local), not the manifest's oidc — the legs log in through the
+#     API, and the credentials come from the cmux-manager-web-auth Secret the fixtures seed (main.go's
+#     WP8 seeding path). WP50 made it a knob because the second profile is auth.mode: off: the app
+#     group serves the SPA unauthenticated and the login *form* becomes fillable in a browser
+#     (matrix G4). Everything else in the block is identical between profiles — same fixtures, same
+#     lease dir shape, same seeded Secret — so the only difference between the two servers a run
+#     brings up is the one line that varies.
 #   lease.dir is inside the scratch dir — the manifest's /var/lib/cmxweb/leases exists in the image,
 #     not on every host, and a test run should not write outside the directory it was given.
 CONFIG_FILE="$SCRATCH/config.yaml"
@@ -239,7 +270,7 @@ kube:
   kubeconfig: ${KUBECONFIG_FILE}
 
 auth:
-  mode:           local
+  mode:           ${AUTH}
   metrics:        none
   local_enabled:  true
   local:
@@ -267,7 +298,7 @@ EOF
 # main.go starts the informers *before* opening the listener, so a listening socket already implies a
 # synced cache. Polling /readyz anyway is the cheap version of the same guarantee and it is the check
 # the brief asks for: it is what separates "the port opened" from "the app would answer you".
-log "starting cmxweb serve on $BASE_URL"
+log "starting cmxweb serve on $BASE_URL (auth: $AUTH)"
 "$BIN" serve --config "$CONFIG_FILE" > "$SCRATCH/cmxweb.log" 2>&1 &
 CMXWEB_PID="$!"
 PIDS_TO_KILL+=("$CMXWEB_PID")

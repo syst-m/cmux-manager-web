@@ -287,21 +287,26 @@ first-paint-check:
 #   3. the Chromium binary the config's chromium project launches — printed through
 #      chromium.executablePath() and then tested, so the message names the exact path Playwright would
 #      have used. A missing browser is the classic "installed the package, forgot the browser" state.
-#   4. the port. playwright decides whether to reuse a server *before* it runs server.sh, so a server
-#      already on the port is adopted unbuilt and the run grades whatever binary is resident while
-#      still printing a pass count (see e2e/playwright.config.ts's reuseExistingServer comment — three
-#      greens have been retracted for exactly that). The target reaps its own checkout's leftovers
-#      first — e2e/lib/reap.sh, described below — so a sibling worktree's server is never collateral
-#      and the probe below sees the truth. One rule inside the probe, learned by shipping a broken
-#      version:
+#   4. the port — and since WP50, the *two* ports. playwright decides whether to reuse a server
+#      *before* it runs server.sh, so a server already on the port is adopted unbuilt and the run
+#      grades whatever binary is resident while still printing a pass count (see e2e/playwright.config.ts's
+#      reuseExistingServer comment — three greens have been retracted for exactly that). The run now
+#      brings up two servers (the local profile on E2E_PORT, the off profile on E2E_OFF_PORT), so the
+#      probe is a function run against both, and each names itself when it is busy. The target reaps
+#      its own checkout's leftovers first — e2e/lib/reap.sh, described below — so a sibling worktree's
+#      server is never collateral and the probe below sees the truth. One rule inside the probe,
+#      learned by shipping a broken version:
 #        - the probe reads curl's own answer and defaults it with `${code:-000}` rather than appending
 #          `|| echo 000`. `-w '%{http_code}'` already prints `000` on a refused connection *and* exits
 #          non-zero, so the `||` branch ran too and produced `000000`, which made every free port look
 #          occupied and burned all ten retries before failing.
-#      If the port still answers after that, the target refuses rather than proceeding: a server owned by
-#      another checkout is not the binary under test, and E2E_PORT is how two runs get their own port.
-#      Occupancy is probed with curl because this box has no `ss`, `lsof`, or `fuser` — a missing `ss`
-#      reads as "no sockets" and has already fooled one run into thinking a port was free.
+#      If a port still answers after that, the target refuses rather than proceeding: a server owned by
+#      another checkout is not the binary under test, and E2E_PORT / E2E_OFF_PORT are how two runs get
+#      their ports. The off port defaults to E2E_PORT + 1 (the same derivation e2e/lib/topology.ts
+#      makes) and is exported explicitly before the Playwright invocation, so the probe and the config
+#      can never disagree about which port the off profile owns. Occupancy is probed with curl because
+#      this box has no `ss`, `lsof`, or `fuser` — a missing `ss` reads as "no sockets" and has already
+#      fooled one run into thinking a port was free.
 #
 # The reaping at both ends is one script with one owner: e2e/lib/reap.sh (WP47). It kills this
 # checkout's leftover `cmxweb serve` and `fake-kube-api.mjs` processes — matched on argv *tokens*,
@@ -335,19 +340,28 @@ e2e:
 	test -x "$$bin" || { echo "FAIL: no Chromium for Playwright at $$bin — run 'cd web && npx playwright install chromium'"; exit 1; }; \
 	echo "e2e: chromium $$bin"; \
 	bash "$(CURDIR)/e2e/lib/reap.sh" "$(CURDIR)" kill; \
+	probe_free() { \
+		p=$$1; i=0; code=000; \
+		while [ $$i -lt 10 ]; do \
+			code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$$p/healthz" 2>/dev/null); \
+			code=$${code:-000}; \
+			[ "$$code" = 000 ] && break; i=$$((i+1)); sleep 1; \
+		done; \
+		[ "$$code" = 000 ] || return 1; \
+		echo "e2e: port $$p free"; \
+	}; \
 	port=$${E2E_PORT:-8090}; \
-	i=0; code=000; \
-	while [ $$i -lt 10 ]; do \
-		code=$$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$$port/healthz" 2>/dev/null); \
-		code=$${code:-000}; \
-		[ "$$code" = 000 ] && break; i=$$((i+1)); sleep 1; \
-	done; \
-	if [ "$$code" != 000 ]; then \
+	offport=$${E2E_OFF_PORT:-$$(($${port}+1))}; \
+	if ! probe_free "$$port"; then \
 		echo "FAIL: port $$port still answers HTTP $$code after this checkout's own e2e servers were stopped —"; \
 		echo "FAIL: that server belongs to another checkout, and playwright would reuse it unbuilt."; \
 		echo "FAIL: re-run with E2E_PORT=<a free port> so the run builds and starts its own binary."; exit 1; \
 	fi; \
-	echo "e2e: port $$port free"; \
+	if ! probe_free "$$offport"; then \
+		echo "FAIL: port $$offport (E2E_OFF_PORT, the off-profile server) still answers HTTP $$code —"; \
+		echo "FAIL: same story as $$port, one port up. Re-run with E2E_OFF_PORT=<a free port>."; exit 1; \
+	fi; \
+	E2E_OFF_PORT=$$offport; export E2E_OFF_PORT; \
 	cd web && E2E_REUSE=0 npx playwright test --config ../e2e/playwright.config.ts; rc=$$?; \
 	bash "$(CURDIR)/e2e/lib/reap.sh" "$(CURDIR)" kill || true; \
 	exit $$rc

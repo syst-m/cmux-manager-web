@@ -68,7 +68,10 @@ Environment:
 
 | Variable | Effect |
 |---|---|
-| `E2E_PORT` | the port `server.sh` binds (default 8090). Moves `baseURL` with it — the config derives both from one value |
+| `E2E_PORT` | the port the local-profile `server.sh` binds (default 8090). Moves `baseURL` with it — `e2e/lib/topology.ts` derives every URL from this one value |
+| `E2E_AUTH` | the app group's auth mode for a `server.sh` instance: `local` (default — the gated profile the eleven legs log in through the API) or `off` (the G4 profile — the SPA serves unauthenticated and the login form is fillable in a browser). `playwright.config.ts` starts one instance per profile; set it by hand only when running the script alone |
+| `E2E_OFF_PORT` | the port the off-profile server binds (default `E2E_PORT` + 1). `make e2e` computes it, probes it free, and exports it — you rarely set it directly |
+| `E2E_OFF_BASE_URL` | point a spec's off-profile assertions at an already-running off server instead of the harness's |
 | `E2E_REUSE_BIN=1` | skip `make build` and run the `bin/cmxweb` already on disk. Fast iteration; CI never sets it, so a stale binary can't be what "passed" |
 | `E2E_KEEP_LOGS=1` | keep the scratch dir (server log, fake-API log, generated kubeconfig) instead of `rm -rf`-ing it |
 | `E2E_BASE_URL` | point the specs at an already-running server instead of the harness's (the config still starts one unless `reuseExistingServer` finds it) |
@@ -77,6 +80,19 @@ Environment:
 | `E2E_CHECK_ONLY=1` | run `server.sh`'s leaked-process check and exit — start nothing, build nothing |
 | `E2E_KILL_LEAKED=1` | kill leaked processes the check finds, instead of only reporting them |
 | `E2E_LD_LIBRARY_PATH`, `E2E_FONTCONFIG_FILE` | see the rootless section |
+
+### Two servers per run
+
+WP50 gave the harness its second auth profile. `make e2e` (and Playwright's `webServer` array) brings
+up two `server.sh` instances: the **local** profile on `E2E_PORT` — what every spec navigates through
+via `baseURL` — and the **off** profile on `E2E_OFF_PORT`, the server whose app group serves the SPA
+unauthenticated and whose login form a browser can actually fill. The off instance starts with
+`E2E_KILL_LEAKED=0` because its pre-start leftover check runs while the local server is live by
+design, and the reaper's argv-token match cannot tell the two apart. All of the URL derivation lives
+in `e2e/lib/topology.ts`, which the config and the specs both import, so the two ends never
+disagree; the Makefile re-exports `E2E_OFF_PORT` explicitly so its preflight probe and the config
+compute the same port. The full trade-off, including the rejected single-server mode-switch
+alternative, is written at the `webServer` block in `playwright.config.ts`.
 
 ## What has to be installed
 

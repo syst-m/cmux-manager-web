@@ -35,7 +35,11 @@ const (
 	// It is api.md §2.4's policy expressed as a mode: no browser sessions, scripts only.
 	ModeToken Mode = "token"
 	// ModeOff disables the gate for the group. It is the only value that lets an unauthenticated
-	// request through, and it is legal only for the open and metrics groups (see ValidateFor).
+	// request through. It has always been the open group's and the metrics group's natural value;
+	// the app group took it in WP50: an off app group serves the SPA unauthenticated, which is the
+	// e2e profile that makes the login form fillable in a browser (docs/testing/matrix.md's G4) —
+	// and the shape of a self-hosted install that fronts itself. A typo still cannot land here:
+	// ParseMode's closed set above is the check that was ever guarding against that.
 	ModeOff Mode = "off"
 	// ModeNone is the spelling the Deployment uses for the metrics group
 	// (deploy/plain-yaml/30-deployment.yaml passes --auth-metrics=none). It is an alias of ModeOff,
@@ -77,9 +81,13 @@ func MustParseMode(s string) Mode {
 	return m
 }
 
-// ValidateFor rejects the one combination that is a policy bug rather than a typo: an app group set
-// to off (every page behind it public) while the metrics group is gated. api.md §2.1's table gives
-// the open group no flag at all — it is always off — so this checks the two groups that do have one.
+// ValidateFor rejects the one contradiction the value set can still express: a mode the group has no
+// flag to carry. api.md §2.1's table gives the open group no flag at all — it is always off — so the
+// open group is the only one that can refuse a mode. The app group accepts all six: off included,
+// since WP50. "An app group set to off serves the SPA unauthenticated" was this function's refusal
+// reason; WP50 turned it into the profile — the e2e harness's auth.mode: off server (the login form
+// becomes fillable, docs/testing/matrix.md's G4) and a legitimate shape for a self-hosted install.
+// Typos were never ValidateFor's job; ParseMode's closed set is what stops `lokal` from landing.
 func ValidateFor(group Group, mode Mode) error {
 	switch group {
 	case GroupOpen:
@@ -92,10 +100,9 @@ func ValidateFor(group Group, mode Mode) error {
 		// local are legal for a hardened install that fronts /metrics with a sidecar.
 		return nil
 	case GroupApp:
-		if mode == ModeOff {
-			return fmt.Errorf("auth: group %s with mode off serves the SPA unauthenticated; "+
-				"api.md §2.1 requires a real mode (oidc|local|token|both)", group)
-		}
+		// Every mode is legal: oidc|local|token|both gate the app, and off serves it open. The row
+		// stays in the switch so the pair table in mode_test.go — open refuses everything but off,
+		// metrics and app accept everything — reads as three deliberate answers, not two.
 		return nil
 	default:
 		return fmt.Errorf("auth: unknown route group %q", group)
