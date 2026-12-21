@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
@@ -228,5 +229,49 @@ func TestTrustedProxiesLoadFromTheFile(t *testing.T) {
 	// state every pre-WP41 deploy silently ran on.
 	if def := defaultConfig(); len(def.Auth.TrustedProxies) != 0 {
 		t.Errorf("defaultConfig().Auth.TrustedProxies = %v, want the empty set", def.Auth.TrustedProxies)
+	}
+}
+
+// TestPrometheusCacheSetsBothTTLs is WP64's F1, the config half. `prometheus.cache` is one published
+// key and collector.Config has two TTL fields; the mapping used to write the parsed value to
+// InstantTTL only, so the range form never saw the operator's number and answered from collector's
+// default while the file said otherwise. The fix routes the value through SetCacheTTL. Both arms
+// matter: a stated value must land in *both* fields (the regression arm — reverting RangeTTL to the
+// collector default fails this one by name), and an unset key must stay unset, because
+// SetCacheTTL's <=0 no-op plus Config.Normalize is what keeps an unconfigured deploy on
+// data-flow.md §5's 15s/60s pair instead of collapsing the range TTL onto the instant default.
+func TestPrometheusCacheSetsBothTTLs(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte("prometheus:\n  cache: 30s\n"), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	cfg, err := loadFile(file)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	got, err := cfg.collectorConfig(testLogger())
+	if err != nil {
+		t.Fatalf("collectorConfig: %v", err)
+	}
+	if got.InstantTTL != 30*time.Second {
+		t.Errorf("collectorConfig().InstantTTL = %v, want 30s", got.InstantTTL)
+	}
+	if got.RangeTTL != 30*time.Second {
+		t.Errorf("collectorConfig().RangeTTL = %v, want 30s — one `cache` key sets both TTLs; "+
+			"a range-only value is the F1 regression", got.RangeTTL)
+	}
+
+	// The unset key: a bare config (not defaultConfig(), which seeds `cache: 15s`) parses to 0,
+	// SetCacheTTL no-ops, and Normalize fills collector's own defaults.
+	var bare config
+	blank, err := bare.collectorConfig(testLogger())
+	if err != nil {
+		t.Fatalf("collectorConfig on an unset cache key: %v", err)
+	}
+	n := blank.Normalize()
+	if n.InstantTTL != 15*time.Second || n.RangeTTL != 60*time.Second {
+		t.Errorf("unset cache key normalises to %v/%v, want data-flow.md §5's 15s/60s",
+			n.InstantTTL, n.RangeTTL)
 	}
 }

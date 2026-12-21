@@ -551,7 +551,7 @@ data:
 
     kube:
       namespace: ade-sandbox
-      resync:    30s
+      resync:    10m
 
     auth:
       # Precedence: CLI flag > CMXW_* env > this file > built-in default.
@@ -646,12 +646,15 @@ spec:
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
           # `__IMAGE__` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
-          # around a `__IMAGE_DIGEST__` placeholder, as this block did, is a second
-          # placeholder name for the same slot and renders nothing.
+          # around a `__IMAGE_DIGEST__` placeholder — as §6.4's copy did before e04fbe8 —
+          # is a second placeholder name for the same slot and renders nothing.
           image: __IMAGE__
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
-          # down while the app is healthy (the CmuxManagerScrapeDown cause).
+          # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
+          # only because the scrape lands on the ClusterIP Service, never on the
+          # LoadBalancer (§6.5, observability §1.1) — it keeps the metrics surface off
+          # the LAN without handing Prometheus a bearer token.
           args: ["serve", "--config", "/etc/cmxweb/config/config.yaml", "--auth-metrics=none"]
           ports:
             - {name: http,    containerPort: 8080, protocol: TCP}

@@ -244,7 +244,7 @@ this binary serves — is what the table buys, and it costs deep links to get it
 
 ### 2.3 Login: local credentials (bootstrap/fallback)
 
-Secret `cmux-manager-web-credentials` (**assumed** name) holds local users with bcrypt hashes
+Secret `cmux-manager-web-auth` holds local users with bcrypt hashes
 and roles — the always-working floor: freeidp down, wrong CA bundle, mid-`/register`, login
 still works. `POST /api/v1/login/local` with `{"username": "alice", "password": "…"}`; failed
 attempts are rate-limited per (username, IP) (§14). The two sources merge into one users table

@@ -112,7 +112,9 @@ type authSection struct {
 
 // prometheusConfig is the `prometheus:` block. `cache` is one key in the file and two TTLs in
 // internal/collector (instant and range), because data-flow.md §5 gives the two query forms different
-// lifetimes — the gap between the file's one key and the code's two fields is recorded in FOLLOW-UPS.
+// lifetimes. The one key reaches both fields through collector.SetCacheTTL — the seam prometheus.go
+// documents for "config supplies one value for both" (WP64 closed FOLLOW-UPS F1); the schema split
+// into separate cache keys is the deferral recorded there as F31.
 type prometheusConfig struct {
 	BaseURL string `yaml:"base_url"`
 	Timeout string `yaml:"timeout"`
@@ -406,22 +408,26 @@ func (c config) collectorConfig(logger *slog.Logger) (collector.Config, error) {
 	if err != nil {
 		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.timeout: %w", err)
 	}
-	cache, err := parseDuration(c.Prometheus.Cache, base.InstantTTL)
+	// One published key, two TTL fields. The cache is parsed against 0, not against base.InstantTTL:
+	// an unset (or zero) key must stay unset so SetCacheTTL's own <=0 no-op leaves both fields at
+	// collector's defaults — data-flow.md §5's 15s/60s pair — rather than writing the instant
+	// default into the range TTL of every unconfigured deploy. A stated value lands in both fields
+	// through the seam prometheus.go:49 names for exactly this shape. The hand-built literal this
+	// replaced (WP64 / FOLLOW-UPS F1) wrote the value to InstantTTL only and let the range form
+	// silently keep collector's default: the operator's number never reached the range queries.
+	cache, err := parseDuration(c.Prometheus.Cache, 0)
 	if err != nil {
 		return collector.Config{}, fmt.Errorf("cmxweb: prometheus.cache: %w", err)
 	}
-	return collector.Config{
-		BaseURL:    c.Prometheus.BaseURL,
-		Namespace:  c.Kube.Namespace,
-		Timeout:    timeout,
-		InstantTTL: cache,
-		// data-flow.md §5 gives a range query a longer life than an instant one; the file has one
-		// `cache` key, so the range TTL keeps collector's own default rather than inheriting a value
-		// written for the instant form. The file/code gap is in FOLLOW-UPS.
-		RangeTTL:  base.RangeTTL,
+	cfg := collector.Config{
+		BaseURL:   c.Prometheus.BaseURL,
+		Namespace: c.Kube.Namespace,
+		Timeout:   timeout,
 		Allowlist: base.Allowlist,
 		Logger:    logger,
-	}, nil
+	}
+	cfg.SetCacheTTL(cache)
+	return cfg, nil
 }
 
 // leaseConfig maps the lease block plus the --lease-rotation-grace flag the manifest's flag set includes.

@@ -69,11 +69,17 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5` is the whole image ref (registry/repo@digest) — the contract
+          # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
+          # around a `33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5` placeholder — as §6.4's copy did before e04fbe8 —
+          # is a second placeholder name for the same slot and renders nothing.
           image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5
-          # --auth-metrics=none: /metrics carries no credential. That is safe only because the
-          # scrape lands on the ClusterIP Service, never on the LoadBalancer (§6.5,
-          # observability §1.1) — it keeps the metrics surface off the LAN without handing
-          # Prometheus a bearer token.
+          # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
+          # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
+          # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
+          # only because the scrape lands on the ClusterIP Service, never on the
+          # LoadBalancer (§6.5, observability §1.1) — it keeps the metrics surface off
+          # the LAN without handing Prometheus a bearer token.
           args: ["serve", "--config", "/etc/cmxweb/config/config.yaml", "--auth-metrics=none"]
           ports:
             - {name: http,    containerPort: 8080, protocol: TCP}
