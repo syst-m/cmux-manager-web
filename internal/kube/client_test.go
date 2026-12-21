@@ -240,16 +240,18 @@ func TestRESTConfigNamesTheBrokenFile(t *testing.T) {
 	}
 
 	// A well-formed YAML document that is not a kubeconfig: it parses, so the assertion above is
-	// silent about it. clientcmd finds no clusters, no contexts and no authinfos; the empty-Host guard
-	// in RESTConfig is what turns that into a startup error instead of a client pointing nowhere.
+	// silent about it. clientcmd finds no clusters, no contexts and no authinfos; the
+	// validateKubeconfig precondition in RESTConfig is what turns that into a startup error instead
+	// of a client pointing nowhere.
 	//
-	// The in-cluster environment is cleared for the block below on purpose. BuildConfigFromFlags
-	// falls back to the in-cluster config when the pod's environment is present, and that fallback
-	// fills Host from the pod rather than from the file — which is exactly where the case hides on a
-	// cluster and is observable on a workstation. (Each `leaked` token below is a string unique to
-	// its own document: the message must name the path and add nothing of the file. client-go's own
-	// wrapped error does quote the kind or the cluster name — that is client-go talking, and the
-	// rule under test is what *our* message contributes.)
+	// The in-cluster environment is cleared for the block below on purpose: this is the workstation
+	// half of F23, where the loader simply errors. The cluster half — where BuildConfigFromFlags
+	// substitutes the pod's own config for the bogus file and the bad file is named nowhere — is the
+	// test below that *sets* fake values: TestRESTConfigCatchesTheInClusterSubstitution.
+	// (Each `leaked` token below is a string unique to its own document: the message
+	// must name the path and add nothing of the file. client-go's own wrapped error does quote the
+	// kind or the cluster name — that is client-go talking, and the rule under test is what *our*
+	// message contributes.)
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
 
@@ -320,6 +322,78 @@ func TestRESTConfigNamesTheBrokenFile(t *testing.T) {
 	_, err = (Config{API: "https://explicit.example:6443", CAFile: noCerts}).RESTConfig()
 	if err == nil || !strings.Contains(err.Error(), "contains no certificates") {
 		t.Errorf("junk CA file: err = %v, want the no-certificates message", err)
+	}
+}
+
+// TestRESTConfigCatchesTheInClusterSubstitution is the regression test for F23, and the difference
+// between it and the broken-file block above is the environment. The block above *clears*
+// KUBERNETES_SERVICE_HOST/PORT: with in-cluster impossible, BuildConfigFromFlags errors on the bogus
+// file — which is true before and after the fix, so it proves the error path and nothing about the
+// substitution. This test *sets* the two variables to a fake value, which is the condition a pod
+// provides and the condition F23 needs: clientcmd's merged-client builder swallows the empty-config
+// error and returns the pod's own in-cluster config instead (client-go v0.37.1,
+// merged_client_builder.go:96-127), so pre-fix the bogus file produced a config whose Host was the
+// fake in-cluster host — a perfectly good host that the empty-Host guard passes — and the process
+// came up talking to a cluster the operator never configured. This is the test that fails before
+// the fix, and its failure message names the substituted host.
+func TestRESTConfigCatchesTheInClusterSubstitution(t *testing.T) {
+	// t.Setenv restores the real environment at cleanup — mid-test failures included — so the fake
+	// pod environment cannot leak into the rest of the package.
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.192.0.1")
+	t.Setenv("KUBERNETES_SERVICE_PORT", "443")
+
+	dir := t.TempDir()
+	for _, doc := range []struct {
+		name   string
+		body   string
+		leaked string
+	}{
+		{"plain document", "someKey: someDistinctiveValue\n", "someDistinctiveValue"},
+		{
+			"cluster without a server",
+			"apiVersion: v1\nkind: Config\ncontexts:\n- name: someDistinctiveContext\n" +
+				"  context:\n    cluster: test\n    user: test\ncurrent-context: someDistinctiveContext\n" +
+				"users:\n- name: test\n  user: {}\n",
+			"someDistinctiveContext",
+		},
+		// An empty file loads as an empty config (Load has no input to reject) — the substitution
+		// shape in its purest form.
+		{"empty file", "", ""},
+		// The ConfigMap shape is the parse-error half: LoadFromFile rejects it *before* the loader
+		// can substitute, and the wrap keeps the same message shape the branch always used.
+		{"configmap", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cmxweb-test\n", "cmxweb-test"},
+	} {
+		path := filepath.Join(dir, "substitution-"+strings.ReplaceAll(doc.name, " ", "-"))
+		if err := os.WriteFile(path, []byte(doc.body), 0o600); err != nil {
+			t.Fatalf("write the %s document: %v", doc.name, err)
+		}
+		cfg, err := (Config{Kubeconfig: path}).RESTConfig()
+		if err == nil {
+			t.Errorf("%s: RESTConfig built a rest.Config with Host %q and no error under a fake "+
+				"in-cluster environment; if %q is the fake host, the substitution went uncaught — "+
+				"the bogus file silently became the pod's own cluster", doc.name, cfg.Host,
+				"https://10.192.0.1:443")
+			continue
+		}
+		if !strings.Contains(err.Error(), path) {
+			t.Errorf("%s: err = %q, want the message to name %s", doc.name, err, path)
+		}
+		if doc.leaked != "" && strings.Contains(err.Error(), doc.leaked) {
+			t.Errorf("%s: err = %q echoes the document's contents (%q); the message must name the "+
+				"file and not read it", doc.name, err, doc.leaked)
+		}
+	}
+
+	// The precondition must not reject a working config under the fake pod environment either: a
+	// valid kubeconfig has a host of its own, and the substitution must not swallow it.
+	live := writeKubeconfig(t, "https://live.example:6443")
+	liveCfg, err := (Config{Kubeconfig: live}).RESTConfig()
+	if err != nil {
+		t.Fatalf("a valid kubeconfig under a fake in-cluster environment: %v", err)
+	}
+	if liveCfg.Host != "https://live.example:6443" {
+		t.Errorf("a valid kubeconfig built Host %q under the fake pod environment, want the one the "+
+			"file names — a substituted or broken config is the same bug either way", liveCfg.Host)
 	}
 }
 
