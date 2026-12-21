@@ -754,9 +754,9 @@ on the day it was written.
 
 The first three entries below are wave 22's own findings, recorded under the wave-22 package's
 pre-allocated numbers; wave 23 appended F43–F45 (WP68) under the numbers its own package
-pre-allocated. They are grouped here rather than slotted into sections 1–5 because they are all
-about the seam between the prose and the artefact the prose describes — the pair F1, F2 and F8
-were found in.
+pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate then grew. They are
+grouped here rather than slotted into sections 1–5 because they are all about the seam between
+the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
 ### F31 — the `prometheus.cache` schema split is deferred
 
@@ -917,11 +917,18 @@ which makes the snippet the one version string in the doc a bump does not move.
 > **Pointed at by** `docs/deployment.md:395` — *"app.kubernetes.io/version: "v0.1.0"    # rendered
 > from VERSION by `make render`"*.
 
-**Status: Open.** The snippet is the one block WP68 owned but chose not to edit past its marker:
-the true-copy rewrite was licensed to replace *manifest* blocks, and this one is prose. The
-cheaper half, as usual: drop the version line (the §6.2–§6.5 blocks show the rendered label set
-anyway), or make the gate state an expectation per snippet. Left as an entry rather than fixed
-because a value the gate cannot see is exactly the shape a register is for.
+**Status: Closed** by WP69 (wave 24), on the durable half of the fork. The gate's marker grammar
+carries an assertion: `<!-- cmxweb:snippet expect="KEY=VALUE" -->`. `scripts/check-doc-copies.py`
+parses KEY and VALUE as YAML — so the expectation states a value, not a spelling — and fails
+when *any* occurrence of KEY in the parsed snippet does not hold VALUE. The §6.1 line above the fence
+now reads `<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.3" -->`, the snippet itself
+carries `v0.1.3`, matching the Makefile's `RELEASE_VERSION`, and the next bump that misses this
+line fails `make lint` by name. The rejected cheaper option — dropping the version line — would
+have lost information: §6.1 is where the doc explains the label set, the version label is part of
+that set, and the expectation is the general instrument — any future snippet quoting a rendered
+value can carry the same assertion. Proven load-bearing by mutation: with the `expect=` group
+dropped from the marker regex and the line reverted to `v0.1.0`, the gate goes green again; the
+assertion is the only thing standing between the stale value and a passing lint.
 
 ### F45 — `40-monitoring.yaml` is embedded nowhere, and nothing grades coverage
 
@@ -938,10 +945,20 @@ the gate does not have.
 > 4 block(s) compared against the rendered manifests"* — measured against the five files under
 > `deploy/plain-yaml/`.
 
-**Status: Open.** A future wave that owns `docs/deployment.md` *and* has monitoring prose to write
-can add the reverse direction cheaply: every manifest's `(kind, metadata.name)` set must appear
-across the document's blocks. WP68 owned the doc but owed no monitoring section, and the package
-bounded it to the copied half.
+**Status: Closed** by WP69 (wave 24), on the package's chosen scope: the check *and* the missing
+section. The mirror direction now lives in the gate — every rendered manifest's
+`(kind, metadata.name)` must be embedded in at least one checkable doc block, and an uncovered
+pair fails `make lint` by name. `deploy/plain-yaml/40-monitoring.yaml` gained its home: a new
+§6.6 of `docs/deployment.md` embeds it as a true copy under the same rule §6.2–§6.5 follow, with
+the prose saying what the ServiceMonitor scrapes and why. (§6.1's two dangling "§6.7" references
+to the ServiceMonitor selector now resolve — the section the doc always anticipated existed only
+as a cross-reference.) The gate ships with a named exemption list — `DOC_EXEMPT` in
+`check-doc-copies.py`, its rule documented in the module docstring — and the list ships
+**empty**: a real section beside an empty list is a stronger claim than a populated one. The
+rejected cheaper options were shipping the check alone, which is correct and red — a gate nobody
+can merge — or naming `40-monitoring.yaml` in the exemption list, which freezes the very gap this
+entry describes. Proven load-bearing by injection: renaming the §6.6 block's `metadata.name` in
+the doc turns the gate red, naming the unembedded pair.
 
 ---
 

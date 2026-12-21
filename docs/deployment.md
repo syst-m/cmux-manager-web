@@ -372,38 +372,46 @@ is the only thing that moves the three digests in the Dockerfile after M2.
 its cost only when there are profiles to lint. The link-manager precedent is the closer one:
 hand-written manifests, a dedicated SA, `secretKeyRef` auth, small resources.
 
-The four blocks in §6.2–§6.5 are verbatim copies of the rendered manifests — the bytes of
-`deploy/plain-yaml/00-rbac.yaml`, `10-config.yaml`, `30-deployment.yaml` and `20-service.yaml`,
-comments included. That is what makes them gradeable: `make doc-copies-check` (in `make lint`)
-parses each block and compares it against the rendered manifest it is attributed to by the
-`kind` / `metadata.name` of its documents, so comments and formatting drift freely while any
-*value* difference fails. When `make render` moves a manifest, the copy in this document moves
-with it; a copy left behind is exactly the failure the gate exists to name. Snippet blocks —
-prose illustrations like §6.1's label set and §5.2's CI job — carry no manifest documents and
-are exempted by an explicit `<!-- cmxweb:snippet -->` marker above the fence.
+The five blocks in §6.2–§6.6 are verbatim copies of the rendered manifests — the bytes of
+`deploy/plain-yaml/00-rbac.yaml`, `10-config.yaml`, `30-deployment.yaml`, `20-service.yaml` and
+`40-monitoring.yaml`, comments included. That is what makes them gradeable: `make
+doc-copies-check` (in `make lint`) parses each block and compares it against the rendered
+manifest it is attributed to by the `kind` / `metadata.name` of its documents, so comments and
+formatting drift freely while any *value* difference fails. When `make render` moves a manifest,
+the copy in this document moves with it; a copy left behind is exactly the failure the gate
+exists to name. Snippet blocks — prose illustrations like §6.1's label set and §5.2's CI job —
+carry no manifest documents and are exempted by an explicit `<!-- cmxweb:snippet -->` marker
+above the fence. A snippet that quotes a rendered value can carry the value itself:
+`<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.3" -->` — the gate parses the
+snippet and fails when the quoted value disagrees (§6.1 uses it). And the gate runs in both
+directions: every rendered manifest's `(kind, metadata.name)` must appear in at least one
+embedded block, so the next manifest embedded nowhere fails `make lint` by name instead of
+passing quietly the way §6.6's did until wave 24.
 
 ### 6.1 The house label set
 
 Every object carries:
 
-<!-- cmxweb:snippet -->
+<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.3" -->
 ```yaml
   labels:
     app: cmux-manager-web                  # matches the existing `app: cmux-dev` / `app: orca-dev`
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.0"    # rendered from VERSION by `make render`
+    app.kubernetes.io/version: "v0.1.3"    # rendered from VERSION by `make render`; the
+                        # expect= above pins this line, so a bump that misses it fails
+                        # `make lint` by name (F44)
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: <web|rbac|config|auth|metrics|monitoring>
     # `metrics` is the sixth value: §6.5 gives the scrape-target Service its own
-    # component so the ServiceMonitor selector (§6.7) can name it without also
+    # component so the ServiceMonitor selector (§6.6) can name it without also
     # matching the LoadBalancer. The enum above omitted it until now.
 ```
 
 `part-of: ade-sandbox` matches the convention already in the namespace — the namespace object
 itself carries `app.kubernetes.io/part-of: ade-sandbox`, and the two session workloads carry the
 same value. Keeping `app: cmux-manager-web` alongside the three `app.kubernetes.io/*` keys is
-redundant by Kubernetes standards and deliberate: the ServiceMonitor selector (§6.7) and any
+redundant by Kubernetes standards and deliberate: the ServiceMonitor selector (§6.6) and any
 `kubectl -l` someone writes by hand in this namespace will match `app`, and the existing objects
 already use it.
 
@@ -1072,6 +1080,210 @@ the Service exists. The template carries a placeholder and `scripts/render-manif
 `CMXW_LB_IP` as an input, filled from the previous release's `kubectl get svc` output. A missing
 IP SAN is the failure worth naming: the browser warns on the IP even when everything else is
 right, and the warning looks like a cert problem rather than a manifest problem.
+
+### 6.6 Monitoring: the ServiceMonitor and the PrometheusRule
+
+The ServiceMonitor is the scrape entry for the cluster's Prometheus. It selects the *metrics*
+Service from §6.5 — `app.kubernetes.io/component: metrics`, the ClusterIP rather than the
+LoadBalancer — and scrapes port `metrics` at `/metrics` every 30 seconds. No token rides the
+scrape: `--auth-metrics=none` (§6.5) means the metrics surface carries no credential, which is
+the whole reason the two Services are split. The one label that decides whether any of this
+works at all is `release: prom-operator`, carried by both objects below: the Prometheus CR's
+`serviceMonitorSelector` is `{matchLabels: {release: prom-operator}}`, so a ServiceMonitor that
+carries only the house label set applies cleanly, looks correct, and is never selected — a
+silent failure with no event and no error. This is also where the `monitoring` component value
+in §6.1's enum comes from.
+
+The PrometheusRule is the alerting half: six alerts in four groups. Two are critical —
+`CmuxManagerScrapeDown` and `CmuxRegistryBlobMismatch` — because they are observability or
+integrity failures that hide every other signal; the rest are per-session degradations a human
+can triage. The thresholds are starting points, not tuned values, and the `for: 0m` counters
+mark point facts rather than trends — they should fire on the first observation. The detailed
+source of truth for the two objects is [observability.md](observability.md) §2.2 and §7; this
+section embeds the rendered file because the gate grades manifests→docs, and a manifest the doc
+never shows was the one blind spot the gate could not see until the coverage direction landed
+in wave 24. The block below is a true copy under the same rule as §6.2–§6.5.
+
+```yaml
+# deploy/templates/40-monitoring.yaml.tmpl — ServiceMonitor and PrometheusRule.
+#
+# Source of truth: docs/observability.md §2.2 (ServiceMonitor) and §7 (PrometheusRule).
+# Rendered to deploy/plain-yaml/40-monitoring.yaml by `make render`.
+#
+# A PodMonitor exists as an alternative shape (observability.md §2.3) — right if the target
+# must survive the Service being replaced — but its selector caveat is unverified, so the
+# ServiceMonitor is the shipped object and the PodMonitor is not carried here.
+#
+# Both objects carry the house label set (deployment.md §6.1) PLUS `release: prom-operator`.
+#
+# ServiceMonitor for the cmux-manager-web scrape target.
+#
+# Three things this file has to get right, in order of how quietly they fail:
+#
+#   1. `release: prom-operator` in metadata.labels. The Prometheus CR's
+#      serviceMonitorSelector is {matchLabels: {release: prom-operator}}. A ServiceMonitor
+#      without it is applied, looks correct, and is never selected. Silent — no event, no error.
+#      (serviceMonitorNamespaceSelector is {}, so the NAMESPACE is not the problem; the label is.)
+#   2. spec.selector matching the *metrics* Service's labels, i.e.
+#      app.kubernetes.io/component: metrics — the ClusterIP Service from
+#      [deployment §6.5], not the LoadBalancer. Selecting the LB Service would make the scrape
+#      go through MetalLB for no reason.
+#   3. endpoints.port naming the Service port called `metrics`, and path /metrics.
+#
+# No bearerTokenSecret and no authorization block: the app runs --auth-metrics=none (§1.1), so
+# the scrape carries no credential. If --auth-metrics ever moves to `token`, add
+# bearerTokenSecret: {name: cmux-manager-web-auth, key: admin-token} and the operator needs read
+# access to that Secret — which is the cost the flag split exists to avoid.
+#
+# honorLabels is left at its default (false), which matters more here than it looks: the
+# operator attaches a `namespace` target label from the Service, and the app's own families also
+# carry a `namespace` label. With honorLabels false the scrape-time label loses, so the app's
+# value survives — and it survives *correctly*, because the app's value comes from the object it
+# is watching rather than from wherever the scrape landed. The two agree today and keep agreeing
+# when plan.md 3.6 widens scope past ade-sandbox.
+#
+# No relabelling. The app exports no container_* or kube_* families, so there is nothing to
+# strip; the operator already supplies job, namespace, pod, service and endpoint.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    release: prom-operator
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: monitoring
+spec:
+  namespaceSelector:
+    matchNames: ["ade-sandbox"]
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: metrics
+  endpoints:
+    - port: metrics
+      path: /metrics
+      scheme: http
+      interval: 30s
+      scrapeTimeout: 10s
+      honorLabels: false
+---
+# PrometheusRule for cmux-manager-web.
+#
+# Six alerts, each chosen because it is actionable by the person who owns the sandboxes rather
+# than by whoever owns Prometheus:
+#
+#   CmuxSessionNotReady      a session is down and nobody has noticed
+#   CmuxManagerScrapeDown    the thing that watches the sandboxes stopped being watched
+#   CmuxExecFailures         the web terminal is broken — a UX failure with an RBAC-shaped cause
+#   CmuxAuthFailureSpike     freeidp is down, or someone is guessing passwords
+#   CmuxLeaseExpiringSoon    a WS-PTY session is about to lose its credential (v1.1)
+#   CmuxRegistryBlobMismatch the local registry's in-memory blob-descriptor cache is lying
+#                            ([deployment §9.2]) — the alert that turns a silent push failure
+#                            into a page
+#
+# severity: warning on all but CmuxManagerScrapeDown and CmuxRegistryBlobMismatch. Rationale:
+# the first two mean an *observability or integrity* failure that hides every other signal, so
+# they are critical; the rest are per-session degradations that a human can triage.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: cmux-manager-web
+  namespace: ade-sandbox
+  labels:
+    release: prom-operator
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: monitoring
+spec:
+  groups:
+    - name: cmux-manager-web.sessions
+      rules:
+        - alert: CmuxSessionNotReady
+          expr: cmxweb_session_ready == 0
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: 'Session {{ $labels.session }} ({{ $labels.runtime }}) has been not-ready for 5m'
+            description: 'Pod on node {{ $labels.node }}. Cross-check kube_pod_status_phase — if the app says 0 restarts and kube_pod_container_status_restarts_total disagrees, the informer is stale.'
+        - alert: CmuxSessionRestartStorm
+          expr: increase(cmxweb_session_restarts[30m]) > 3
+          for: 0m
+          labels: {severity: warning}
+          annotations:
+            summary: '{{ $labels.session }} restarted more than 3 times in 30m'
+
+    - name: cmux-manager-web.manager
+      rules:
+        - alert: CmuxManagerScrapeDown
+          expr: up{job="cmux-manager-web"} == 0
+          for: 3m
+          labels: {severity: critical}
+          annotations:
+            summary: 'Prometheus lost cmx-manager-web'
+            description: 'The manager is either down or --auth-metrics is rejecting the scrape. If the pod is Running, suspect the auth flag: a gated /metrics answers 401 and the target goes down without the app being unhealthy.'
+        - alert: CmuxManagerPrometheusQueriesFailing
+          expr: |
+            sum(rate(cmxweb_prometheus_query_errors_total[10m]))
+              / sum(rate(cmxweb_http_requests_total{route_group="app"}[10m])) > 0.5
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: 'Over half of API requests are failing on a Prometheus query'
+            description: 'The manager should be degrading to no-charts. If it is not, the error path is leaking into the request path — see observability.md §5.1.'
+
+    - name: cmux-manager-web.actions
+      rules:
+        - alert: CmuxExecFailures
+          expr: sum by (session) (rate(cmxweb_exec_duration_seconds_count{result!="ok"}[15m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: 'Web terminal execs are failing on {{ $labels.session }}'
+            description: 'Usually RBAC (pods/exec create missing or revoked) or the session pod is not Running. Check the audit events with result=denied.'
+        - alert: CmuxAuthFailureSpike
+          expr: |
+            sum(rate(cmxweb_auth_events_total{result!="success"}[10m])) > 0.5
+              and
+            sum(rate(cmxweb_auth_events_total[10m])) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations:
+            summary: 'Auth failures above 30/min for 10m'
+            description: 'freeidp unreachable, the OIDC client secret was rotated without a manager restart, or someone is guessing. mode=local points at the second; mode=oidc with result=denied and no local failures points at the first.'
+
+    - name: cmux-manager-web.leases
+      rules:
+        - alert: CmuxLeaseExpiringSoon
+          expr: min(cmxweb_lease_seconds_remaining) < 900
+          for: 5m
+          labels: {severity: warning}
+          annotations:
+            summary: 'A lease has under 15 minutes left'
+            description: 'WS-PTY session {{ $labels.session }} loses its credential at expiry unless the manager reissued it. If cmxweb_leases_active is not rising, the issuer is not running.'
+
+    - name: cmux-manager-web.registry
+      rules:
+        - alert: CmuxRegistryBlobMismatch
+          expr: increase(cmxweb_registry_blob_mismatch_total[1h]) > 0
+          for: 0m
+          labels: {severity: critical}
+          annotations:
+            summary: 'Registry {{ $labels.registry }} answered a HEAD with a size the blob does not have'
+            description: 'The in-memory blob-descriptor cache is stale. A push may have exited 0 having published nothing recoverable. Run the verification loop in deployment.md §9.4, delete the registry pod explicitly (rollout restart deadlocks on the RWO PVC), and re-push.'
+
+# The rate thresholds (> 0.5, > 3, > 0) are starting points, not tuned values (assumed). They
+# are set to fire on a handful of events per window so the first week is spent learning the
+# real distribution rather than silencing noise. `for: 0m` on the two counters that represent a
+# *point* fact — a restart storm, a blob mismatch — rather than a trend; those should fire on
+# the first observation and the alert is the record.
+```
 
 ---
 
