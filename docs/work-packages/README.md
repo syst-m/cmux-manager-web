@@ -395,8 +395,8 @@ differently so the REST view drops the `stdout ` prefix and the WebSocket view k
 
 ## Wave 16 packages
 
-Four packages, built from the four gaps the matrix still owes and the two doc corrections wave 15
-left behind. `main` @ `28c8e22`.
+Five packages, built from the four gaps the matrix still owes and the two doc corrections wave 15
+left behind. `main` @ `28c8e22`; the fifth (WP52) is based on `192ad63`, after WP51 merged.
 
 | Pkg | Owns | Model |
 |---|---|---|
@@ -404,6 +404,7 @@ left behind. `main` @ `28c8e22`.
 | [wave16-palette-leg](wave16-palette-leg.md) | `e2e/journeys/**` | standard |
 | [wave16-auth-off-profile](wave16-auth-off-profile.md) | `e2e/server.sh`, `e2e/playwright.config.ts`, the `Makefile`'s `e2e:` bring-up, `e2e/lib/reap.sh` | standard |
 | [wave16-page-skeletons](wave16-page-skeletons.md) | `web/src/**`, `web/dist/**` — every page test | standard |
+| [wave16-needs-input](wave16-needs-input.md) | `api/openapi.yaml`, `docs/api.md` §4.1, `internal/api/sessions.go` + its test | standard |
 
 Three structural decisions:
 
@@ -413,13 +414,27 @@ this repo). So the work that is actually open is the matrix's own open list — 
 half, G11's palette half — plus the fact that the matrix's counts and two of its gap rows are
 stale. A wave that invents a fifth feature to look busy is the thing this file keeps warning about.
 
+**WP52 is not that fifth feature — it is the first package for a gap the wave already named.** The
+four original packages covered G11's palette half, G4, G6's per-page half and the docs, and left G1
+on the open list with nothing scheduled for it. The reason was that G1 looked blocked: the register
+filed it under M3's unimplemented endpoints, so it read as waiting on the same external blocker as
+the rest of M3. It is not. `GET /api/v1/sessions` is implemented and correct; the gap is that
+`podState()` (`internal/api/sessions.go:983`) can only ever return `terminating` or a lowercased pod
+phase, so it cannot spell `needs`. That is a projection gap, and it is fixable from this repo. The
+layer question went to the architect, which ruled for the Go projection over an openapi enum or a
+client-side inference; the cluster was then queried for the signal the fix needs, and no
+`cmux.io/*` or `orca.io/*` condition exists on any pod in `ade-sandbox`. So the package ships the
+contract as the deliverable and the Go branch as its first implementation, following the `drift`
+precedent at `sessions.go:846` — which is the honest shape, and the package says so in its own words
+rather than presenting a specified signal as an observed one.
+
 **`e2e/` splits by file, not by directory.** WP49 takes `e2e/journeys/**` and WP50 takes
 `e2e/server.sh` + `playwright.config.ts` + the `Makefile`. Both are "the e2e directory" to a
 skimming reader and they are disjoint files; the packages say so in each other's do-not-touch lists
 so neither can decide its small config edit is not really *the config*.
 
 **Ports are pre-allocated, because a shared box is a seam that appears in no diff.** WP49 gets
-8131, WP51 8132, WP50 8133, and the orchestrator's own base-gate run took 8130. `make e2e` refuses
+8131, WP51 8132, WP50 8133, WP52 8134, and the orchestrator's own base-gate run took 8130. `make e2e` refuses
 a busy port rather than grading a server it did not build, which is the only reason three concurrent
 e2e runs are safe to schedule at all.
 
