@@ -1,24 +1,26 @@
 /**
- * 05-logs — the log page, and the two endpoints that now decide what it shows.
+ * 05-logs — the log page, and the two endpoints that decide what it shows.
  *
  * The page has two data sources: GET /api/v1/sessions/{id}/containers to pick a container, then
  * GET …/logs for the tail and /ws/logs for live lines. WP28 implemented the first two (they were the M2
  * scaffold, gap G3 in docs/testing/matrix.md); the third came with WP29 and became reachable through the
  * Router in WP35's responseRecorder.Unwrap() merge.
  *
- * Both transports now run under the fixture cluster, and the fixture decides which one fails: the fake
- * API server serves pods but has no `pods/{name}/log` subresource for kube.PodLogs to read, so the REST
- * tail answers 500 and the stream answers with §13.2's `log_unavailable` error frame. The page has a
- * single `err` state (Logs.tsx:24) that both arms write, and the panel renders from it — so the
- * failed-read arm below asserts the *shape* of what either arm produced: the div holds a message, the
- * code slot holds a code, and neither slot holds the other's content. WP39 is the package that made the
- * two arms agree: the stream's error frame used to become a bare `Error`, whose errorName fallback put
- * the compound "code: message" into both slots (the 05 failure on merged main after WP35).
+ * WP43 gave the fake API its `pods/{name}/log` subresource, and that changes what this journey grades.
+ * Before it, the fixture cluster served pods but no log, so kube.PodLogs failed on both arms: the REST
+ * tail answered 500 and the stream answered with §13.2's `log_unavailable` error frame. The journey then
+ * asserted the *shape* of the panel either arm produced — message in the div, code in `.code` — and it
+ * passed while the endpoint 404ed behind it, because "the page rendered" was the whole claim.
  *
- * The tail is read with callApi rather than apiBody because the failed-read arm asserts the panel
- * against the server's own answer — the same body the page rendered the first time the tail failed.
- * So the assertion holds on a fake that gains the subresource (the populated branch) and on one that
- * never does.
+ * So the load-bearing assertion here is now the tail's **content**: the rows the table holds, in order,
+ * are the lines GET …/logs returned. The tail is read with callApi, the same question the page asks
+ * (same container, same tail), and the DOM is compared to that answer line by line.
+ *
+ * The failed-read arm's coverage moved down a layer with it. Making an error displayable at all — the
+ * page rendered its panel only while `lines` was null, so an error arriving over content was
+ * undisplayable — is Logs.tsx's own bug, and the test that catches it needs a controllable socket:
+ * `Logs.test.tsx` delivers a §13.2 error frame after the tail has landed. That is a unit-layer claim;
+ * here the two transports both answer, and the page must show no error panel.
  */
 
 import { expect, test } from '@playwright/test';
@@ -40,6 +42,36 @@ interface LogsBody {
   container?: string;
   lines?: { ts?: string; text?: string; stream?: string }[];
   error?: { code?: string; message?: string };
+}
+
+/**
+ * Poll `read` until its answer stops changing, and hand back the last one.
+ *
+ * Two writers race into the log table — the REST tail sets it, the stream appends to it — so one read
+ * can catch the page mid-fill and compare a half-built table against a whole answer. `atLeast` makes
+ * the wait mean something, and it does double duty here:
+ *
+ *   - `size >= atLeast` says the tail fetch has landed at all (an empty table means nothing settled);
+ *   - `size > atLeast` says the **stream has appended at least one row on top of the tail**, because
+ *     the tail can only ever fill the table to exactly `atLeast` rows. Without that half the helper
+ *     settles on the first pair of equal reads, which it finds ~300 ms in — while the table still
+ *     holds only the tail, because the stream's first frame lands after the WS handshake and the
+ *     server's 250 ms pump batch. The first version of this helper did exactly that and returned the
+ *     tail's own 24 rows, then failed the assertion below against them.
+ *
+ * Both halves plus two consecutive equal reads is "the page has finished filling".
+ */
+async function settle<T>(read: () => Promise<T>, atLeast: number, tries = 60, pauseMs = 200): Promise<T> {
+  let previous: T | null = null;
+  for (let attempt = 0; attempt < tries; attempt++) {
+    const value = await read();
+    const size = Array.isArray(value) ? value.length : 0;
+    const settled = size > atLeast && previous !== null && JSON.stringify(previous) === JSON.stringify(value);
+    if (size >= atLeast && settled) return value;
+    previous = value;
+    await new Promise((resolve) => setTimeout(resolve, pauseMs));
+  }
+  return previous as T;
 }
 
 test.describe('05-logs', () => {
@@ -74,82 +106,51 @@ test.describe('05-logs', () => {
       `/api/v1/sessions/${encodeURIComponent(target.id)}/logs?container=${encodeURIComponent(container)}&tail=500`,
     );
     expect(logs.status, 'GET …/logs must no longer be the scaffold').not.toBe(501);
+    expect(logs.body.sessionId, 'the tail must be the tail of the machine the page opened').toBe(target.id);
+    expect(logs.body.container, 'the tail must name the container the page selected').toBe(container);
 
-    if (logs.status === 200) {
-      // The populated branch: the table, and either its rows or its "Silent container" block.
-      await expect(page.locator('.error-panel[role="alert"]')).toHaveCount(0);
-      const table = page.locator('.logtable');
-      await expect(table).toHaveCount(1);
-      const lines = logs.body.lines ?? [];
-      if (lines.length === 0) {
-        await expect(table.locator('.empty h3')).toHaveText('Silent container');
-      } else {
-        // LogRow.tsx:24 — one div.logline per line, ts/level/text in three spans.
-        await expect(table.locator('.logline')).toHaveCount(lines.length);
-        await expect(table.locator('.logline').first().locator('.msg')).toHaveText(lines[0].text ?? '');
-      }
-    } else {
-      // The failed read: Logs.tsx:131 renders the panel from `err && !lines`, and the panel's two lines are
-      // the failing arm's message (EmptyState.tsx:27) and the code errorName derives from it (:28).
-      // This is the arm the e2e fixture cluster produces — the fake API server has no pods/{name}/log
-      // subresource, so the tail answers 500 internal *and* the stream answers with a `log_unavailable`
-      // error frame.
-      //
-      // Both arms fail into the one `err` state, and while Follow is on the page re-opens the stream
-      // every 3 s (Logs.tsx:90-94), each re-open re-writing `err` with a fresh error frame. The REST
-      // tail fails once; the stream fails on a 3-second loop. Waiting one full re-open cycle therefore
-      // makes the WebSocket arm the last writer deterministically — the arm that was wrong pre-WP39 —
-      // so what follows reads a panel the WS arm produced on either build.
-      await page.waitForTimeout(4_000);
+    // The subresource answers, so the answer is non-empty — and if it ever is not, the row assertions
+    // below would pass over an empty table and prove nothing.
+    const lines = logs.body.lines ?? [];
+    expect(lines.length, 'the fake cluster must serve a non-empty log for the content assertions to mean anything').toBeGreaterThan(0);
 
-      // Read the error frame the page's own stream receives: the spec opens /ws/logs from the page's
-      // own context with the page's own parameters — same origin means the same session cookie — and
-      // takes the first frame. The fake fails the same read for both connections, so this is the
-      // exact `message` string the page rendered.
-      const wsFrame = await page.evaluate(
-        (q: string) =>
-          new Promise<{ type?: string; code?: string; message?: string } | null>((resolve) => {
-            const socket = new WebSocket(
-              `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1/ws/logs${q}`,
-            );
-            const settle = (frame: { type?: string; code?: string; message?: string } | null) => {
-              try {
-                socket.close();
-              } catch {
-                // a socket that already closed has nothing to close
-              }
-              resolve(frame);
-            };
-            socket.onmessage = (ev) => {
-              try {
-                settle(JSON.parse(String(ev.data)));
-              } catch {
-                settle(null);
-              }
-            };
-            socket.onclose = () => settle(null);
-            window.setTimeout(() => settle(null), 10_000);
-          }),
-        `?session=${encodeURIComponent(target.id)}&container=${encodeURIComponent(container)}&tail=500`,
-      );
-      expect(wsFrame?.type, 'the spec’s own stream must receive the §13.2 error frame').toBe('error');
+    const table = page.locator('.logtable');
+    await expect(table).toHaveCount(1);
 
-      const panel = page.locator('.error-panel[role="alert"]');
-      await expect(panel).toHaveCount(1);
-      const codeText = (await panel.locator('.code').textContent()) ?? '';
-      const msgText = (await panel.locator('div').first().textContent()) ?? '';
-      // The code slot holds a *code*: one of the two arms' codes, and never the pre-WP39 compound
-      // "log_unavailable: …", which is in neither set.
-      expect([logs.body.error?.code, 'log_unavailable'], '.code must hold a code, not the message again').toContain(codeText);
-      // The div holds a *message*: one of the two arms' messages — the tail envelope's, sanitized to
-      // "internal error" by response.go:225, or the frame's own.
-      expect([logs.body.error?.message, wsFrame?.message], 'the panel div must hold a message').toContain(msgText);
-      // And the two slots are not the same string: the failure this package fixes put the compound in
-      // both, so errorName's fallback was visible as code slot === message slot.
-      expect(codeText).not.toBe(msgText);
-      // The skeleton is gone: `lines === null && !err` (Logs.tsx:133) needs the error to be absent.
-      await expect(page.locator('.skel-rows[aria-busy="true"]')).toHaveCount(0);
-    }
+    // Two writers, one table: the REST tail sets it and the stream appends to it. Settle on the row
+    // count before reading — not merely until it stops moving, but until it has moved *past* the tail
+    // and then stopped — so the comparison is against the page's finished state rather than a frame
+    // that was still in flight.
+    const messages = await settle(async () => (await table.locator('.logline .msg').allTextContents()), lines.length);
+
+    // The table's leading rows are the tail the endpoint served — verbatim, in order. This is the
+    // assertion the "the page rendered" version of this journey was missing: the endpoint 404ed behind
+    // it and the panel it rendered looked fine.
+    expect(messages.slice(0, lines.length)).toEqual(lines.map((l) => l.text ?? ''));
+
+    // And the rows after them are the stream's own copy of the same log, appended rather than
+    // replacing. The fake's follow stream replays the log it just served and then holds the socket
+    // open, which is what a container that keeps writing does: the page shows the tail and then
+    // everything the stream delivers on top. So the count has to be at least two tails' worth — a
+    // table of exactly `lines.length` rows means the stream appended nothing and the page is the
+    // tail alone, which is what this assertion caught the first time it ran.
+    //
+    // Only the count is asserted, not those rows' text: they arrive through a different parser. The
+    // REST arm's parseLogLine (internal/api/sessions.go) cuts the `<RFC3339> <stream> ` prefix the
+    // subresource emits and puts the message in `text`; ws.go's wsParseLogLine cuts only the
+    // timestamp, so its `text` still carries the `stdout ` token. Same log, two renderings — the
+    // journey grades the REST half's text (above) and the stream half's presence (here), and which
+    // parser should drop the token is internal/**'s question, not this file's.
+    expect(messages.length, 'the /ws/logs stream must append to the tail, not replace it').toBeGreaterThanOrEqual(
+      2 * lines.length,
+    );
+
+    // Neither transport is reporting a failure: the tail answered 200 above, and the stream is
+    // appending. A panel here means one of the two broke — WP43's two slots (tailErr / streamErr)
+    // render above a table that stays up.
+    await expect(page.locator('.error-panel[role="alert"]')).toHaveCount(0);
+    // The skeleton is gone: `lines === null && !tailErr` needs both to be false.
+    await expect(page.locator('.skel-rows[aria-busy="true"]')).toHaveCount(0);
   });
 
   test('the follow toggle flips its own state, which is the page\'s only client-side control', async ({ page }) => {
