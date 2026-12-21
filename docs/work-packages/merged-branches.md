@@ -36,6 +36,8 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp47-e2e-hygiene` | `9bab654` | `cecbf73` |
 | `wp51-page-skeletons` | `752045d` | `d362aa7` |
 | `wp50-auth-off-profile` | `a18528f` | `edf5e95` |
+| `wp48-matrix-rederive` | `6f58833` | `8c05306` |
+| `wp52-needs-input` | `5f969d1` | `204ef92` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
