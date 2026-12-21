@@ -32,7 +32,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.2"
+    app.kubernetes.io/version: "v0.1.3"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
 spec:
@@ -50,7 +50,7 @@ spec:
         app: cmux-manager-web
         app.kubernetes.io/name: cmux-manager-web
         app.kubernetes.io/instance: cmux-manager-web
-        app.kubernetes.io/version: "v0.1.2"
+        app.kubernetes.io/version: "v0.1.3"
         app.kubernetes.io/part-of: ade-sandbox
         app.kubernetes.io/component: web
     spec:
@@ -69,7 +69,7 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:4b1c2d4883a7b18e6e5f09594f6266880265f9fddde7746000d40c986caeafb4
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5
           # --auth-metrics=none: /metrics carries no credential. That is safe only because the
           # scrape lands on the ClusterIP Service, never on the LoadBalancer (§6.5,
           # observability §1.1) — it keeps the metrics surface off the LAN without handing
