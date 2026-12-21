@@ -320,6 +320,7 @@ The pin remains a contract, not a version number.
 `web/dist` is committed and the Dockerfile `COPY web/`s it with no Node anywhere in the image.
 Those two facts are one design, and the web job is the half that keeps them true:
 
+<!-- cmxweb:snippet -->
 ```yaml
       - name: build the bundle and fail on drift
         run: make dist-check          # builds; non-empty `git diff web/dist` → fail
@@ -371,10 +372,21 @@ is the only thing that moves the three digests in the Dockerfile after M2.
 its cost only when there are profiles to lint. The link-manager precedent is the closer one:
 hand-written manifests, a dedicated SA, `secretKeyRef` auth, small resources.
 
+The four blocks in §6.2–§6.5 are verbatim copies of the rendered manifests — the bytes of
+`deploy/plain-yaml/00-rbac.yaml`, `10-config.yaml`, `30-deployment.yaml` and `20-service.yaml`,
+comments included. That is what makes them gradeable: `make doc-copies-check` (in `make lint`)
+parses each block and compares it against the rendered manifest it is attributed to by the
+`kind` / `metadata.name` of its documents, so comments and formatting drift freely while any
+*value* difference fails. When `make render` moves a manifest, the copy in this document moves
+with it; a copy left behind is exactly the failure the gate exists to name. Snippet blocks —
+prose illustrations like §6.1's label set and §5.2's CI job — carry no manifest documents and
+are exempted by an explicit `<!-- cmxweb:snippet -->` marker above the fence.
+
 ### 6.1 The house label set
 
 Every object carries:
 
+<!-- cmxweb:snippet -->
 ```yaml
   labels:
     app: cmux-manager-web                  # matches the existing `app: cmux-dev` / `app: orca-dev`
@@ -398,6 +410,15 @@ already use it.
 ### 6.2 ServiceAccount, Role, RoleBinding
 
 ```yaml
+# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, Role, RoleBinding.
+#
+# Source of truth: docs/deployment.md §6.2. Rendered to deploy/plain-yaml/00-rbac.yaml by
+# `make render` (scripts/render-manifests.py), which substitutes four render inputs:
+# CMXW_VERSION (→ app.kubernetes.io/version), CMXW_IMAGE, CMXW_LB_IP and
+# CMXW_FREEIDP_CA_FILE (see docs/deployment.md §4). Only this file's version label moves; the
+# others never appear here. The rendered file is committed; `make render-check` fails when a
+# template edit is committed without re-rendering.
+#
 # ServiceAccount + Role + RoleBinding for the cmux-manager-web manager.
 #
 # The manager gets its OWN identity rather than borrowing serviceaccount/cmux-dev, which the
@@ -426,11 +447,13 @@ kind: ServiceAccount
 metadata:
   name: cmux-manager-web
   namespace: ade-sandbox
-  labels: &labels
+  labels:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
     app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
 ---
 # Role for the cmux-manager-web manager, namespaced to ade-sandbox.
 #
@@ -443,7 +466,10 @@ metadata:
 #                           use is audited ([observability](observability.md#6-telemetry-beyond-metrics))
 #   pods (delete)           restart. Under a StatefulSet there is nothing meaningful to patch
 #                           on the pod itself; the controller recreates whatever you delete.
-#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys
+#   secrets (patch/update)  rotating cmux-ssh-key's publicKey and cmux-ssh-host-key's host keys —
+#                           F-11 (the audit): scoped by resourceNames to the two keys this app
+#                           writes, plus the auth Secret it reads, so a container compromise
+#                           harvests three Secrets instead of every Secret in the namespace
 #   statefulsets (patch)    the roll action — rewrite the image and the annotations
 #   statefulsets/scale      hibernate / wake, replicas 1 -> 0 -> 1. A separate rule because
 #                           the scale subresource is not covered by `statefulsets: patch`.
@@ -459,12 +485,41 @@ kind: Role
 metadata:
   name: cmux-manager-web
   namespace: ade-sandbox
-  labels: *labels
-  # app.kubernetes.io/component: rbac  (added by hand in the rendered file)
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
 rules:
+  # F-11 (the audit): the old shape listed `secrets` inside the namespace-wide read rule AND
+  # granted it get/list/watch/patch/update unscoped — every Secret in ade-sandbox, readable raw
+  # by the projected token. Split into the two resourceNames rules below. The list/watch verbs
+  # on those rules authorise nothing and are harmless decoration: a request that carries a name
+  # matches the rule, but a collection LIST carries an empty resource name and matches none of
+  # them. They stay because they cost nothing and pruning them would change the rule shape for
+  # no effect. What the manager reads is a by-name GET — GetSecret (internal/kube/cache.go);
+  # the informer that used to fill a Secrets cache from a list/watch left the set in WP32, once
+  # this name restriction proved it could never LIST. The write verbs stay on the pair the
+  # manager actually rotates. The cross-namespace shape of this Role was not verifiable from the
+  # audit box (namespace-scoped kube context, `kubectl auth can-i` at cluster scope Forbidden);
+  # the resourceNames narrowing is the fix WP27 could verify here.
+  #
+  # WP41 item 7 verified the cross-namespace shape from a box that can list namespaces, against
+  # the deployed Role: as system:serviceaccount:ade-sandbox:cmux-manager-web, can-i
+  # get secret/cmux-ssh-key -n ade-sandbox → yes, and get secret/ade-agent-keys -n ade-sandbox →
+  # no (the namespace holds a fourth Secret the rules do not name — the narrowing bites even
+  # inside its own namespace); get secret and create pods/exec in kube-system, monitoring and
+  # freeidp → no; and no ClusterRoleBinding anywhere references the SA. So the Role is
+  # ade-sandbox-only at both levels — and the app's own read path agrees: every informer and
+  # GetSecret is scoped to the one namespace cfg.Kube.Namespace names, so a session in a second
+  # namespace never enters the list the handlers resolve {id} against. Single-namespace is the
+  # intended v1 scoping, not an oversight; v2 widens by namespace opt-in label, as the "Deliberately
+  # absent" note above already says.
   - apiGroups: [""]
     resources: ["pods", "services", "events", "persistentvolumeclaims",
-                "configmaps", "secrets", "statefulsets"]
+                "configmaps", "statefulsets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods/log"]
@@ -477,6 +532,11 @@ rules:
     verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
+    resourceNames: ["cmux-manager-web-auth"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["cmux-ssh-key", "cmux-ssh-host-key"]
     verbs: ["get", "list", "watch", "patch", "update"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
@@ -490,11 +550,17 @@ kind: RoleBinding
 metadata:
   name: cmux-manager-web
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
 roleRef:
-  # Unversioned. The API server rejects `rbac.authorization.k8s.io/v1` here with
-  # "roleRef.apiGroup: Unsupported value"; found by the wave-1 server dry-run, which
-  # accepted the rendered deploy/plain-yaml/ only after the version was dropped.
+  # No version in the group: the API server rejects `rbac.authorization.k8s.io/v1` here
+  # ("roleRef.apiGroup: Unsupported value") — the §6.2 block in the doc carries the version
+  # and is wrong; the fix was found by the wave-1 server dry-run and stays fixed here.
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: cmux-manager-web
@@ -523,9 +589,16 @@ enforces rather than a convention the handlers remember:
   echoed back by an API-server error (`secrets "x" is forbidden`, or a 422 body containing the
   object) must be *sanitised by the handler*, not trusted to the JSON encoder's field set.
 
-### 6.3 ConfigMap and Secret
+### 6.3 ConfigMap, Secret, and the freeidp CA
 
 ```yaml
+# deploy/templates/10-config.yaml.tmpl — the app ConfigMap, the freeidp CA ConfigMap, and the
+# auth Secret.
+#
+# Source of truth: docs/deployment.md §6.3 (freeidp-ca: §8.2, Open items). Rendered to
+# deploy/plain-yaml/10-config.yaml by `make render`. The CA PEM is substituted from the file
+# named by CMXW_FREEIDP_CA_FILE; everything else renders verbatim.
+#
 # cmux-manager-web-config — the app's config file.
 #
 # Mounted as a FILE, never envFrom'd. That is a lesson taken from this namespace: ade-sandbox
@@ -538,7 +611,13 @@ kind: ConfigMap
 metadata:
   name: cmux-manager-web-config
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: config
 data:
   config.yaml: |
     listen:
@@ -555,11 +634,32 @@ data:
 
     auth:
       # Precedence: CLI flag > CMXW_* env > this file > built-in default.
-      mode:            oidc        # oidc | local | token
+      #
+      # WP25's first deploy moved this from `oidc` to `both`, and the reason is a live 401 rather
+      # than a preference. In oidc mode the gate consults only OIDC-issued cookies:
+      # auth.SessionStore.Lookup calls lookupKind(r, KindOIDC), which refuses a session whose
+      # subject carries KindLocal — so the cookie POST /api/v1/login/local hands out is rejected by
+      # the very mode local_enabled is meant to back up. Verified on the deployed pod: the login
+      # answers 200 with a cmxweb_session cookie, and every app-group route then answers 401 with
+      # that same cookie. `both` is the value auth/mode.go documents for exactly this state ("once
+      # freeidp is up and the bootstrap users still exist"), and that is the state here: freeidp
+      # answers discovery while its client credential for this app is still the REPLACE-ME below, so
+      # the local path is the only credential that works today. The value set is
+      # oidc | local | token | both | off (auth.ParseMode); the comment here used to list three of five.
+      mode:            both
       local_enabled:   true        # bootstrap floor: works when freeidp is down
+      # The CIDRs whose X-Forwarded-For may assert the client (audit F-03, WP41 item 6). This is the
+      # value the pod must trust because of where it sits: traffic reaches the pod through the
+      # ade-sandbox ingress LoadBalancer at 10.10.111.144, and the MetalLB pool serving it is
+      # serv-net 10.10.111.128/25 — the LB VIP and the nodes that front it all live inside that
+      # range. Without this key the binary ran on the built-in default — trust no proxy — so the
+      # very header the ingress is there to set was ignored, and the login rate limit keyed on
+      # whatever address the pod happened to see. A peer outside the set cannot borrow it: the
+      # header is ignored and the direct peer address is the client.
+      trusted_proxies: ["10.10.111.128/25"]
       oidc:
         issuer:        https://10.10.111.140
-        redirect_base: https://cmux-manager-web.ade-sandbox.svc
+        redirect_base: https://10.10.111.144
         scopes:        ["openid", "profile", "email"]
         # freeidp's discovery document reports issuer https://10.10.111.140 even when fetched
         # over in-cluster DNS, so the expected issuer MUST be the IP form. Validating the
@@ -582,24 +682,85 @@ data:
       dir:  /var/lib/cmxweb/leases     # v1.1
       ttl:  12h
 ---
+# freeidp-ca — the freeidp CA, mounted at /etc/cmxweb/freeidp for OIDC discovery and TLS
+# verification. Public material, deliberately NOT folded into cmux-manager-web-auth: mixing it
+# in makes the auth Secret's rotation story ("three keys, two of which are secrets") needless.
+# Seeding path is undecided (freeidp repo root vs a Secret seeded from it); the content is
+# fixed. `make render` substitutes CMXW_FREEIDP_CA_FILE here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: freeidp-ca
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: config
+data:
+  freeidp-ca.pem: |
+    -----BEGIN CERTIFICATE-----
+    MIIBsTCCATagAwIBAgIRAIWgpkSk8e+SbS74cRUBRCgwCgYIKoZIzj0EAwMwGTEX
+    MBUGA1UEAxMOZnJlZWlkcCBsYWIgQ0EwHhcNMjYxMDExMjAyMTEyWhcNMzYxMDA4
+    MjAyMTEyWjAZMRcwFQYDVQQDEw5mcmVlaWRwIGxhYiBDQTB2MBAGByqGSM49AgEG
+    BSuBBAAiA2IABIYIQ74ucQkZJpsfmpQtBG3iZElWwMNFog67ZnxskdkwrXO9vV1i
+    RJHLHL0vkYuf8LygMvJfWBRNTSNX8dNnqlnyHygCXCsLxdyJp6qCR4l6iEDNUR3l
+    NrDrdR+nVYMKUqNCMEAwDgYDVR0PAQH/BAQDAgKkMA8GA1UdEwEB/wQFMAMBAf8w
+    HQYDVR0OBBYEFN1Ir9EJAJz8GA4AJnXJLLRs2XiwMAoGCCqGSM49BAMDA2kAMGYC
+    MQCSgkEztNbtZ+kXD2mttH+4ocXYiGV8Zgu2I6SLsHiNQgy6J3nMgtKOehyga/am
+    Mt8CMQDe48cu1HUPkvKPvB1CpHZVVe5WW87v563Hy2jhTz4my9ND89bxiRgkvWv3
+    p+S/GZk=
+    -----END CERTIFICATE-----
+---
 # cmux-manager-web-auth — the auth Secret.
 #
 # Key names follow the link-manager precedent (management-auth uses MGMT_USERNAME /
 # MGMT_PASSWORD) rather than inventing a third convention. `admin-token` is optional and empty
 # until someone creates it; the bearer path is disabled while it is empty, so the app never
 # accepts `Authorization: Bearer ` against a zero-length token.
+#
+# WP25's deploy is the "someone": the live Secret in ade-sandbox carries a minted `cmxweb_…` token
+# (its sha256 is recorded in docs/deploy-log.md) while this file keeps the empty string, because
+# committing a minted credential would put a live secret in git and the render has no input for it —
+# the follow-up is a CMXW_ADMIN_TOKEN render input so `make render` can carry a seeded value.
+#
+# `users.yaml` is the roster auth.LoadSecretData reads in preference to the admin-* pair, and it is
+# the only key here that describes more than one local identity: the admin-username/admin-password
+# fallback builds exactly one user, so without this file "onboarding a friend" has no representation
+# at all. The second entry is the account WP25 created to exercise matrix G4 — role member, the role
+# that reads everything and may mutate sessions but not config, users, or audit. Values are bcrypt
+# hashes, which is what auth.Authenticate compares; the admin hash is the hash of the REPLACE-ME
+# placeholder below, so nothing here is a secret the file does not already publish.
 apiVersion: v1
 kind: Secret
 metadata:
   name: cmux-manager-web-auth
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: auth
 type: Opaque
 stringData:
   admin-username:      "admin"
   admin-password:      "REPLACE-ME"          # rotate: §11.3
   oidc-client-secret:  "REPLACE-ME"          # rotate: §11.4
+  admin-role:          "admin"               # explicit: the code default is read-only (WP27 F-06)
   admin-token:         ""                    # optional bearer token for scripts
+  users.yaml: |
+    - username: admin
+      display_name: ADE Sandbox Admin
+      role: admin
+      password_hash: "$2a$10$I9fIlJFT3ScpPUIwtNdMKO1tFGI2E4RTr1nL1gbe.mH8jw6fgdNPS"
+    - username: friend
+      display_name: ADE Sandbox Friend
+      role: member
+      password_hash: "$2a$10$K41AAKgqaj9s00nuK0BMpexNbw6hshZv1mvkq8EZx68x4RKrJS54."
 ```
 
 The freeidp CA is mounted separately from the freeidp repo or a ConfigMap seeded from
@@ -609,17 +770,43 @@ in makes the Secret's rotation story ("three keys, two of which are secrets") ne
 ### 6.4 Deployment
 
 ```yaml
+# deploy/templates/30-deployment.yaml.tmpl — the manager Deployment.
+#
+# Source of truth: docs/deployment.md §6.4. Rendered to deploy/plain-yaml/30-deployment.yaml by
+# `make render`; CMXW_VERSION fills the version label and CMXW_IMAGE fills the image reference —
+# a tag on a PR build, the full `repo@sha256:<digest>` form on `main`
+# (`make render CMXW_IMAGE=...`). Render-check gates the committed file.
+#
 # The cmux-manager-web manager: one pod, no volume, own ServiceAccount, own RBAC.
 #
 # Deployment rather than StatefulSet — see §1.1. The only persistent path is readOnlyRootFilesystem
 # plus an emptyDir for /tmp, and v1.1's Postgres is external (cnpg), so there is nothing here
 # that wants per-pod identity or per-pod storage.
+#
+# One replica (§1.2): the manager is a SPOF for itself and that is accepted; two replicas buy
+# availability against a pod dying, not against the failures that matter here (a bad rollout,
+# wrong RBAC), which both replicas share. RollingUpdate maxSurge 1 / maxUnavailable 0 — no PVC
+# means a surge pod starts immediately and informer state rebuilds in a second or two.
+#
+# Two probes plus a startup probe is the deliberate difference from `open-webui`, which ships
+# **no probes at all**: /readyz gates on the first informer list, so the LB never advertises a
+# pod that would render an empty session list.
+#
+# `resources` are (recommended), not observed: the manager runs informers, streams logs over
+# WebSocket, and proxies pods/exec, so the requests floor sits above link-manager's and the
+# limit above open-webui's. Tune from measured container_memory_working_set_bytes, not by feel.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: cmux-manager-web
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
 spec:
   replicas: 1
   revisionHistoryLimit: 5
@@ -631,9 +818,19 @@ spec:
       app: cmux-manager-web
   template:
     metadata:
-      labels: *labels
+      labels:
+        app: cmux-manager-web
+        app.kubernetes.io/name: cmux-manager-web
+        app.kubernetes.io/instance: cmux-manager-web
+        app.kubernetes.io/version: "v0.1.3"
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/component: web
     spec:
-      automountServiceAccountToken: false   # token arrives via the projected volume below
+      # automount off (§1.4): the kubelet-legacy token never expires and is readable by
+      # anything that can exec into the pod. The token arrives via the projected volume
+      # below instead — expirationSeconds 3600 and no pinned audience, both explained there;
+      # §1.4's `audience: api` is the one part of that sentence WP25 had to drop.
+      automountServiceAccountToken: false
       serviceAccountName: cmux-manager-web
       securityContext:
         runAsNonRoot: true
@@ -644,11 +841,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `__IMAGE__` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
-          # around a `__IMAGE_DIGEST__` placeholder — as §6.4's copy did before e04fbe8 —
+          # around a `33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: __IMAGE__
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
@@ -750,6 +947,14 @@ the first heavy log tail; adjust from measured `container_memory_working_set_byt
 ### 6.5 Services and the Certificate
 
 ```yaml
+# deploy/templates/20-service.yaml.tmpl — the front-door LoadBalancer Service, the metrics
+# ClusterIP Service, and the TLS Certificate.
+#
+# Source of truth: docs/deployment.md §6.5 (pool: docs/architecture.md §8). Rendered to
+# deploy/plain-yaml/20-service.yaml by `make render`; the Certificate's IP SAN comes from
+# CMXW_LB_IP, filled from the previous release's `kubectl get svc` output
+# (deployment.md §6.5 / Open items).
+#
 # Two Services, on purpose.
 #
 #   cmux-manager-web          type LoadBalancer — the front door. Publishes 443 (TLS) and
@@ -768,21 +973,47 @@ the first heavy log tail; adjust from measured `container_memory_working_set_byt
 # wart: an IP in a manifest survives neither a pool change nor a renumber. The manager
 # DISCOVERS its own address from /status/loadBalancer/ingress at startup and renders any
 # pairing address it writes into a session from that value instead of a literal.
+#
+# spec.loadBalancerIP is a separate question and WP25's first deploy is what settled it. The
+# Certificate below renders its IP SAN from CMXW_LB_IP, and §6.5 + scripts/render-manifests.py
+# both named 10.10.111.143 for this app. A LoadBalancer that only *documents* its address gets
+# whatever MetalLB's auto-assign hands out, and the first apply proved the documented address was
+# never ours to take: 10.10.111.143 belongs to svc/pgsi in namespace pgsi, so the pool gave this
+# Service 10.10.111.144 and the certificate (SAN .143) disagreed with the address (.144) before a
+# browser ever connected. Requesting the address is what makes the render input load-bearing — the
+# Service asks for the same value the Certificate is drawn from, so the two cannot drift again —
+# and it is also how §6.5's "filled from the previous release's `kubectl get svc`" rule stops being
+# a comment: the value the render takes is now the value the Service insists on.
+#
+# The field itself is deprecated upstream (its meaning varies per implementation), which is why
+# MetalLB's own annotation is the other half of the answer: the pool annotation above is what the
+# live Service carries, and k3s's MetalLB honours spec.loadBalancerIP alongside it.
 apiVersion: v1
 kind: Service
 metadata:
   name: cmux-manager-web
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
   annotations:
     metallb.io/ip-allocated-from-pool: "serv-net"
 spec:
   type: LoadBalancer
+  loadBalancerIP: "10.10.111.144"
   selector: {app: cmux-manager-web}
   ports:
     - {name: http,  port: 80,  targetPort: http,  protocol: TCP}
     - {name: https, port: 443, targetPort: https, protocol: TCP}
 ---
+# The scrape target. Its labels are written out in full rather than shared with the LB
+# Service above because the component value differs: this is the only object carrying
+# `app.kubernetes.io/component: metrics`, and it is what the ServiceMonitor's selector
+# matches (observability.md §2.2, trap 2).
 apiVersion: v1
 kind: Service
 metadata:
@@ -792,6 +1023,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: metrics
 spec:
@@ -815,7 +1047,13 @@ kind: Certificate
 metadata:
   name: cmux-manager-web-tls
   namespace: ade-sandbox
-  labels: *labels
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.3"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: web
 spec:
   secretName: cmux-manager-web-tls
   issuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: freeidp-selfsigned}
@@ -825,11 +1063,8 @@ spec:
     - cmux-manager-web.ade-sandbox.svc.cluster.local
     - cmux-manager-web.ade-sandbox
   ipAddresses:
-    - 10.10.111.144        # LB IP from pool serv-net, and the address the live Certificate
-                           # actually carries (verified 2026-12-20 against the cluster's
-                           # Certificate, not against this document). The .139 written here
-                           # first was cmux-dev-lb's address; the .143 that replaced it was
-                           # never this app's either — see §11.4.
+    - 10.10.111.144        # placeholder: the LB IP once assigned; filled from the previous
+                       # release's `kubectl get svc` output (deployment.md §6.5 / Open items)
 ```
 
 The `ipAddresses` entry cannot be known at authoring time — the IP is assigned by MetalLB after
