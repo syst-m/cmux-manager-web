@@ -2162,7 +2162,14 @@ components:
             yields no runtime token — carries "" here; the field is required and
             always present, so an unclassified pod is an empty string rather than
             an absent field.
-        state: {type: string, description: Pod state (running, pending, terminated, …).}
+        state:
+          type: string
+          description: >-
+            Pod state, from three sources: the lowercase pod phase (running,
+            pending, terminated, …), "terminating" for a pod carrying a deletion
+            timestamp, and "needs" when the runtime publishes a True
+            cmux.io/NeedsInput condition — a signal this repo is specifying; no
+            runtime in the cluster publishes it yet.
         ready: {type: boolean}
         readyContainers: {type: integer}
         node: {type: ["string", "null"]}
