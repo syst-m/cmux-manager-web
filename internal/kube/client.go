@@ -110,12 +110,25 @@ func (c Config) Normalize() Config {
 // clusters, and one whose current-context does not resolve to a context naming an existing cluster.
 // A file that fails to parse errors here too, in the same message shape the branch used before.
 // The messages name the file and never echo its contents: a kubeconfig carries credentials.
+//
+// The order of the three predicates is load-bearing and stays as written — no clusters, then the
+// context, then the named cluster's membership — for the reason F28 gave: every document the
+// clusters predicate rejects is also rejected by one of the other two (an empty Clusters map makes
+// the current context unresolvable or names a cluster absent from it), so the predicate is not what
+// catches the file. What it owns is the *wording*: placed first, "no clusters defined" is the
+// message a clusterless file gets, and placed after the context check the same file is reported as
+// a context problem — a misdiagnosis of the one defect the file actually has. F28 filed the
+// predicate as dead code; the correction is that it is redundant as a rejection and not as a
+// diagnostic, and the mutation that proved it (`== 0` softened to `< 0`, which survived wave 22's
+// suite) survived because every test then in the tree asserted that the file was rejected and never
+// which predicate said so. See TestValidateKubeconfigNamesWhichCheckRejected.
 func validateKubeconfig(path string) error {
 	cfg, err := clientcmd.LoadFromFile(path)
 	if err != nil {
 		// The yaml/decoder error quotes a line number or a missing kind, never the document.
 		return fmt.Errorf("kube: kubeconfig %s: %w", path, err)
 	}
+	// First, and deliberately: the most general statement about the file before the specific ones.
 	if len(cfg.Clusters) == 0 {
 		return fmt.Errorf("kube: kubeconfig %s: not a kubeconfig: no clusters defined", path)
 	}

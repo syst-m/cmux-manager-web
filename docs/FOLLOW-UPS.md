@@ -497,15 +497,91 @@ from the empty map, and the check at `:125` fires. The clusters check therefore 
 rejection on its own; its only effect is the wording of the message (*"not a kubeconfig: no clusters
 defined"* rather than *"no cluster for the current context"*).
 
-**Status: Open.** Found by the orchestrator's mutation of WP63's merged branch. The package's own
-two mutations (deleting the call, and neutering the parse-error branch) both fail the new test, so
-the precondition as a whole is guarded — this is one redundant predicate inside a function that is
-otherwise tested, not an untested function.
+**Status: Closed, description corrected** — in WP67, wave 23. The correction is to the **ordering**,
+and it is what makes the closure legible rather than a deletion.
+
+WP67 re-derived the three inputs the entry rests on against client-go v0.37.1 before implementing
+anything, running the predicate in both the order the file has and the order the entry describes.
+Two things fall out:
+
+- **The entry's prose contradicts the entry's own citations.** It puts the clusters check at `:118`
+  and the context check at `:121` — the clusters check runs *first*, not last. That is still true at
+  `5e7b997`, where an unrelated comment edit (`6aa0feb`, WP64) has shifted the block to `:132`, with
+  the context check at `:136` and the membership check at `:139`. The prose asserts that "the
+  context check at `:121` fires" for a clusterless file; the file has never had that order, and the
+  package cut from the entry repeated the inversion verbatim. See F40 below, the register's own
+  half of the finding.
+- **So the subsumption argument survives and the ordering argument does not.** "Clusters empty"
+  implies "the context check or the membership check rejects" *in either order*: an empty `Clusters`
+  map makes the current context unresolvable (the nil half) or names a cluster absent from the empty
+  map (the membership half). Measured over eight shapes, no input exists that only the clusters
+  predicate rejects — the entry's structural claim holds whichever way the blocks are arranged. Which
+  means the fix the package file recommended (*"the predicate is reachable if it moves first"*) was
+  already in place, and the move was a no-op.
+
+What survives is therefore narrower and more useful than the entry: the predicate is **redundant as
+a rejection and not as a diagnostic**. It cannot be the reason a file is rejected; it is the only
+check that can *say* the file names no clusters. Delete it and every clusterless document — an empty
+file, a plain YAML document, an explicit `clusters: []` — is reported as a current-context problem.
+WP67 kept it, which is the option that leaves the message true.
+
+And the reason the mutation survived wave 22 was not unreachability but the shape of the assertions
+that were supposed to catch it: `TestRESTConfigNamesTheBrokenFile` and
+`TestRESTConfigCatchesTheInClusterSubstitution` each assert `err != nil` and that the message names
+the path, for four documents apiece, and neither asserts *which predicate spoke*. `len(cfg.Clusters)
+< 0` re-run at `5e7b997` still changes no outcome in either of those two tests. The new
+`TestValidateKubeconfigNamesWhichCheckRejected` is the only test in the tree that dies under it —
+four of its eight rows, failing at both the `RESTConfig` door and the `validateKubeconfig` door —
+and the table is built so that each of the three predicates has the one row that only it rejects,
+which is F28's own rule turned around and applied to the checks already in the file.
+
+Evidence: `internal/kube/client.go` (`validateKubeconfig`; its docblock now states the ordering and
+this account, so the next reader does not move the block) and `internal/kube/client_test.go`
+(`TestValidateKubeconfigNamesWhichCheckRejected`). Four mutations were run and grep-confirmed:
+`== 0` → `< 0` (four rows fail), the `ctx.Cluster == ""` clause dropped (one row fails), the context
+check deleted outright (the no-contexts row fails and the `""` row is accepted, after which
+the suite nil-derefs on one of them), and the membership check neutered (one row fails).
 
 **Why it matters:** it is the second consecutive wave in which a package adds a check that cannot be
 the discriminator — WP59's `cfg.Host == ""` guard was proven unreachable in wave 21, and WP63
 replaced its premise and then added a second unreachable check beside it. A package that is asked to
 add a guard should ask which input only that guard rejects.
+
+### F40 — a package was cut against an entry's prose and not against the lines the entry cites
+
+`docs/work-packages/wave23-kube-redundant-check.md:12-14` describes `validateKubeconfig` as checking
+*"three things in order: the current-context resolves, the named cluster exists, and
+`len(cfg.Clusters) == 0`"*. The file has them in the other order — clusters, context, membership —
+at `5e7b997`, and it had them in that order at `8af65c3` too. The package file is not wrong about
+the three checks; it is wrong about the sequence, and the sequence was the whole of the package's
+recommendation: *"The predicate is reachable if it moves first"* (`:29`) and *"it costs one moved
+`if` block"* (`:40`). The `if` block was already above the context resolution. A package that opened
+`internal/kube/client.go` before writing would have found the move already made and briefed the test
+half alone.
+
+> **Pointed at by** `docs/FOLLOW-UPS.md:495` — *"either `CurrentContext` is empty or unresolvable —
+> and the context check at `:121` fires"* — the entry the package was cut from. Its three citations
+> (`:118`, `:121`, `:125`) are accurate as of `8af65c3` and place the clusters check first; its
+> prose then says the context check fires first. The entry disagrees with itself, and both halves
+> were taken on faith for a wave.
+
+**Status: Open.** A process entry, in the class of F27 (a package's greps that do not reproduce) and
+F33 (an entry citing a doc that has since been corrected): no file owes a fix, and the only repair
+is to the register's own habit. The hazard is specific. An entry cites `file:line`; `file:line`
+drifts — this one is off by one at `5e7b997` because of an unrelated comment edit at `6aa0feb` —
+while the prose around a citation does not drift and can be read as an assertion about the code's
+order. *How to read an entry* governs the status label and *Adding an entry* rule 3 governs the
+evidence a closure names; neither says anything about the order, and F28 shows what an ungoverned
+one costs: a package whose central recommendation is a no-op. Re-open the cited lines when a package
+is cut from an entry.
+
+*(Filed by [WP67](work-packages/wave23-kube-redundant-check.md), which was allocated F40–F42 and
+used one. The third-unreachable-predicate hunt the package file anticipated came up empty: the
+context check and the membership check each have an input only they reject — the first is
+`clusters: [{name: test}]` with no contexts at all, the second a context naming a cluster the file
+does not define — and the `cfg.Host == ""` guard beside them was re-measured over six shapes
+(`server` absent, null, or proxy-only, in both the cleared and the fake-pod environment) and still
+never yields an empty `Host`. That guard is F21's entry, not a third finding.)*
 
 ## 6 · Web SPA
 
