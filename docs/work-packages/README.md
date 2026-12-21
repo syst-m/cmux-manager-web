@@ -839,6 +839,15 @@ and WP66's `drift` addition may need a SPA change. Both report the diff and the 
 as a separate commit — which is what made the report-only co-ownership rule non-decorative in wave 22
 (`6aa0feb`) and is the pattern being reused on purpose.
 
+Gated at `c8bbed7`: `go test ./... -count=1` exit 0 (12 packages), `make -s lint` exit 0 (0 issues,
+and `lint` now runs `doc-copies-check` alongside `openapi-check`), `make render-check` exit 0,
+`make e2e E2E_PORT=8184` exit 0 **twice**, 53 passed both times. All four branches merged and deleted
+with their tips recorded in [merged-branches.md](merged-branches.md). The register now holds 40
+findings — 26 closed, 11 open, and 3 in the non-open/non-closed state (F20 and F36 *Recorded, not
+defective*, and F38 likewise). Wave 22's row said 30 findings, 15 open and 15 closed; the four
+wave-23 packages closed five entries, corrected one, and opened twelve, which is how the total moved
+from 30 to 40.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

@@ -229,3 +229,70 @@ report-only co-ownership rule from being decorative.
 Gated on the merged tree at `4b4a576`: `go test ./...` exit 0, `make -s lint` exit 0 (0 issues),
 `make -s dist-check` exit 0, `make -s e2e E2E_PORT=8182` exit 0 with **53 passed** — up from the 51
 baseline, the 15th leg being WP62's. Pushed and verified against `git ls-remote origin refs/heads/main`.
+
+## Wave 23
+
+Four packages, and the wave was partitioned from the register rather than from the plan. The plan's
+M3 row still named three blockers when two of them were gone — `Exchange` sending no client secret
+was fixed by WP60 (`82040fb`, tip `07b1925`) and the `redirect_base` fix had landed in the templates —
+so M3's remaining blocker is a browser OIDC login, which is not delegatable. That left the open
+register findings as the only delegatable work, and the four packages were cut from it: WP65 (spec
+declarations), WP66 (the `/ws/live` residuals), WP67 (the kube redundant check), WP68 (the doc-copy
+gate). `web/src` had no owner this wave, deliberately, so the two packages that needed a `web/src`
+change reported the diff instead of making it.
+
+**WP65** (tip `dd5898b`, merged `32167f7`) closed F25, F14 and F17 and applied four register
+corrections the orchestrator had re-derived rather than carried forward — F15 (fixed by WP31, still
+marked Open), F33 (fixed by `6aa0feb`, still marked Open), F4 (the named function no longer exists;
+WP46's `ValidateNamed` is the fix), and F20 (terminal, listed so it would not be treated as open
+work). Briefing an agent against an already-fixed finding gets you a branch that "fixes" it again, so
+these went into the brief as pre-written corrections rather than as work. Its `api/openapi.yaml`
+change forced a `web/src/api/client.test.ts` change it was not allowed to make — dropping the
+`noCsrf` field and flipping the grading assertion from `toBe(!e.noCsrf)` to `toBe(true)` — and that
+report-only diff was applied into the merge commit itself, because the branch alone is red on
+`npm test` by design.
+
+**WP67** (tip `0654b34`, merged `f65a1da`) is the wave's lesson about the difference between citing a
+line and reading a function. My brief asserted the clusters predicate sat *last* in
+`validateKubeconfig` and recommended moving it to the top; it has been **first** since `18143aa`, and
+my line citation (`:119`) was correct while my description of the order around it was not. The brief
+also asserted "Every location above was opened against `2c45525`." The agent reported the false
+premise instead of implementing the no-op, reframed F28 as *redundant as a rejection, not as a
+diagnostic*, and opened F40 for the register's half of the same error. Its change is comment-only. My
+mutation was a fifth beyond the author's four — the ordering swap the new docblock claims is
+load-bearing — and produced `got "…no cluster for the current context" want "…not a kubeconfig: no
+clusters defined"` through both doors.
+
+**WP66** (tip `027ae51`, merged `85a2366`) closed F18 and F19 and deviated from its own ownership in a
+way the deviation clause exists for: it edited `internal/api/sessions.go`, which is on neither its
+own-list nor its do-not-touch list, to extract `handleSessionDrift`'s body verbatim into
+`driftReport(ctx, pod)` so `wsLiveResources` could reuse it. F19's projection needs the computation
+the REST handler already has, and duplicating it would put two drift implementations in one package.
+Accepted and recorded in the merge message. Its F18 fix also needed a paragraph in `docs/api.md` §13.2,
+which WP65 owned and had already merged, so the paragraph went in at merge time — the same
+report-only pattern as WP65's `web/src` diff. The `FOLLOW-UPS.md` merge conflicted, with three
+co-owners on one file; both sides were appendices to the same paragraph and neither replaced the
+other, so the resolution keeps both. `make e2e` run twice on `E2E_PORT=8184`, both at **53 passed**.
+My two mutations were deliberately not the author's: for F18 I set the fallback stream to `"stderr"`
+where the author had reverted it to `"stdout"` (both tests die naming `stderr`), and for F19 I
+deleted `item["id"] = report.SessionID` where the author had renamed `"drift"` to `"drifts"` — three
+tests die naming the missing `id` key, which is the F38 finding's own subject.
+
+**WP68** (tip `c6b1a00`, merged `c8bbed7`) closed F32 and took the *other* branch of the fork its
+brief had recommended against: the brief recommended a tolerant gate, and the package argued that the
+doc blocks had to be rewritten as byte-identical true copies first, which resolves the drift, the
+missing documents and the crossed `---`/fence anchor problem in one move and then lets the gate
+compare parsed YAML. Its attribution rule is the `(kind, metadata.name)` multiset rather than
+`metadata.name` alone, because `cmux-manager-web` names six objects across four manifests. It closed
+F43 (the §6.4 block shipped the template's unsubstituted `image: __IMAGE__`) and opened F44 and F45.
+My mutations used two sites the author had not: a string drift on `Service…spec.loadBalancerIP`
+(exit 1, both values named) and a numeric drift on `spec.ports[0].port`. The second one was the
+informative one — softening `scalars_equal` to `return True` turns the numeric case from exit 1 to
+exit 0, proving that branch load-bearing, while the string case never reaches it because `compare`
+routes `str/str` through `diff_strings` instead.
+
+Gated on the merged tree at `c8bbed7`: `go test ./... -count=1` exit 0 (12 packages), `make -s lint`
+exit 0 (0 issues, now including `doc-copies-check`), `make render-check` exit 0, `make e2e`
+`E2E_PORT=8184` exit 0 twice with **53 passed** both times. Pushed and verified against
+`git ls-remote origin refs/heads/main`. All four branches deleted with their tips recorded above; no
+worktrees remain.
