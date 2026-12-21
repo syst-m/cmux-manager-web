@@ -27,6 +27,9 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp37-allowlist-render` | `6c06a59` | `7a2485e` |
 | `wp38-client-dist-seam` | `7b0ba6d` | `947eaca` |
 | `wp42-collector-cache` | `da24e84` | `736e305` |
+| `wp40-api-contract` | `524d7c2` | `f704ab8` |
+| `wp41-handler-residuals` | `28f6323` | `7bf7f6e` |
+| `wp43-e2e-logs` | `a0b0b4d` | `4cad0ab` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -70,3 +73,29 @@ main had already removed, while main still carried the 18 rows WP28 had implemen
 had 23 rows, the two packages implemented 21 of them between them, and the two survivors are the
 query routes. The reasoning is in the merge message; the case it is the worked example for the
 ownership rule's claim that a shared table is a seam and needs one owner.
+`wp40-api-contract` carries eleven files beyond its owned list, and the two that matter are
+`internal/api/sessions.go` and `internal/api/router.go` — both named on the package's own
+do-not-touch list as WP41's. The deviation is not drift, it is item 5: moving the `X-DryRun` setter
+from `writeGate` into `response.go` is a `response.go` change that cannot be made without editing the
+call site, and declaring the five lease and token writes as dry-run-capable means putting a gate in
+the files that answer them. The merge message carries the acceptance and the counts it was verified
+against (49 paths, 51 operations, 50 mux patterns — the 51-to-50 collapse read out of
+`auth.MuxPattern`, not taken from the comment that now claims it).
+
+`wp41-handler-residuals` carries six files outside its owned list, and three of the package file's own
+claims were wrong. The claims: item 1 said "the 412 path" where §1.3 has no 412 and a failed If-Match
+is 409 `conflict` throughout this repo; item 6 said `TrustedProxies` existed in `cmd/cmxweb`'s config
+struct and the template and that nothing read it, which is inverted — it existed in `auth.Config` and
+`api.Deps` with full F-03 resolution in `NewRouter` and was missing from `cmd/cmxweb`; item 8 put
+`GetSecret` in `internal/store`, and it lives in `internal/kube/cache.go`. The first and third of
+those wrong entries are why the branch touches `deploy/templates/*.tmpl` and `internal/kube/**` — the
+agent edited the files that hold the things the package named. The `web/src/api/types.ts` edit (a
+comment at `:273`) is the one that breaks the wave rule stating that exactly one package may touch
+`web/src`: WP43 owns it. Accepted because a comment in a type-only file cannot change the emitted
+bundle, which is what the rule protects — verified by rebuilding on the merged tree, where the
+committed bundle is byte-identical at 345339 bytes.
+
+`wp43-e2e-logs` is the wave's only package with no scope deviation: six files, six owned. Its
+pre-fix test claim was verified by restoring the pre-fix `Logs.tsx` and re-running the suite rather
+than by mutation — `1 failed | 4 passed`, the failure naming `.error-panel[role="alert"]` null on a
+page with content.

@@ -23,7 +23,10 @@ should make them false).
 - `internal/api/audit.go` (+ `audit_test.go`)
 - `internal/api/router.go` (+ `router_test.go`)
 - `cmd/cmxweb/**` — `main.go`, `config.go`, and the config template they ship
+  *(the template is `deploy/templates/10-config.yaml.tmpl` and `deploy/plain-yaml/10-config.yaml`,
+  not under `cmd/` — WP41 edited both, and the RBAC pair came with them via item 6)*
 - `internal/store/**` (+ its tests) — the store these handlers call
+  *(item 8's `GetSecret` is in `internal/kube/cache.go`, not here — see the correction on that item)*
 
 ## You do not touch
 
@@ -47,8 +50,13 @@ rule in that item about where the schema half goes.
 
 1. **`handleSessionKeysAuthorized` takes no `If-Match`** (WP28 item 10). Every other PUT in the
    package requires the etag the DTO carries; this one accepts a body and overwrites. Add the
-   requirement and the 412 path, matching the wording the sibling handlers use rather than inventing
-   a fourth variant.
+   requirement and the failure path, matching the wording the sibling handlers use rather than
+   inventing a fourth variant.
+   *(Corrected after merge: this package said "the 412 path". §1.3 has no 412 — a failed `If-Match` is
+   **409 `conflict`** everywhere in this repo, and that is what the fix returns. The helper the fix
+   routes through is `ifMatchMatches`, which is at `internal/api/config.go:421`, not in
+   `sessions.go`; the package's own file list names `config.go`, so the file was right and the prose
+   was not.)*
 2. **Config PUT bodies are not dto shapes** (WP28 item 5). The handlers accept a looser body than
    `internal/api/dto/dto.go` declares for the same operation. Decide per direction which side is
    wrong — read the schema, don't guess from the handler — and if the schema is the wrong side, record
@@ -68,16 +76,22 @@ rule in that item about where the schema half goes.
    `/` and `/assets/*` are in `GroupApp` (`internal/auth/routes.go`), so check the route group before
    you add a pattern; a fallback registered in the wrong group is an auth bypass with a routing fix
    committed over it.
-6. **`TrustedProxies` is plumbed nowhere** (WP27). The field exists in `cmd/cmxweb`'s config struct
-   and the config template; nothing reads it, so `X-Forwarded-For` is trusted unconditionally or not at
-   all depending on which code path you are on. Wire it, and make the template ship the value the
+6. **`TrustedProxies` is plumbed nowhere** (WP27). Wire it, and make the template ship the value the
    deployed `ade-sandbox` ingress actually needs rather than a placeholder.
+   *(Corrected after merge: this package stated the existence claim backwards. The field existed in
+   `auth.Config` and in `api.Deps`, with the F-03 resolution already implemented in `NewRouter`, and
+   was missing from `cmd/cmxweb`'s config struct and the shipped template — so the value could never
+   reach the code that read it. The fix is therefore additive in `cmd/cmxweb` and
+   `deploy/templates/10-config.yaml.tmpl`, not a change to `internal/auth`.)*
 7. **F-11 — cross-namespace `auth can-i` verification** (WP27). The `AccessReview` the app makes is
    scoped to one namespace; verify what happens for a session in a second namespace and fix the
    scoping, or record why single-namespace is the intended v1 behaviour.
 8. **`GetSecret` takes no `ctx`** and carries `// nolint:contextcheck`. Give it the parameter, drop
    the nolint, and update its callers. Small, mechanical, and it is the last `contextcheck` suppression
-   in `internal/store`.
+   where it lives.
+   *(Corrected after merge: this package put `GetSecret` in `internal/store`. It is in
+   `internal/kube/cache.go` — so the file the fix touches is not on the owned list at all, and the
+   "last suppression in `internal/store`" framing graded the wrong package.)*
 
 ## Rules that bind this package
 
@@ -98,8 +112,9 @@ rule in that item about where the schema half goes.
 `E2E_PORT=<a free port>` and say in your report that you did — a run that reused a server is not a
 run of your code, and three greens have been retracted here for exactly that.
 
-For item 1 the test that matters is the **412**, not the 200: a PUT that accepts anything passes the
-200 test today. For item 6 the test is that a proxy address *not* in `TrustedProxies` stops being
+For item 1 the test that matters is the **409 conflict** (this package said 412 — see item 1), not the
+200: a PUT that accepts anything passes the 200 test today. For item 6 the test is that a proxy
+address *not* in `TrustedProxies` stops being
 trusted — a test that only checks a listed proxy works proves the config field is read, not that it is
 enforced.
 

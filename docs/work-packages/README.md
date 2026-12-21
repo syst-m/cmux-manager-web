@@ -349,6 +349,41 @@ the range path as caller-supplied, reintroducing the instant problem through the
 fixing it moves every sparkline's last datapoint by up to 59 s, which is a product decision and not a
 cache fix. That is now queued rather than buried.
 
+**The wave closed with all four packages merged: WP42 `736e305`, WP40 `f704ab8`, WP41 `7bf7f6e`,
+WP43 `4cad0ab`.** Gate on the final tree: `make lint` exit 0, `go test ./... -count=1` exit 0
+(12 packages), `make dist-check` exit 0, `E2E_PORT=8121 make e2e` exit 0.
+
+Two things that only showed up at merge time are worth keeping, because both were predicted by the
+partition and neither was avoided by it.
+
+*The `web/dist` seam produced a real collision anyway.* The rule says one package owns `web/src`, and
+WP41 edited `web/src/api/types.ts` anyway — a comment at `:273`. The collision it threatened was real
+and is now measured rather than argued: WP43's committed bundle was built from a `web/src` that did
+not have that comment, so the question was whether the merge leaves a bundle that matches its sources.
+Rebuilding on the merged tree gives a byte-identical `web/dist/assets/index.js` (345339 bytes, empty
+`git diff`), because a comment in a type-only file emits no JavaScript. `make dist-check` passes. The
+rule still stands — it was this merge that showed what it costs to break it.
+
+*`make dist-check` cannot be run on an uncommitted merge.* Run on the staged WP43 merge it exits 2
+with `FAIL: web/dist drifted after a rebuild`, because it grades `git status` and an uncommitted merge
+is, correctly, dirty. The first failure I looked at was that artefact and not a real drift; the check
+has to come after the merge commit, which is the order the skill gives anyway.
+
+**Merge order was chosen, not defaulted.** WP40's branch was based on the live `main`, so it could
+have been a bare fast-forward; it was merged `--no-ff` instead so the verification record lands in
+history rather than only in the branch file. Doing it first also made WP41's merge trivial — WP40 and
+WP41 both edit `internal/api/sessions.go` and `internal/api/router.go`, and with WP40 already in
+`main` the two auto-merged with no conflict, because their edits sit in different regions of both
+files. Merging WP41 first would have left the same work as a conflict to resolve by hand.
+
+**Wave 15 queue, as it now stands:** the RequestID sweep across ~224 responses; `web/src/api/types.ts`
++ `client.ts` catch-up (WP40 handed forward the exact `client.test.ts` grading rows for `?confirm` and
+the `client.ts:3` count correction, so that half is transcription, not design); `named.go:62`'s
+`QueryNamedWindow` range-cache key (a visible product decision — aligning `end` moves every sparkline's
+last datapoint by up to 59 s); `parseLogLine` vs `wsParseLogLine`, which cut the same log line
+differently so the REST view drops the `stdout ` prefix and the WebSocket view keeps it; and the
+`Chip` / `Drawer` / `SegmentedBar` decide-whether-to-wire-or-delete.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
