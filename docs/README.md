@@ -27,7 +27,11 @@ no schema anywhere in the tree. This project is that backend.
 | — | [**FOLLOW-UPS.md**](FOLLOW-UPS.md) | The register: every finding a wave was not allowed to fix, each entry citing the `file:line` that pointed at it | — |
 
 **About the `Lines` column.** Every value above was measured with **`wc -l`** in the WP54 checkout
-(`main` @ `fbd6dbe`), and all nine rows use that one tool. `wc -l` and a Python `splitlines()` count
+(`main` @ `fbd6dbe`), and all nine rows use that one tool. *(The column stays pinned to that commit by
+design — a live count would move every time any document is edited, which is the decay this note
+describes rather than a thing to keep chasing. Measured at `670df17` for the record: `deployment.md`
+1843, `api.md` 1048, `plan.md` 414. WP69 widened the first gap deliberately and said so rather than
+quietly re-basing the column.)* `wc -l` and a Python `splitlines()` count
 differ by one on the three files with no trailing newline — `api.md`, `deployment.md` and
 `observability.md` — so mixing the two produces a column no reader can reproduce. `FOLLOW-UPS.md`
 carries no number by choice: a self-count moves every time the register grows.
