@@ -23,7 +23,7 @@ no schema anywhere in the tree. This project is that backend.
 | 6 | [**api.md**](api.md) | The wire contract: 38 endpoints, error envelope, WS frame vocabulary, secrets policy | 1004 |
 | 7 | [**deployment.md**](deployment.md) | Dockerfile, Makefile, CI, every manifest, the kaniko path from inside the pod, runbook | 1384 |
 | 8 | [**observability.md**](observability.md) | Self-metrics, the ServiceMonitor, Grafana panels, alerting | 677 |
-| — | [**mockups/**](mockups/) | The look and feel, as static HTML — open [`mockups/index.html`](mockups/index.html) | 15 files |
+| — | [**mockups/**](mockups/) | The look and feel, as static HTML — open [`mockups/index.html`](mockups/index.html) | 16 files |
 | — | [**FOLLOW-UPS.md**](FOLLOW-UPS.md) | The register: every finding a wave was not allowed to fix, each entry citing the `file:line` that pointed at it | — |
 
 **About the `Lines` column.** Every value above was measured with **`wc -l`** in the WP54 checkout
@@ -39,9 +39,11 @@ the gate ties the column to the file, so the column only moves when someone reme
 was the one correct row.
 
 The `mockups/**` row's count was wrong the same way — it read "6 files" while the directory holds
-fifteen `.html` files. It is corrected here because it is a value in this column; the per-file table
+sixteen `.html` files. It is corrected here because it is a value in this column; the per-file table
 further down still lists eight of them and is a mockups inventory rather than a line count, so WP54
-re-derived the count and left that table alone.
+re-derived the count and left that table alone. The re-derivation itself first came out as
+fifteen, because the listing that produced it was capped at twenty entries and `terminal.html`
+sat at twenty-first — the same failure this package is fixing, reproduced on its own fix.
 
 If you only read two, read **plan** and **ux**.
 
