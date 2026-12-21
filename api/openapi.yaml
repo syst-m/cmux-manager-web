@@ -18,6 +18,16 @@
 #   §2.1  route groups — x-route-groups at root, x-auth-group on every operation.
 #   §3    x-index-row: the row number in the §3 endpoint index table.
 #   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
+#
+# Counts, re-derived by WP40 after it declared the three routes auth.Default()'s
+# table carried and this file did not (/, /assets/*, /api/openapi.yaml): 49
+# paths carrying 51 operations. Note the three counts this file has been quoted
+# with — path (unique keys under `paths:`: 46 before WP40, 49 after), operation
+# (method entries: 48 before, 51 after), and route pattern (what the mux
+# registers: 50, because :revoke and :rotate collapse into one pattern). The
+# "45 paths" comment internal/api/router.go carried was WP6's count, still true
+# when WP6 wrote it — stale from WP8's /me onward, and quoted after the table
+# had grown to 51 rows.
 openapi: 3.1.0
 
 info:
@@ -112,6 +122,100 @@ x-asyncapi-conventions:
 # --- Paths ----------------------------------------------------------------------
 
 paths:
+
+  # ── app shell & the document itself (WP40) ─────────────────────────────────
+  #
+  # The three routes auth.Default()'s table carried and this file did not,
+  # declared so the spec and the router agree on every row. None of the three is
+  # an API operation — §3's index has no row for them and x-index-row is null —
+  # but the drift check could only ever excuse them by name while they went
+  # undeclared (router_test.go's tableOnlyRoutes carried them as exemptions).
+
+  /:
+    get:
+      operationId: getSpaShell
+      summary: The embedded SPA shell (index.html).
+      description: >-
+        Serves the SPA's index.html — and, through the mux's catch-all, any
+        non-API path the SPA routes client-side. An unregistered /api/... path
+        does not get the shell: handleSPA answers it 404 in the normal envelope
+        (§1.3), so a typo'd endpoint stays visible instead of returning a 200
+        full of HTML to a caller that asked for JSON. The ETag is the shared
+        writer's content-derived tag (§1.5), so an unchanged shell costs a 304.
+      x-index-row: null
+      x-auth-group: app
+      x-role: none
+      x-version: v1
+      x-source: "docs/api.md §2.1"
+      tags: [App]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The SPA shell.
+          headers:
+            ETag: {schema: {type: string}}
+          content: {text/html: {schema: {type: string}}}
+        "304": {description: Unchanged (§1.5).}
+        "404": {description: An /api/... path with no route — not_found in the envelope (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /assets/*:
+    get:
+      operationId: getSpaAsset
+      summary: One file of the embedded SPA bundle.
+      description: >-
+        The URL mirrors the embed root — /assets/index.css is dist/assets/index.css
+        — and the content type is the file extension's. "/assets/" with no file
+        answers the shell. An unchanged asset costs a 304 (§1.5); vite pins
+        filenames without content hashes, so the writeBody posture (weak ETag +
+        no-store) is the right cache stance rather than an immutable year.
+      x-index-row: null
+      x-auth-group: app
+      x-role: none
+      x-version: v1
+      x-source: "docs/api.md §2.1"
+      tags: [App]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The asset, content type by extension.
+          headers:
+            ETag: {schema: {type: string}}
+          content: {application/octet-stream: {schema: {type: string, format: binary}}}
+        "304": {description: Unchanged (§1.5).}
+        "404": {description: No such file in the embedded bundle — not_found in the envelope (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/openapi.yaml:
+    get:
+      operationId: getOpenAPISpec
+      summary: This document, served from the binary.
+      description: >-
+        The embedded contract's own bytes (WP6 contract 1): api.OpenAPIYAML,
+        served verbatim — never re-marshalled. api.md names no path for the
+        document itself; /api/openapi.yaml is the path the repo's layout
+        implies, the one row of auth.Default()'s table the spec did not declare
+        until WP40 closed the gap. It sits in the app group: §2.1's open set is
+        a closed list, and adding a seventh would edit the spec in code.
+      x-index-row: null
+      x-auth-group: app
+      x-role: none
+      x-version: v1
+      tags: [Meta]
+      parameters:
+        - $ref: "#/components/parameters/IfNoneMatch"
+      responses:
+        "200":
+          description: The OpenAPI document (application/yaml).
+          headers:
+            ETag: {schema: {type: string}}
+          content: {"application/yaml": {schema: {type: string}}}
+        "304": {description: Unchanged (§1.5).}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
 
   # ── open group (probes) ────────────────────────────────────────────────────
 
@@ -317,8 +421,15 @@ paths:
         "401":
           description: Bad credentials.
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
+        # WP40: the 429 now carries the header §14 promises — the Go side is
+        # writeRateLimited in internal/api/response.go, timing the wait off
+        # auth.LocalUsers.RetryAfter. This is the only 429 the code reaches
+        # today; the other paths' 429 rows pick the header up when their
+        # limiters land.
         "429":
           description: Rate limited per (username, IP) — §14.
+          headers:
+            RetryAfter: {$ref: "#/components/headers/RetryAfter"}
           content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}
         "501":
           description: No session store configured (not_implemented).
@@ -668,6 +779,7 @@ paths:
         - $ref: "#/components/parameters/SessionID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       responses:
         "200":
@@ -705,6 +817,7 @@ paths:
         - $ref: "#/components/parameters/SessionID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       responses:
         "200":
@@ -742,6 +855,7 @@ paths:
         - $ref: "#/components/parameters/SessionID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -816,6 +930,7 @@ paths:
         - $ref: "#/components/parameters/IfMatch"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -859,6 +974,7 @@ paths:
         - $ref: "#/components/parameters/SessionID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       responses:
         "200":
@@ -1025,6 +1141,7 @@ paths:
         - $ref: "#/components/parameters/IfMatch"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1079,6 +1196,7 @@ paths:
         - $ref: "#/components/parameters/IfMatch"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1128,6 +1246,7 @@ paths:
         - $ref: "#/components/parameters/SessionID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1192,6 +1311,7 @@ paths:
         - $ref: "#/components/parameters/LeaseID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1239,6 +1359,7 @@ paths:
         - $ref: "#/components/parameters/LeaseID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1309,6 +1430,7 @@ paths:
         - $ref: "#/components/parameters/UserID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1376,6 +1498,7 @@ paths:
         - $ref: "#/components/parameters/UserID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       requestBody:
         required: true
@@ -1416,6 +1539,7 @@ paths:
         - $ref: "#/components/parameters/TokenID"
         - $ref: "#/components/parameters/IdempotencyKey"
         - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
         - $ref: "#/components/parameters/XCmxweb"
       responses:
         "204": {description: Deleted.}
@@ -1815,6 +1939,20 @@ components:
         to a proxy or a scanner; the name is declared once, in internal/auth, and
         internal/api aliases it.
 
+    # §14 (WP40) — the 429's Retry-After. §14 has always promised the header
+    # ("Exceeding any limit is 429 rate_limited with Retry-After") while the Go
+    # sent neither: a 429 without the header tells a client to back off without
+    # saying for how long, which is the half of the response the header exists
+    # to carry. WP40 closed the gap on the one 429 the code reaches today.
+    RetryAfter:
+      schema: {type: integer, minimum: 1}
+      description: >-
+        Delay-seconds until the caller may retry. On POST /api/v1/login/local
+        it is the time until the oldest live failure leaves the 15-minute
+        (username, IP) budget's window — auth.LocalUsers.RetryAfter, rounded up
+        by writeRateLimited and never zero: a 429 that says "retry now" says
+        nothing.
+
   parameters:
 
     # path params
@@ -1874,6 +2012,18 @@ components:
       required: false
       schema: {type: boolean, default: false}
       description: Perform RBAC, validation, and diff; respond with what would change (§1.7). Global per OQ-2's uniform leaning.
+    Confirm:
+      name: confirm
+      in: query
+      required: false
+      schema: {type: boolean, default: false}
+      description: >-
+        The explicit marker that replays the confirmation a confirmation-gated
+        action (§4.7) was shown its plan. A bare write to a gated action answers
+        428 dry_run_required; the replay carries confirm=true and executes.
+        writeGate accepts only the literal "true" (any case). Declared on every
+        operation that honours it — the same uniform set dryRun covers — and the
+        client sends it uniformly (WP38).
     XCmxweb:
       name: X-Cmxweb
       in: header
@@ -1938,19 +2088,28 @@ components:
         internal topology — informer paths, the upstream Prometheus URL — from a
         class of failure the caller cannot act on. The auth classes (401/403/404)
         still pass their text through. Every field below is present on a real
-        response; the shared writer serialises them all, and code falls back to
-        "internal" when a caller leaves it empty.
+        response; the shared writer serialises them all — since WP40 through
+        dto.Error, the type this schema generates — and code falls back to
+        "internal" when a caller leaves it empty. required: [code, message] is
+        the rule the wire follows: an SDK generated from this schema makes both
+        members mandatory, so the Go cannot tag them ,omitempty the way the
+        hand-written envelope struct did.
       required: [error]
       properties:
         error:
           type: object
           required: [code, message]
+          # WP40: hoisted out of the properties block below, where it sat as a
+          # pseudo-property named "additionalProperties". OpenAPI 3.1 reads the
+          # keyword `true` the same as its absence (unrestricted), so the hoist
+          # changes nothing a validator enforces — it stops a keyword from
+          # masquerading as a field. generate.py skipped it either way.
+          additionalProperties: true
           properties:
             code: {type: string, description: Stable, machine-readable — the SPA switches on it.}
             message: {type: string, description: Human prose.}
             requestId: {type: string, description: Correlates with the audit log (§10) and app logs.}
             details: {type: object, description: Per-code, redacted server-side.}
-            additionalProperties: true
 
     HealthResponse:
       type: object
