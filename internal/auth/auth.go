@@ -401,6 +401,18 @@ func (a *Authenticator) AuthenticateGroup(group Group, r *http.Request) (Subject
 		return Subject{}, err
 	}
 	if err := sub.RequireRole(route.Role); err != nil {
+		// Under ModeOff the gate admitted an unauthenticated subject by design, so a role failure
+		// here is "no credential at all", not "a credential with the wrong role" — api.md §2.6
+		// splits the two with 401 vs 403, and a raw PermissionError would misreport the off-mode
+		// anonymous as the latter. It has to be right for the SPA, not only for the table:
+		// web/src/state/app.ts's loadSession renders the login form on a 401 from /api/v1/me and
+		// nothing else, so an off-mode /me answering 403 would put the error panel where the form
+		// belongs — the G4 profile would serve the SPA and still not be able to reach its login
+		// screen. The invariant PermissionError implies elsewhere (the subject carries a credential)
+		// now holds under every mode.
+		if mode == ModeOff && !sub.Authenticated() {
+			return Subject{}, ErrUnauthenticated
+		}
 		return Subject{}, err
 	}
 	return sub, nil

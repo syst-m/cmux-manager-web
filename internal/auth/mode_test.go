@@ -93,7 +93,8 @@ func TestMustParseMode(t *testing.T) {
 
 func TestValidateForGroupModePairs(t *testing.T) {
 	// The open group has no flag at all — it is always off — so any other mode there is a
-	// contradiction. The app group requires a credential, so off is refused. Metrics accepts anything.
+	// contradiction. The app group accepts every mode (WP50 made off legal for it: the e2e
+	// auth.mode: off profile). Metrics accepts anything.
 	for _, tc := range []struct {
 		group  Group
 		mode   Mode
@@ -112,11 +113,12 @@ func TestValidateForGroupModePairs(t *testing.T) {
 		{GroupMetrics, ModeLocal, true, "same"},
 		{GroupMetrics, ModeToken, true, "observability.md §1.2's hardened --auth-metrics"},
 		{GroupMetrics, ModeBoth, true, "same"},
-		{GroupApp, ModeOff, false, "an app group set to off serves the SPA unauthenticated"},
-		// The raw `none` spelling passes here: ValidateFor compares against ModeOff, and ModeNone is a
-		// distinct value. New never hits this because ParseMode normalises none→off first (see
-		// TestNewValidatesEveryModeAtStartup, which does reject --auth=none); the asymmetry with the
-		// GroupOpen row above — which rejects ModeNone — is reported in the WP9 FOLLOW-UPS.
+		{GroupApp, ModeOff, true, "WP50: off is the e2e profile — the SPA serves unauthenticated"},
+		// The raw `none` spelling passes here for a second reason now: ValidateFor compares against
+		// ModeOff, and ModeNone is a distinct value — but even after WP50 made app/off legal there is
+		// no row that would refuse either spelling on the app group. New never hits this because
+		// ParseMode normalises none→off first (see TestNewValidatesEveryModeAtStartup); the
+		// asymmetry with the GroupOpen row above — which rejects ModeNone — predates WP50.
 		{GroupApp, ModeNone, true, "ValidateFor sees the un-normalised alias; only ParseMode maps it to off"},
 		{GroupApp, ModeOIDC, true, ""},
 		{GroupApp, ModeLocal, true, ""},
@@ -133,11 +135,10 @@ func TestValidateForGroupModePairs(t *testing.T) {
 			t.Errorf("ValidateFor(%q, %q) = nil, want an error (%s)", tc.group, tc.mode, tc.why)
 		}
 	}
-	// The app/off message has to say why: "invalid mode" would send an operator to the flag spelling
-	// when the real answer is that the app group is required to have a gate.
-	err := ValidateFor(GroupApp, ModeOff)
-	if err == nil || !strings.Contains(err.Error(), "unauthenticated") {
-		t.Errorf("ValidateFor(app, off) error = %v, want it to name the unauthenticated-SPA consequence", err)
+	// The app/off pair is the one WP50 flipped, so it gets the explicit assertion the whole table
+	// used to end on: app + off must be nil, and app + off/none must survive New end to end.
+	if err := ValidateFor(GroupApp, ModeOff); err != nil {
+		t.Errorf("ValidateFor(app, off) = %v, want nil since WP50", err)
 	}
 }
 

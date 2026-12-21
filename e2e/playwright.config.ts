@@ -8,11 +8,15 @@
  *   The two suites must never pick up each other's files — a vitest `*.test.tsx` is not a Playwright
  *   spec and vice versa, and the file-name patterns already keep them apart (`*.spec.ts` vs
  *   `*.test.tsx`).
+ * - **Two webServer entries, two profiles — WP50's topology decision.** The config used to start one
+ *   `server.sh` on one `E2E_PORT`; it now starts two: the local-profile server on `E2E_PORT` and
+ *   the off-profile server (`E2E_AUTH=off`) on `E2E_PORT + 1`. The decision and its rejected
+ *   alternative live at the `webServer` block below, which is where the trade was written down.
  * - **One worker, no parallelism — and WP23 kept it that way on purpose.** The reasons stack, and the
  *   config comment now carries them because "we've always done it this way" is not one of them:
- *     - one server, one port. `webServer` starts one `server.sh`, which binds one `E2E_PORT` and owns
- *       one fixture cluster. Playwright's `webServer` is global, so this is not a constraint workers
- *       create — but it is the reason workers buy nothing here: there is one app to talk to.
+ *     - servers are global, not per-worker. `webServer` starts before any worker does — two servers
+ *       now, but still global — so this is not a constraint workers create; it is the reason workers
+ *       buy nothing here: it is one app's day in the life, told on two auth profiles.
  *     - the suite is a *sequence*. The files are numbered 01…11 as a day in the life (log in, read the
  *       overview, open a machine, read its logs, open a terminal, …) and `fullyParallel: false` is
  *       what makes the numbering mean something. `fullyParallel: true` with `workers: 1` would run
@@ -53,12 +57,12 @@ import { defineConfig, devices } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { BASE_URL, OFF_BASE_URL, OFF_PORT } from './lib/topology';
 
-// The port server.sh binds and the URL the specs navigate through. One source for both: an
-// E2E_PORT override has to move the server and the baseURL together or the specs talk to a
-// different process than the harness started.
-const PORT = process.env.E2E_PORT ?? '8090';
-const BASE_URL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${PORT}`;
+// PORT, BASE_URL, OFF_PORT and OFF_BASE_URL live in lib/topology.ts: the derivation (`E2E_PORT`,
+// the off port defaulting to it + 1) stayed single-source, but moved out of this file so the specs
+// read the exact same values the webServer entries below are started with. The config used to own
+// the derivation inline; WP50 moved it so there is exactly one place that computes it.
 
 // Chromium's shared libraries and fonts, for the case where the system has neither.
 //
@@ -129,26 +133,78 @@ export default defineConfig({
 
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 
-  webServer: {
-    // server.sh resolves its own repo root from BASH_SOURCE, so cwd only matters for the relative
-    // path below; naming it explicitly keeps the command working from any caller's directory.
-    command: 'bash server.sh',
-    cwd: __dirname,
-    url: BASE_URL,
-    // The build is cached by Go but not instant, and a cold `go build` of this module plus the
-    // informer sync is the slow part of a first run.
-    timeout: 180_000,
-    // Reuse is decided *before* `command` runs, so a server already on the port is adopted without
-    // being rebuilt: the run grades whatever binary is resident, prints a pass count, and the
-    // `[WebServer] … built …` line that would have named it never prints. `!process.env.CI` — the old
-    // rule — made that the normal local experience, and three greens have been retracted here after
-    // a run graded a stale bin/cmxweb and reported it as the new one. CI's rule was the correct one.
-    //
-    // E2E_REUSE is now the knob instead of CI: `make e2e` sets it to 0 (and kills its own checkout's
-    // leftover servers first, so the port is free and the build always happens). Set E2E_REUSE=1 to
-    // iterate against a server you started on purpose; the CI default stays "never reuse".
-    reuseExistingServer: (process.env.E2E_REUSE ?? (process.env.CI ? '0' : '1')) === '1',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  },
+  // ——— The topology decision (WP50) —————————————————————————————————————————————
+  //
+  // Two servers, or one server reconfigured? The rejected alternative was a **mode switch**: one
+  // webServer, E2E_AUTH set from the environment, the whole suite running on whichever profile it
+  // was started with. It fails on day one: leg 01's first test asserts that an anonymous GET / is
+  // the 401 envelope of the *gated* app — and every leg's navigation assumes the login screen. Under
+  // a suite-wide off run that first assertion is simply wrong, so the switch only works if every
+  // leg conditionalises on E2E_AUTH, which is the suite learning which server it is standing on —
+  // the app's profile leaking into every spec's structure.
+  //
+  // **Both up, second port** was chosen instead. Costs, stated plainly:
+  //   - a second process pair (fake-kube-api + cmxweb) and its own scratch dir, per run; the run is
+  //     ~24s of tests plus two server startups, so the added cost is seconds, not minutes;
+  //   - a second port to keep free: `make e2e`'s preflight probe now checks both E2E_PORT and
+  //     E2E_OFF_PORT and names the busy one before Playwright starts;
+  //   - E2E_KILL_LEAKED=0 on the off entry, because its §0 leftover check runs *while the local
+  //     server is live by design* and the reaper's argv-token match cannot tell the two instances
+  //     apart — it must not reap the sibling it is about to be joined by;
+  //   - a crash-restart of either entry mid-run (server.sh dying under Playwright's restart loop)
+  //     re-runs §0 with E2E_KILL_LEAKED unset — on the off entry's restart the sibling gets
+  //     reaped. Rare, and the failure is loud rather than silent: the orphaned profile's next
+  //     request hangs, and the run goes red.
+  //
+  // What the switch would have bought: half the startup time and one fewer port. What both-up buys:
+  // the eleven legs stay untouched — they keep talking to BASE_URL through `use.baseURL` — and the
+  // off profile has an address a future leg can navigate to *by absolute URL* while the login
+  // screen's own legs keep passing against the gated server. Neither server knows the other exists.
+  //
+  // The single-source property survives the move: E2E_PORT and the `+1` derivation now live in
+  // lib/topology.ts, which this config and the specs both import — one computation, two readers,
+  // and the webServer entries below can never start a server on a port the specs do not navigate.
+  webServer: [
+    {
+      // server.sh resolves its own repo root from BASH_SOURCE, so cwd only matters for the relative
+      // path below; naming it explicitly keeps the command working from any caller's directory.
+      command: 'bash server.sh',
+      cwd: __dirname,
+      url: BASE_URL,
+      // The build is cached by Go but not instant, and a cold `go build` of this module plus the
+      // informer sync is the slow part of a first run.
+      timeout: 180_000,
+      // Reuse is decided *before* `command` runs, so a server already on the port is adopted without
+      // being rebuilt: the run grades whatever binary is resident, prints a pass count, and the
+      // `[WebServer] … built …` line that would have named it never prints. `!process.env.CI` — the old
+      // rule — made that the normal local experience, and three greens have been retracted here after
+      // a run graded a stale bin/cmxweb and reported it as the new one. CI's rule was the correct one.
+      //
+      // E2E_REUSE is now the knob instead of CI: `make e2e` sets it to 0 (and kills its own checkout's
+      // leftover servers first, so the port is free and the build always happens). Set E2E_REUSE=1 to
+      // iterate against a server you started on purpose; the CI default stays "never reuse".
+      reuseExistingServer: (process.env.E2E_REUSE ?? (process.env.CI ? '0' : '1')) === '1',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+    {
+      // The off profile: same script, same fixtures, one env line different (auth.mode: off) and a
+      // port of its own. Entries start sequentially, so by the time this one runs the local server
+      // is up — hence E2E_KILL_LEAKED=0: §0's check must not reap the sibling (see the block's
+      // header). The timeout is the same because the build is already warm by now; the informer
+      // sync is the slow half and it costs the same on either port.
+      command: 'bash server.sh',
+      cwd: __dirname,
+      url: OFF_BASE_URL,
+      env: {
+        E2E_AUTH: 'off',
+        E2E_PORT: OFF_PORT,
+        E2E_KILL_LEAKED: '0',
+      },
+      timeout: 180_000,
+      reuseExistingServer: (process.env.E2E_REUSE ?? (process.env.CI ? '0' : '1')) === '1',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+  ],
 });
