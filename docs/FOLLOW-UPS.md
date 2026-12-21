@@ -1,0 +1,483 @@
+# FOLLOW-UPS
+
+**The register the process referred to and never wrote.** `FOLLOW-UPS` is the place a work package
+tells its agent to record a finding it is not allowed to fix: the spec row that contradicts the
+handler, the config key whose value is wrong, the handler you left as 501 because you ran out of
+wave. Twenty-six wave packages under [`work-packages/`](work-packages/) carry that instruction, a
+twenty-seventh (`merged-branches.md`) cites it, nineteen Go files cite it at twenty-five sites, and
+it did not exist until **WP54**.
+
+This file is WP54's answer. It was populated **from the citations rather than invented**: every entry
+below names the `file:line` that pointed at it and quotes the sentence that recorded it. Nothing here
+is a guess about what a wave might have found.
+
+## Why it did not exist
+
+Verified against the tree at `fbd6dbe`, in this checkout:
+
+```
+git log --all --oneline --diff-filter=A -- '*FOLLOW-UPS*'   →  docs/work-packages/wave9-followup-podruntime-vocabulary.md
+                                                                docs/work-packages/wave18-follow-ups-doc.md
+git log --all --oneline --diff-filter=D -- '*FOLLOW-UPS*'   →  (empty)
+git ls-files | grep -i follow                                →  those same two paths
+```
+
+The only two `*FOLLOW-UPS*` paths ever added by any ref are the two wave-package files, and nothing
+was ever deleted — so this is not a document that was created and lost in a merge. It is a document
+the process referred to and never wrote, and the four Go docblocks the wave-18 package named plus the
+twenty-one further sites WP54 found by grepping for it have been sending readers to a path that was
+never there.
+
+The same is true one level up: **no agent report was ever committed either.** `git log --all
+--diff-filter=A --name-only` lists no file named for a report at all, under any wave, so when a
+package says *"put the filenames in your report's FOLLOW-UPS"*, the artifact it produced lived in a
+message that left no trace in the tree. That is the limit this document observes — see [Recorded by a
+wave whose report is not in the tree](#recorded-by-a-wave-whose-report-is-not-in-the-tree).
+
+## How to read an entry
+
+Each entry carries:
+
+- **what the follow-up is**, in the words the citing site used;
+- **Pointed at by** — the `file:line` that sent the reader here, and the sentence;
+- **Status** — one of four labels.
+
+| Status | Means |
+|---|---|
+| **Open** | nothing in the tree says it was fixed. |
+| **Closed** | the tree says so, and the entry names the evidence — a spec row that now declares the parameter, a docblock that now reads differently. |
+| **Not recovered** | the citing site asserts that something was recorded here without saying what, and the text survives only in an agent report that is not in the tree. It is labelled, not reconstructed. |
+| **Recorded** | a shape the code documents on purpose. No fix is owed by anyone; the entry exists so the next reader does not mistake it for a defect. F20 is this; F17 is `Open` on its resolution only. |
+
+WP54 **re-checked nine entries against the tree** (`fbd6dbe`) and lists those checks under [What
+WP54 verified](#what-wp54-verified). The other entries carry the status their citing site itself
+gives; WP54 did not independently re-derive them and does not claim to have.
+
+---
+
+## 1 · Configuration and collector
+
+### F1 — `prometheus.cache` is one key in the file and two TTLs in the code
+
+`cmd/cmxweb/config.go` parses a single `prometheus.cache` value into `collector.Config`, which has
+two of them: `InstantTTL` and `RangeTTL`, because data-flow.md §5 gives an instant query a 15s life
+and a range query 60s. One value therefore lands in one field and the other keeps collector's own
+default — a value written for the instant form never reaches the range form.
+
+> **Pointed at by** `cmd/cmxweb/config.go:115` — *"`cache` is one key in the file and two TTLs in
+> internal/collector (instant and range), because data-flow.md §5 gives the two query forms different
+> lifetimes — the gap between the file's one key and the code's two fields is recorded in FOLLOW-UPS."*
+>
+> and `cmd/cmxweb/config.go:420` — *"data-flow.md §5 gives a range query a longer life than an
+> instant one; the file has one `cache` key, so the range TTL keeps collector's own default rather
+> than inheriting a value written for the instant form. The file/code gap is in FOLLOW-UPS."*
+>
+> and `internal/collector/prometheus.go:49` — *"config.yaml ships a single `prometheus.cache: 30s`
+> for both, which is the disagreement recorded in the WP6 FOLLOW-UPS. The field split keeps the doc's
+> two TTLs expressible; SetCacheTTL is the seam main.go uses when config supplies one value for both."*
+
+**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:80` still ships `cache: 30s` and
+nothing else.
+
+### F2 — `kube.resync` is 30s in the manifest and 10m in the doc
+
+data-flow.md §2 specifies a ten-minute resync — *"re-delivers known state so a missed watch event
+can't strand the cache forever"*. The shipped ConfigMap says `30s`, a 20× more frequent re-list. The
+runtime value comes from config either way, so `kube.DefaultResync` only applies when the key is
+absent; the disagreement is in the file, not in the constant.
+
+> **Pointed at by** `internal/kube/client.go:56` — *"deploy/plain-yaml/10-config.yaml ships
+> `kube.resync: 30s`, a 20× more frequent re-list than the doc specifies; the runtime value comes
+> from config either way, so this constant applies only when the key is absent. The disagreement is
+> reported in the WP6 FOLLOW-UPS."*
+
+**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:39` still reads `resync: 30s`.
+
+### F3 — the config TOML body has a structural check and no grammar
+
+WP28 shipped `validateTOMLContent` (`internal/api/config.go:526`, docblock at `:518`) rather than a
+TOML parser, and left the full implementation behind as a dependency question. `go.mod` carries no
+TOML module — the direct list is client_golang, x/crypto, x/net, yaml.v3 and the three k8s modules.
+plan.md settles the *dependency* half of that: it is closed, resolved by never adding one. What
+remains is the grammar.
+
+> **Pointed at by** `docs/plan.md:405` — *"a structural check rather than a full grammar, the full
+> TOML implementation left in FOLLOW-UPS as a dependency question. The dependency is closed; the
+> full-grammar follow-up remains, named as a follow-up rather than a defect."*
+
+**Status: Open** (as a named follow-up, not a defect). Re-checked: `grep -i toml go.mod` is empty.
+
+### F4 — `QueryNamed` validates the template, so every templated named query is not allowlisted
+
+`internal/collector`'s `Allowlist` validates a query string against a table keyed on the *unrendered*
+template (`allowlist.go:149` `LookupExpr` against `:114` `Render`). `QueryNamed` renders first and
+then validates, so every entry of the default set that takes a namespace or a session comes back
+`ErrNotAllowlisted`, and the two session metrics routes answer **422 for a query the allowlist does
+contain**. `internal/api/sessions_test.go` works around it by substituting the fixture session name
+into the allowlist before handing it to the router, and says the fix belongs in the collector.
+
+> **Pointed at by** `internal/api/sessions_test.go:393` — *"It is not `collector.DefaultAllowlist()`
+> itself because of a bug in `internal/collector` (WP29's file, recorded in FOLLOW-UPS): Query
+> validates the query string it is given against a table keyed on the unrendered template … so every
+> templated named query … comes back ErrNotAllowlisted, and the two metrics routes answer 422 for a
+> query the allowlist does contain. … the fix belongs in the collector, not in a handler that called
+> the helper the stub comment named."*
+
+**Status: Open** as the citing text leaves it. Not re-checked by WP54.
+
+## 2 · Auth
+
+### F5 — `/login` declared no parameter for the thing the flow is aimed by
+
+`openapi.yaml` declared `/login` with `parameters: []` while the handler had always read a `returnTo`
+query parameter and stored it verbatim in the login state: the parameter that aims the whole flow
+existed in the code and not in the contract.
+
+> **Pointed at by** `internal/api/login.go:36` — *"The destination is the path the gate redirected
+> here from. openapi.yaml declares `/login` with `parameters: []` — the spec never names the parameter
+> that carries it — so the handler reads `returnTo`, after `auth.LoginState`'s field, and the gap is
+> in the WP6 FOLLOW-UPS."*
+
+**Status: Closed.** Re-checked: `api/openapi.yaml:321-327` now carries a comment and a real
+declaration — *"WP31/F-02: this operation declared `parameters: []` while the handler had always read a
+`returnTo` query parameter … Declared here with the validation WP27's F-02 added."* Note the residue:
+`internal/api/login.go:36`'s docblock still describes the pre-F-02 spec. Go files are not in WP54's
+scope, so it stays and is recorded here instead.
+
+### F6 — the three login routes are open in the table and app-group in the spec
+
+A gated login route cannot authenticate anyone — the flow it starts is what produces the credential —
+so `internal/auth.Default()` declares `/login`, `/login/callback` and `POST /api/v1/login/local`
+open. The spec marked all three `app`. Wave 2 fixed two of the three and left the third as `app`,
+which made the local-credential endpoint answer 401 to the only POST that can obtain a credential in
+local mode; `--auth off` cannot rescue it, because `auth.ValidateFor` rejects `app=off`.
+
+> **Pointed at by** `internal/auth/routes.go:62` — *"They are declared open here because a gated login
+> page cannot authenticate anyone … The gap is reported in the WP6 FOLLOW-UPS rather than patched in
+> api.md, which this wave reads only."*
+>
+> and `internal/api/router_test.go:148` — *"The spec marks all three login routes app-group; the table
+> declares them open because a gated login route cannot authenticate anyone … Naming them here means
+> fixing api.md makes this test fail loudly and the entry get deleted, rather than the disagreement
+> quietly persisting in a comment."*
+
+**Status: Closed on the spec side.** Re-checked: `api/openapi.yaml:317`, `:360` and `:399` all now
+read `x-auth-group: open`, matching the table. The three `specGroupDeviations` entries at
+`internal/api/router_test.go:156-159` and the docblock at `internal/auth/routes.go:62` describe the
+state before that and are the ones left behind.
+
+### F7 — api.md named no path for serving the spec itself
+
+WP6 contract 1 says *"Serve `api.OpenAPIYAML` at the path api.md specifies"*, and §2.1's route table
+held 46 API paths and none of them was the document itself. The path the code chose is the one the
+repo layout implies — `/api/openapi.yaml`, the file's own name under the directory it lives in — and
+it sits in the app group rather than the open one, because §2.1's open set is a closed list of six
+routes and adding a seventh would edit the spec in code.
+
+> **Pointed at by** `internal/auth/routes.go:88` — *"api.md names no such path — the gap is recorded in
+> the WP6 FOLLOW-UPS — so the path here is the one the repo's own layout implies."*
+>
+> and `internal/api/openapi.go:13` — *"The path is therefore the one the repo layout implies … and the
+> gap went to the WP6 FOLLOW-UPS. WP40 closed it: the spec now declares the route (`getOpenAPISpec`)
+> and §2.1's table names it alongside the SPA shell."*
+
+**Status: Closed**, by WP40, on the citing text's own account and corroborated by
+`internal/api/router_test.go:141-149` (*"WP40 declared all three, so none is table-only any more"*).
+
+### F8 — the local-credentials Secret has two names
+
+`api.md` §2.3 calls it `cmux-manager-web-credentials` and marks the name assumed. The merged manifest
+ships `cmux-manager-web-auth`, and `architecture.md` §3 names the same Secret under that name. The
+manifest is the deployed artefact, so its name is the code's default.
+
+> **Pointed at by** `internal/auth/local.go:23` — *"api.md §2.3 calls it
+> `cmux-manager-web-credentials` and marks the name assumed; the manifest is the deployed artefact, so
+> its name is the default and the doc gap goes to the WP6 FOLLOW-UPS."*
+
+**Status: Open.** Re-checked: `deploy/plain-yaml/10-config.yaml:145` is `name: cmux-manager-web-auth`;
+`docs/api.md:247` still reads `cmux-manager-web-credentials` (**assumed** name).
+
+### F9 — `Issue` seeded `expiresAt` at the absolute cap, making refresh permanently inert
+
+`Refresh` recomputed the deadline from nothing while `Issue` seeded `expiresAt` at
+`issued+Absolute`; with the cap as the seed, `exp.After(expiresAt)` is never true and the extend
+guard makes Refresh inert forever, so the idle window never moves.
+
+> **Pointed at by** `internal/auth/session_test.go:336` — *"For the slide to be observable at all,
+> Issue must seed expiresAt at min(Idle, Absolute) rather than at the absolute cap: a seed at the cap
+> would make the cap comparison below inert forever, and the idle window would never move — the exact
+> bug WP9's FOLLOW-UPS recorded at session.go:178."*
+>
+> and the record that survived in the tree, at `docs/work-packages/wave5-wiring-api.md:106` —
+> *"**`internal/auth/session.go` — the frozen idle window (WP9 follow-up, fixed in this commit).** …
+> **The Issue-side seed change (`min(now+Idle, now+Absolute)` instead of the cap) is load-bearing and
+> easy to miss.**"*
+
+**Status: Closed**, in WP16. The second citation is the only surviving prose for this entry; it is
+reproduced because the test comment points at it and it is in the tree.
+
+### F10 — a Clear-only logout leaves the session valid server-side
+
+`Clear` is the client-side half of a logout: `MaxAge -1` plus an epoch expiry tells the browser to
+drop the cookie, and it deliberately leaves the server-side table alone. The store has no `"logout"`
+method that combines both halves, which is the reason a captured cookie stays valid after a
+Clear-only logout.
+
+> **Pointed at by** `internal/auth/session_test.go:472` — *"It deliberately leaves the server-side
+> table alone — the store has no 'logout' method that combines both, which the WP9 FOLLOW-UPS report
+> as the reason a captured cookie stays valid server-side after a Clear-only logout."*
+
+**Status: Open** as the test's own comment leaves it. Not re-checked by WP54.
+
+### F11 — the OIDC audience check is skipped when no `client_id` is set
+
+`rp.cfg.ClientID != ""` guards the audience comparison, so with `--oidc-client-id` empty a token
+minted for anyone verifies. `Validate` requires the client id, but `New` never calls `Validate` — so
+`--auth=oidc` with an empty client id starts and then accepts any audience.
+
+> **Pointed at by** `internal/auth/oidc_test.go:831` — *"Validate requires the client id, but New never
+> calls Validate (see the WP9 FOLLOW-UPS), so --auth=oidc with an empty --oidc-client-id starts and
+> then accepts any audience."*
+
+**Status: Open** as the test's own comment leaves it. Not re-checked by WP54.
+
+## 3 · API contract and handlers
+
+### F12 — the metrics example named a metric the allowlist does not serve
+
+`SessionMetricsResponse`'s example named a series `container_cpu`, which is the PromQL metric *inside*
+`session_cpu`'s query rather than an allowlist name the API speaks; the allowlist name is what the
+handlers echo back. WP14 restated it as a scope item: *"an example that names a non-existent metric is
+now provably wrong rather than probably wrong"*, since WP37 made `ValidateNamed` grade rendered
+queries against the allowlist.
+
+> **Pointed at by** `internal/api/sessions.go:1332` — *"openapi's SessionMetricsResponse example names
+> a series 'container_cpu', which is the PromQL metric inside session_cpu's query rather than the
+> allowlist name the API speaks; the allowlist name is what these handlers echo back (the doc gap is
+> in FOLLOW-UPS)."*
+
+**Status: Closed.** Re-checked: `api/openapi.yaml:2334` now reads `metric: {type: string, example:
+session_cpu}` — no `container_cpu` survives anywhere under `api/`. In `docs/` the string remains only
+as the raw cadvisor metric in observability.md:258 and data-flow.md:251, and in the three documents
+that name the gap itself (`wave14-handler-residuals.md:64`, `wave18-follow-ups-doc.md:38`, and this
+file). As with F5, the docblock at `internal/api/sessions.go:1332` still describes the old example.
+
+### F13 — the lease-revoke body had no schema
+
+`api.md`'s table shows the `{"reason": …}` body inline while `openapi.yaml` declared no schema for
+it, so the handler's shape was read from the spec's example rather than from the spec.
+
+> **Pointed at by** `internal/api/leases.go:143` — *"api.md's table shows the body inline but
+> openapi.yaml declares no schema for it — the gap is in the WP6 FOLLOW-UPS. The shape is read from
+> the spec's example, `{"reason": "…"}`."*
+
+**Status: Closed.** Re-checked: `api/openapi.yaml:1306-1314` now declares the `requestBody` with
+`required: [reason]`. The comment at `internal/api/leases.go:143` predates it and stays.
+
+### F14 — a Secret's `addedAt` / `addedBy` are fields with no field
+
+`api.md` §6.1's response carries `addedAt` and `addedBy` per key but names no field for either, and
+the Secret's only documented field is the key material itself. They ride as the annotations
+`cmux.io/added-at` and `cmux.io/added-by` — the Kubernetes convention for write metadata, and the only
+place a write can put them without changing the key. A Secret without them returns the fields empty,
+which is the honest answer for material the manifest created.
+
+> **Pointed at by** `internal/api/sessions.go:1389` — *"§6.1's response carries addedAt and addedBy per
+> key but names no field for them … Asking WP31 to name them in §6.1 is in FOLLOW-UPS."*
+
+**Status: Open.** Not re-checked by WP54.
+
+### F15 — `not_implemented` has no row in api.md §1.3's code table
+
+The scaffold's 501 body names the route so a caller can tell "not built yet" from "broken". api.md
+§1.3's error-code table has no entry for it, because the spec describes the finished product and has
+no concept of an unimplemented endpoint. The code was given as `not_implemented` rather than dressed
+up as `internal`.
+
+> **Pointed at by** `internal/api/response.go:324` — *"api.md §1.3's code table has no entry for it …
+> The code is `not_implemented` and the gap is recorded in the WP6 FOLLOW-UPS rather than dressed up as
+> `internal`."*
+
+**Status: Open.** Not re-checked by WP54.
+
+### F16 — the SPA did not replay a gated write under `?dryRun=true`
+
+WP38's accepted scope deviation: `internal/api/sessions.go` was on neither that package's owned list
+nor its do-not-touch list, and the change was two comment lines. The `writeGate` docblock said the
+client did not send the confirmation header yet, and shipping the client fix without editing that
+sentence would have left the source describing a state it had just ended.
+
+> **Pointed at by** `docs/work-packages/merged-branches.md:71` — *"The `writeGate` doc block said 'web
+> /src/api/client.ts does not send it yet (recorded in FOLLOW-UPS)' and shipping the client fix
+> without editing that sentence would have left the source describing a state it had just ended."*
+
+**Status: Closed**, by WP38. Re-checked: `internal/api/sessions.go:1441` now reads *"web/src/api/
+client.ts sends it (WP38): the confirmed half of a gated write replays under the …"* — the sentence
+was edited, which is exactly what the deviation clause allowed.
+
+## 4 · WebSocket
+
+### F17 — keystrokes arrive as text frames and the spec puts them on binary
+
+§13.3's table puts keystrokes on binary frames; `web/src/components/Terminal.tsx:107` sends them as
+text. A server answering only the spec's half would have a terminal the SPA cannot type into, so
+`wsExecInbound` accepts both — and leaves the question of which side should change open.
+
+> **Pointed at by** `internal/api/ws.go:521` — *"§13.3's table puts keystrokes on binary frames and
+> Terminal.tsx sends them as text … so the handler accepts both and the FOLLOW-UPS records which side
+> should change."*
+
+**Status: Open** on the resolution. Note what this entry is and is not: the mismatch is stated by the
+docblock and recoverable from it; *"which side should change"* is asserted as recorded here and is not
+stated anywhere in the tree. WP54 records the mismatch and declines to invent the answer.
+
+### F18 — the log line's `stream` field exists because the REST projection declares it
+
+`wsParseLogLine`'s fallback stamps an unparseable line with the server's clock and keeps its whole
+text, where the REST half leaves `ts` empty. When no prefix can be read the stream is unknown, and
+`"stdout"` is the documented stand-in.
+
+> **Pointed at by** `internal/api/ws.go:802` — *"When no prefix can be read the stream is unknown, and
+> 'stdout' is the documented stand-in — the field exists because the REST projection declares it (see
+> the FOLLOW-UPS note)."*
+
+**Status: Open.** Not re-checked by WP54.
+
+### F19 — `/ws/live`'s `hello` does not advertise `drift`
+
+`drift`'s projection is config.go's per-session drift computation, which the wave that wrote the
+handler did not own, and a resource the server cannot project is better left out of `hello` than
+advertised empty. The spec's own example lists it.
+
+> **Pointed at by** `internal/api/ws.go:1042` — *"`drift` is absent: its projection is config.go's
+> per-session drift computation (api.md §4.5), which this wave does not own, and a resource the server
+> cannot project is better left out of `hello` than advertised empty. The spec's own example lists it,
+> so the gap is recorded in the FOLLOW-UPS."*
+
+**Status: Open** as the citing text leaves it. Not re-checked by WP54.
+
+### F20 — the informer generation half of an ETag makes an unrelated pod look like an update
+
+api.md §1.5 makes the informer generation half of every projection's ETag, so adding a pod moves every
+session's projection and the honest diff reports it as an update beside the add. `ws_test.go` picks
+the add out of the delta set by id rather than pinning the count, because pinning the count would pin
+that side effect of the ETag scheme.
+
+> **Pointed at by** `internal/api/ws_test.go:939` — *"Pinning the count would pin that side effect of
+> the ETag scheme — the FOLLOW-UPS this wave files against §13.1's 'one snapshot per resource, then
+> deltas' — so the test picks the add out of the set by id."*
+
+**Status: Recorded, not defective.** The entry names the shape the test deliberately does not pin;
+no fix is owed by anyone.
+
+## 5 · Kube client
+
+### F21 — a well-formed YAML document that is not a kubeconfig builds silently
+
+`RESTConfig` fails at build time for an unparseable file, but `clientcmd` tolerates a well-formed
+YAML document that merely is not a kubeconfig and hands back an empty config rather than an error.
+
+> **Pointed at by** `internal/kube/client_test.go:194` — *"An unparseable file must fail at build time
+> rather than hand back a config pointing nowhere. (A well-formed YAML document that merely is not a
+> kubeconfig is tolerated by clientcmd and yields an empty config rather than an error — recorded in
+> the FOLLOW-UPS.)"*
+
+**Status: Open.** Not re-checked by WP54.
+
+---
+
+## Recorded by a wave whose report is not in the tree
+
+Everything above is recoverable because a site in the tree states the finding. This section is the
+other half, and it is where this document's honesty is load-bearing.
+
+Twenty-six wave packages under `docs/work-packages/` instruct their agent to write findings into
+`FOLLOW-UPS`. Each instruction is in the tree; **what any of them produced is not**, because the
+reports were never committed. A handful name what would have been recorded, and each is quoted here
+so the next reader knows the shape of the hole rather than reading silence as "nothing was found":
+
+| Instruction site | What it asked to be recorded there |
+|---|---|
+| `wave11-api-readpath.md:104` | *"list in `FOLLOW-UPS` exactly which handlers you left as 501"* — the list of remaining 501s |
+| `wave13-allowlist-render.md:70` | a real collector failure still surfacing as 422 *"that is a second defect — record it in FOLLOW-UPS rather than silently expanding scope"* |
+| `wave11-contract.md:51` | where code and spec disagree and intent is unknown: *"list it in `FOLLOW-UPS` rather than guessing"* — the delta list |
+| `wave5-wiring-api.md:44` | a mutation that appends no audit event: *"List it in `FOLLOW-UPS`; do not add the audit record as a drive-by"* |
+| `wave8-me-endpoint.md:42` | a needed dependency: *"that is a FOLLOW-UPS item, not an edit"* |
+| `wave4-kube-metrics-tests.md:15` | *"If a test cannot pass without a source change, name the exact lines in `FOLLOW-UPS` and ask"* |
+| `wave4-e2e-framework.md:31` | a harness change needed for Playwright: *"put it in `e2e/` and say so in `FOLLOW-UPS`"* |
+| `wave9-ui-options.md:80` | *"put the exact filenames you referenced in your report's `FOLLOW-UPS`"* — the pending artifact paths |
+| `wave1-web-app.md:74` | coding the typed client against api.md because WP4's file was not visible: *"note it in FOLLOW-UPS"* |
+| `wave9-go-correctness.md:44`, `wave13-ws-reachability.md:36`, `wave9-e2e-second-stab.md:48` | the generic form: work around the file you do not own and record it |
+
+None of these is an entry in this file. They are the reason the file needed writing, and they are the
+set from which entries can be back-filled **only** if a future wave recovers a report. The rule this
+document follows: *label it, do not reconstruct it.*
+
+The full set of instruction sites, for completeness — `grep -rl FOLLOW-UPS docs/work-packages` minus
+`README.md` and minus `merged-branches.md`, the one file that cites rather than instructs:
+`wave1-mockups`, `wave1-deploy`, `wave1-apicontract`, `wave1-web-app`, `wave2-go-skeleton`, `wave4-auth-tests`,
+`wave4-component-tests-a`, `wave4-component-tests-b`, `wave4-collector-lease-store-logx-tests`,
+`wave4-dto-version-tests`, `wave4-kube-metrics-tests`, `wave4-e2e-framework`, `wave5-wiring-api`,
+`wave5-lease-sweep`, `wave7-web-fixes`, `wave8-me-endpoint`, `wave9-go-correctness`,
+`wave9-ui-options`, `wave9-e2e-second-stab`, `wave11-api-readpath`, `wave11-ws-kube`,
+`wave11-contract`, `wave13-ws-reachability`, `wave13-ws-error-shape`, `wave13-allowlist-render`, and
+`wave18-follow-ups-doc` itself — plus `work-packages/README.md`, which carries the rule.
+
+## Counts, and where the package file's counts were low
+
+WP54 re-derived two counts the wave-18 package file states, and both are undercounts:
+
+| Claim | In the package file | Measured at `fbd6dbe` |
+|---|---|---|
+| wave package files carrying the instruction | *"Twelve wave package files carry the instruction"* | **26 instruct**; a twenty-seventh file, `merged-branches.md`, cites it instead (F16). `work-packages/README.md`, which carries the rule, makes 28 files under `docs/work-packages/` match `grep -l FOLLOW-UPS` |
+| Go docblocks that send a reader here | *"four Go docblocks send a reader to it"* — `cmd/cmxweb/config.go:115`, `:420`, `internal/api/login.go:36`, `internal/api/sessions.go:1332` | **25 sites across 19 files** |
+| docs files citing it | two: `docs/plan.md:405`, `merged-branches.md:71` | **two** — the only two outside Go and `docs/work-packages/` |
+
+The package's *seed set* of six is correct as far as it goes; every one of the six is real and every
+one became an entry above. The correction is to the census, not the seed. It matters for the same
+reason the `Lines` column in [`README.md`](README.md) mattered: a count nobody re-measures decays
+into a claim.
+
+## What WP54 verified
+
+Nine entries were re-checked against the tree at `fbd6dbe` rather than taken on the citing site's
+word. Each check is a command a reader can re-run:
+
+| Entry | Check | Result |
+|---|---|---|
+| F1 | `sed -n 80p deploy/plain-yaml/10-config.yaml` | `cache: 30s` — still the only cache key. **Open** |
+| F2 | `sed -n 39p deploy/plain-yaml/10-config.yaml` | `resync: 30s` — still 20× the doc. **Open** |
+| F3 | `grep -i toml go.mod` | no match. **Open** as a follow-up |
+| F5 | `sed -n '317,327p' api/openapi.yaml` | `x-auth-group: open`, plus the F-02 comment and a declared `returnTo` parameter. **Closed** |
+| F6 | `grep -n x-auth-group api/openapi.yaml` at `:317`, `:360`, `:399` | all three login routes now `open`. **Closed** on the spec side |
+| F8 | `sed -n '145p;247p' …` | manifest `cmux-manager-web-auth`, api.md still `cmux-manager-web-credentials`. **Open** |
+| F12 | `grep -n container_cpu api/ docs/` | `api/openapi.yaml:2334` reads `example: session_cpu`; `container_cpu` survives only as the raw cadvisor metric in the two prose docs. **Closed** |
+| F13 | `sed -n '1306,1314p' api/openapi.yaml` | `requestBody` with `required: [reason]`. **Closed** |
+| F16 | `sed -n 1441p internal/api/sessions.go` | *"web/src/api/client.ts sends it (WP38)"*. **Closed** |
+
+**F7** (`/api/openapi.yaml`'s path) is the exception: WP54 did not re-derive it, and rests on the
+citing text's own statement that WP40 closed it, corroborated by `internal/api/router_test.go:141-149`.
+
+The remaining entries — F4, F9, F10, F11, F14, F15, F17, F18, F19, F20, F21 — carry the status their
+citing site gives. F9's closure is stated by `docs/work-packages/wave5-wiring-api.md`, which is the
+record that survived in the tree; the rest were not independently re-derived and are not claimed to
+have been.
+
+## Adding an entry
+
+1. **It cites its origin.** A follow-up with no `file:line` and no quoted sentence is an unverified
+   claim. The format every entry above uses — the citing site, then the sentence — is the format the
+   repo already applies to itself.
+2. **Label rather than reconstruct.** If the only copy of the finding is a report that is not in the
+   tree, it goes in [the section above](#recorded-by-a-wave-whose-report-is-not-in-the-tree) as a
+   named instruction site. A confident invention reads better and is worth less.
+3. **Close with evidence.** A `Closed` entry names what closed it — a spec row, a commit's note, a
+   docblock that now reads differently — so the next reader can check the closure instead of
+   taking it on faith.
+4. **Do not rewrite the citing site to match.** The Go docblocks at `login.go:36`,
+   `sessions.go:1332` and `leases.go:143` are all now stale in the direction this file documents.
+   Creating the document is what makes their citations resolve; editing them is a code change wearing
+   a documentation fix.
+
+*Created by [WP54](work-packages/wave18-follow-ups-doc.md), branch `wp54-follow-ups-doc`, base
+`main` @ `fbd6dbe`.*
