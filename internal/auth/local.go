@@ -19,8 +19,8 @@ type LocalConfig struct {
 	// SecretName names the Kubernetes Secret the credentials come from. The merged manifest ships
 	// cmux-manager-web-auth with admin-username / admin-password / oidc-client-secret / admin-token
 	// (deploy/plain-yaml/10-config.yaml), and architecture.md §3 names the same Secret. api.md §2.3
-	// calls it cmux-manager-web-credentials and marks the name assumed; the manifest is the deployed
-	// artefact, so its name is the default and the doc gap goes to the WP6 FOLLOW-UPS.
+	// called it cmux-manager-web-credentials and marked the name assumed until WP64 closed FOLLOW-UPS
+	// F8 — the manifest is the deployed artefact, so its name is the default and the doc took it.
 	SecretName string
 
 	// Users is the resolved user list. main.go fills it from the mounted Secret (LoadSecretData) or

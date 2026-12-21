@@ -52,9 +52,10 @@ const DefaultNamespace = "ade-sandbox"
 // DefaultResync is data-flow.md §2's resync period (10m — "re-delivers known state so a missed
 // watch event can't strand the cache forever").
 //
-// deploy/plain-yaml/10-config.yaml ships `kube.resync: 30s`, a 20× more frequent re-list than the
-// doc specifies; the runtime value comes from config either way, so this constant applies only when
-// the key is absent. The disagreement is reported in the WP6 FOLLOW-UPS.
+// deploy/plain-yaml/10-config.yaml used to ship `kube.resync: 30s`, a 20× more frequent re-list
+// than the doc specified (FOLLOW-UPS F2, closed by WP64: the manifest and the doc copy now both
+// say 10m); the runtime value comes from config either way, so this constant applies only when
+// the key is absent.
 const DefaultResync = 10 * time.Minute
 
 // Client-side rate limits for the typed client. The informer pattern is what keeps the request rate
