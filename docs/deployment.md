@@ -295,7 +295,7 @@ which is the only reason it is worth carrying at all.
 ### 5.1 `.github/workflows/ci.yml`
 
 Triggers: `push: [main]`, `pull_request: [main]`, `workflow_dispatch`. Pinned env block:
-`GO_VERSION: "1.26.0"`, `GOLANGCI_LINT_VERSION: "v1.64.8"`, `GO_LICENSES_VERSION`,
+`GO_VERSION: "1.26.0"`, `GOLANGCI_LINT_VERSION: "v2.16.0"`, `GO_LICENSES_VERSION`,
 `IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web`.
 
 | Job | Runs | Depends on |
@@ -307,12 +307,13 @@ Triggers: `push: [main]`, `pull_request: [main]`, `workflow_dispatch`. Pinned en
 | `manifests` | `make render-check`, `make rules-check`, `make kustomize` | — |
 | `image` | `docker buildx --platform linux/amd64,linux/arm64`; OCI tarball on PRs, push to the local registry on `main` | all five above |
 
-The golangci-lint pin deserves its own sentence, because it is the trap: **`v1.64.8` is a v1
-binary and `.golangci.yml` is written in the v1 schema.** golangci-lint v2 reads a
-`version: "2"` key in the config and v1 *rejects it*. Porting the sibling's `.golangci.yml`
-verbatim is correct only while the pin stays at v1.64.8; the moment Renovate bumps it past the v1
-boundary, the config needs a migration (`golangci-lint migrate`) in the same PR. The pin is a
-contract, not a version number.
+The golangci-lint pin deserves its own sentence, because it is the trap: a v1 binary reads a
+v1-schema `.golangci.yml` and *rejects* the `version: "2"` key that a v2 config carries. The
+pin and the config schema are one contract — bumping past the v1 boundary requires migrating
+the config (`golangci-lint migrate`) in the same PR. That migration has happened: the pin is
+now **`v2.16.0` with a v2-schema `.golangci.yml`**, whose check set is pinned to `SA*` + `S*`
+— exactly what v1.64.8 ran (staticcheck + gosimple), so the v1→v2 move added no new verdicts.
+The pin remains a contract, not a version number.
 
 ### 5.2 The web job and the Dockerfile
 

@@ -408,7 +408,8 @@ rules-check:
 	rule=$$(grep -l 'kind: PrometheusRule' deploy/plain-yaml/*.yaml | head -1); \
 	test -n "$$rule" || { echo "FAIL: no rendered PrometheusRule in deploy/plain-yaml"; exit 1; }; \
 	out=/tmp/cmxweb-rules-$$.yaml; \
-	python3 -c "import yaml,sys; d=yaml.safe_load(open(sys.argv[1])); \
+	python3 -c "import yaml,sys; \
+	 d=next(x for x in yaml.safe_load_all(open(sys.argv[1])) if x and x.get('kind')=='PrometheusRule'); \
 	 open(sys.argv[2],'w').write(yaml.safe_dump({'groups': d['spec']['groups']}, sort_keys=False))" \
 		"$$rule" "$$out"; \
 	if [ -n "$(PROMTOOL)" ]; then $(PROMTOOL) check rules "$$out"; \
