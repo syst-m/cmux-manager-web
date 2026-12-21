@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -454,7 +455,12 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("auth: oidc: token exchange: unexpected status %d", resp.StatusCode)
+		// F51: the non-200 body is RFC 6749 §5.2's error envelope — invalid_grant, invalid_client
+		// and server_error name three different causes, and discarding it collapsed them into one
+		// untyped fmt.Errorf that auth.Status then mapped to 500. Read it, parse it, and return a
+		// typed *AuthError so the 401/unauthenticated row of api.md §1.3 applies; the read is
+		// bounded because the body comes from a network peer (see maxTokenErrorBodyBytes).
+		return nil, tokenRejectedError(resp.StatusCode, resp.Body)
 	}
 	var tr TokenResponse
 	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
@@ -464,6 +470,99 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 		return nil, fmt.Errorf("auth: oidc: token exchange: empty access_token")
 	}
 	return &tr, nil
+}
+
+// maxTokenErrorBodyBytes bounds the read of the token endpoint's non-200 body. §5.2's error envelope
+// is a two-field JSON object, so the cap is sized for a useful human description and nothing larger:
+// a body beyond 64 KiB is padding or an attack on the relying party's memory, not an answer, and
+// io.ReadAll on an unbounded response is a memory claim the package should not make about a network
+// peer. 64 KiB also dwarfs maxOAuthErrorDescriptionBytes, so the cap never truncates the diagnostic
+// half — only the read itself can hit it. jwks.go's jwksMaxBytes is the package's existing precedent
+// for this shape of read (and runs sixteen times larger); the difference is sized by the payload:
+// a JWKS legitimately grows with rotation history, a §5.2 error envelope is two fields.
+const maxTokenErrorBodyBytes = 1 << 16 // 64 KiB
+
+// maxOAuthErrorDescriptionBytes caps the `error_description` surfaced in the error message. §1.3's
+// rule — an error echoing a rejected body echoes the fingerprint, not the value — is satisfied by
+// the `error` machine code carrying the fact; the description is the IdP's own free prose about our
+// failed login (it may name a client, a redirect URI, or a user identifier), so it rides along as a
+// diagnostic under a fixed rune budget rather than pasted in unbounded because the type let us.
+const maxOAuthErrorDescriptionBytes = 160
+
+// tokenErrorResponse is RFC 6749 §5.2's error body. Only the two registered members matter;
+// everything else the IdP sends alongside them is ignored.
+type tokenErrorResponse struct {
+	Error            string `json:"error"`
+	ErrorDescription string `json:"error_description"`
+}
+
+// tokenRejectedError turns the token endpoint's non-200 reply into the error Exchange returns.
+//
+// The result is a *AuthError, never a bare fmt.Errorf: auth.Status and auth.Code branch on the
+// type, so the rejection lands on api.md §1.3's 401/unauthenticated row instead of falling through
+// to 500/internal. It is a *constructed* one, not a sentinel like ErrCSRF — a sentinel can say only
+// "the code was rejected", and which OAuth error the IdP named is the entire point of the finding;
+// the constructed Cause carries the IdP's `error` value, and Status/Code still answer 401 and
+// "unauthenticated" because both match the type, not the string.
+//
+// Three shapes come out:
+//
+//   - a machine code the IdP named: the code rides in Cause, and its `error_description`, if any,
+//     follows under maxOAuthErrorDescriptionBytes runes;
+//   - nothing parseable — a non-JSON body, `{}` with no `error` member, or an `error` value that
+//     is not code-shaped (a prose sentence or a number wearing a string): the message falls back
+//     to exactly what the pre-F51 error said, "unexpected status %d", so the lossy case keeps the
+//     old wording and the new wording only ever appears when there is a fact to state;
+//   - a code but no description: the code alone.
+//
+// The body read is capped at maxTokenErrorBodyBytes; a read error mid-body yields whatever was read,
+// which the parse either understands or discards.
+func tokenRejectedError(status int, body io.Reader) error {
+	raw, _ := io.ReadAll(io.LimitReader(body, maxTokenErrorBodyBytes))
+	var ter tokenErrorResponse
+	_ = json.Unmarshal(raw, &ter)
+	if !isOAuthErrorCode(ter.Error) {
+		return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: unexpected status %d", status)}
+	}
+	if ter.ErrorDescription == "" {
+		return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s", ter.Error)}
+	}
+	return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s: %s",
+		ter.Error, truncateRunes(ter.ErrorDescription, maxOAuthErrorDescriptionBytes))}
+}
+
+// isOAuthErrorCode reports whether v is the shape of a machine code: RFC 6749 §4.2.2.1's registered
+// values and vendor extensions are lowercase alphanumerics and `_-`, and a value that is not that
+// shape — a free sentence, or prose the IdP stuffed into the wrong member — is description-shaped
+// rather than code-shaped and does not ride into the message. The bound is generous enough for any
+// registered code (`temporarily_unavailable` is the longest) and stops a code member weaponised as
+// an unbounded echo channel.
+func isOAuthErrorCode(v string) bool {
+	if v == "" || len(v) > maxOAuthErrorCodeBytes {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// maxOAuthErrorCodeBytes is the upper bound isOAuthErrorCode accepts: longer than any registered
+// code (RFC 6749 §4.2.2.1) with headroom for vendor extensions.
+const maxOAuthErrorCodeBytes = 64
+
+// truncateRunes clips s to at most max runes, appending an ellipsis when it cuts. It cuts on rune
+// boundaries so the ellipsis never follows a split multi-byte character — the one place the
+// description's bytes are rewritten on their way into the message.
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	return string(r[:max]) + "…"
 }
 
 // Verify validates an ID token and returns its claims.
