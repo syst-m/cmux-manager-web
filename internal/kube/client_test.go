@@ -397,6 +397,226 @@ func TestRESTConfigCatchesTheInClusterSubstitution(t *testing.T) {
 	}
 }
 
+// TestValidateKubeconfigNamesWhichCheckRejected is F28's test. The precondition has three
+// predicates and the suite that arrived with it graded rejection as a boolean — `err != nil` and a
+// path named in the message — so the mutation that softened `len(cfg.Clusters) == 0` to `< 0`
+// passed the whole of wave 22. A boolean cannot tell which predicate rejected a file, and the
+// context check and the membership check share one message between them, which is precisely what
+// let an unreachable-looking predicate ship for a wave.
+//
+// This table asserts the exact message each input must produce, through both doors: the
+// precondition directly, and the kubeconfig branch of RESTConfig, which is where an operator meets
+// it. Each row is the input that isolates one predicate — the question F28's entry asks of a guard
+// ("which input only that guard rejects") turned around and asked of the three that are already in:
+//
+//	1–4  the clusters predicate — a document with no clusters. Row 1 is the one the context check
+//	     cannot catch: its current-context resolves and names a cluster, so the only predicate
+//	     that rejects it is `len(cfg.Clusters) == 0`.
+//	5    the membership predicate — the context resolves and names a cluster the file does not define.
+//	6    the `ctx.Cluster == ""` clause — a cluster *is* named "" and the context names it, so
+//	     membership passes and only the empty-name clause rejects. This is the row that dies when
+//	     the context check is softened rather than the clusters one.
+//	7    the context predicate's nil half — no contexts at all, so cfg.Contexts[""] is nil.
+//	8    the guard against the table rejecting a working kubeconfig.
+func TestValidateKubeconfigNamesWhichCheckRejected(t *testing.T) {
+	docs := []struct {
+		name string
+		body string
+		// want is the message tail after "kube: kubeconfig <path>: ", or "" for the valid file.
+		want string
+	}{
+		{
+			name: "no clusters, a current context that resolves",
+			body: `apiVersion: v1
+kind: Config
+contexts:
+- name: c
+  context:
+    cluster: real
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`,
+			want: "not a kubeconfig: no clusters defined",
+		},
+		{
+			name: "no clusters, no current context",
+			body: `apiVersion: v1
+kind: Config
+contexts:
+- name: c
+  context:
+    cluster: real
+    user: u
+users:
+- name: u
+  user: {}
+`,
+			want: "not a kubeconfig: no clusters defined",
+		},
+		{
+			name: "no clusters, an unresolvable current context",
+			body: `apiVersion: v1
+kind: Config
+contexts:
+- name: c
+  context:
+    cluster: real
+    user: u
+current-context: nowhere
+users:
+- name: u
+  user: {}
+`,
+			want: "not a kubeconfig: no clusters defined",
+		},
+		{
+			// An explicit empty list is the same shape as the absent key; `clusters: {}` is not,
+			// because the loader rejects a map where it wants a list.
+			name: "an explicit empty clusters list",
+			body: `apiVersion: v1
+kind: Config
+clusters: []
+contexts:
+- name: c
+  context:
+    cluster: real
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`,
+			want: "not a kubeconfig: no clusters defined",
+		},
+		{
+			name: "a context naming a cluster the file does not define",
+			body: `apiVersion: v1
+kind: Config
+clusters:
+- name: test
+  cluster:
+    server: https://defined.example:6443
+contexts:
+- name: c
+  context:
+    cluster: ghost
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`,
+			want: "no cluster for the current context",
+		},
+		{
+			name: "a cluster named \"\" that the context names",
+			body: `apiVersion: v1
+kind: Config
+clusters:
+- name: ""
+  cluster:
+    server: https://defined.example:6443
+contexts:
+- name: c
+  context:
+    cluster: ""
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`,
+			want: "no cluster for the current context",
+		},
+		{
+			name: "no contexts at all",
+			body: `apiVersion: v1
+kind: Config
+clusters:
+- name: test
+  cluster:
+    server: https://defined.example:6443
+`,
+			want: "no cluster for the current context",
+		},
+		{
+			name: "the minimum that is a kubeconfig",
+			body: `apiVersion: v1
+kind: Config
+clusters:
+- name: test
+  cluster:
+    server: https://defined.example:6443
+contexts:
+- name: c
+  context:
+    cluster: test
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`,
+			want: "",
+		},
+	}
+
+	for _, doc := range docs {
+		t.Run(doc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "kubeconfig")
+			if err := os.WriteFile(path, []byte(doc.body), 0o600); err != nil {
+				t.Fatalf("write the %q kubeconfig: %v", doc.name, err)
+			}
+
+			cfg, err := (Config{Kubeconfig: path}).RESTConfig()
+			assertKubeconfigRejection(t, doc.name, path, doc.want, err, cfg, "RESTConfig")
+
+			// The same file through the precondition itself, so a change in the branch cannot be
+			// what the assertion above is really watching.
+			assertKubeconfigRejection(t, doc.name, path, doc.want, validateKubeconfig(path), nil,
+				"validateKubeconfig")
+		})
+	}
+}
+
+// assertKubeconfigRejection grades one row of the table above: want == "" means the file is valid
+// and must build, anything else is the exact message tail the predicate must produce. Comparing the
+// whole message rather than a substring is the point — a table that asked whether the error
+// *mentions* "no clusters" would pass for the `< 0` mutation's output too, and one that asked only
+// whether err was non-nil is the boolean this test replaces.
+//
+// cfg is the rest.Config the RESTConfig door returned and is nil for the direct door, which has
+// nothing to say about a Host.
+func assertKubeconfigRejection(t *testing.T, name, path, want string, err error, cfg *rest.Config, door string) {
+	t.Helper()
+
+	if want == "" {
+		if err != nil {
+			t.Errorf("%s via %s: err = %v, want nil — the table must not reject a working "+
+				"kubeconfig", name, door, err)
+			return
+		}
+		if cfg != nil && cfg.Host != "https://defined.example:6443" {
+			t.Errorf("%s via %s: Host = %q, want the one the file names", name, door, cfg.Host)
+		}
+		return
+	}
+
+	if err == nil {
+		t.Errorf("%s via %s: err = nil, want %q", name, door, want)
+		return
+	}
+	if got := err.Error(); got != "kube: kubeconfig "+path+": "+want {
+		t.Errorf("%s via %s:\n got  %q\nwant  %q\na kubeconfig must name which of the three "+
+			"predicates rejected it, and the two context-shaped ones share a message — an error "+
+			"that only *says* something went wrong is what let F28 ship", name, door, got,
+			"kube: kubeconfig "+path+": "+want)
+	}
+}
+
 func assertRateLimits(t *testing.T, cfg *rest.Config) {
 	t.Helper()
 
