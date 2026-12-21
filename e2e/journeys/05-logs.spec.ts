@@ -27,7 +27,11 @@
  * branch F18 settled, is reached under e2e rather than by go-unit alone (F39). And the stream's rows
  * are compared as well as counted: the comment that used to excuse their text described a divergence
  * between the two parsers that WP44 had already removed, and a test comment is a claim like any other
- * (F48). What the page still cannot show is the fallback's `stream`, because LogRow does not render it.
+ * (F48). What the page could not show was the fallback's `stream`, because LogRow rendered only `ts`,
+ * the level glyph and `text`. WP72 made LogRow carry the field as a `data-stream` attribute (F49) and
+ * types.ts admit the `''` the DTO answers for a line the prefix cut cannot read (F50); `readRows` reads
+ * it below, and the F18 attestation asserts it on both arms — the assertion WP70 said could not be
+ * written.
  */
 
 import { expect, test } from '@playwright/test';
@@ -65,14 +69,23 @@ function isUnlabelled(line: { ts?: string; stream?: string }): boolean {
   return line.ts === '' && line.stream === '';
 }
 
-/** One table row, read as the two cells this journey grades. */
+/**
+ * One table row, read as the three things this journey grades.
+ *
+ * `stream` is `null` or a string, and the difference is the claim: `null` means the row does not carry
+ * the field at all (LogRow renders no `data-stream` — F49's state, or a mutation that hard-codes it),
+ * `''` means the row carries it and the line has no stream (F50's value, the one the DTO answers when
+ * the prefix cut cannot read the line). Collapsing the two into `?? ''` would make an absent attribute
+ * indistinguishable from an empty one, which is exactly the confusion F49 was filed under.
+ */
 interface Row {
   text: string;
   ts: string;
+  stream: string | null;
 }
 
 /**
- * Read every row's message and stamp as one snapshot.
+ * Read every row's message, stamp and stream as one snapshot.
  *
  * `settle` needs an array to count and to compare between attempts, so the read hands back rows rather
  * than one array of strings: the stamp and the message cannot then disagree about which row is which,
@@ -84,6 +97,10 @@ async function readRows(table: Locator): Promise<Row[]> {
     rows.map(async (row) => ({
       text: (await row.locator('.msg').textContent()) ?? '',
       ts: (await row.locator('.ts').textContent()) ?? '',
+      // The attribute is on the row itself, so no `.msg`-shaped locator: LogRow puts `data-stream`
+      // where the level's `lv-*` class is, and `getAttribute` is how the e2e layer reads a field the
+      // design does not paint.
+      stream: await row.getAttribute('data-stream'),
     })),
   );
 }
@@ -242,14 +259,44 @@ test.describe('05-logs', () => {
     // read, so its tail row renders clockTime('') — the em-dash LogRow falls back to — while the
     // stream's copy of the same line was stamped by wsParseLogLine's fallback with the clock it
     // arrived on. Two renderings of one line, each correct by design; the pair *is* the divergence the
-    // go table test states. The other half of F18 — the fallback's `stream` — the page never renders:
-    // LogRow shows `ts`, the level glyph derived from the text, and `text`, and nothing else, so
-    // Playwright cannot see the field and that half stays go-unit-only.
+    // go table test states. The other half of F18 — the fallback's `stream` — used to stay go-unit-only:
+    // LogRow rendered `ts`, the glyph derived from the text and `text`, and nothing else.
     const unlabelledAt = lines.findIndex(isUnlabelled);
     expect(unlabelledAt, 'F39 needs an unlabelled record to read its two stamps from').toBeGreaterThanOrEqual(0);
     expect(rows[unlabelledAt].ts, "the tail's copy of an unlabelled line has no stamp to show").toBe('—:—');
     expect(rows[lines.length + unlabelledAt].ts, "the stream's copy of the same line is stamped with the clock it arrived on").not.toBe(
       '—:—',
+    );
+
+    // F18's `stream` half, read off the same rows through the `data-stream` attribute LogRow carries
+    // it in (F49, WP72). The unlabelled record answers `''` — F50's value, and the one the DTO answers
+    // when the prefix cut cannot read the line — and it answers it on *both* arms: wsParseLogLine's
+    // fallback used to answer `"stdout"` there, a confident guess standing in for a missing label,
+    // until WP66 made the two halves agree. So `''` on either row means the field is not making it to
+    // the DOM at all, and `"stdout"` on either row means a constant is standing in for the data.
+    expect(
+      rows[unlabelledAt].stream,
+      "the tail's copy of an unlabelled line has no stream label to show: LogRow must carry the field " +
+        '(F49) and it must be the empty one (F50), not defaulted to "stdout"',
+    ).toBe('');
+    expect(
+      rows[lines.length + unlabelledAt].stream,
+      "the stream's copy of the same line answers the same empty stream — the two parsers agree about it (F18)",
+    ).toBe('');
+
+    // And the whole table, not just the two records: every row's stream is its own transport's answer
+    // for that index. The tail rows against the REST body's own `stream` field; the appended rows
+    // against the same per-index answer the text tiling above already compares them by, which holds
+    // for the field as it holds for the text because both parsers run the same parseLogLineParts
+    // (WP44). This is the assertion that kills a render which carries `stream` but hard-codes it —
+    // the pair above dies on one row, here on every row that should not be `stdout`.
+    const streamed = (rs: Row[]) => rs.map((r) => r.stream);
+    const tailStreams = lines.map((l) => l.stream ?? '');
+    expect(streamed(rows.slice(0, lines.length)), 'each tail row must carry the stream the REST tail answered for it').toEqual(
+      tailStreams,
+    );
+    expect(streamed(rows.slice(lines.length)), 'each appended row must carry the stream the WS arm answered for it').toEqual(
+      Array.from({ length: Math.ceil((rows.length - lines.length) / lines.length) }, () => tailStreams).flat(),
     );
 
     // Neither transport is reporting a failure: the tail answered 200 above, and the stream is
