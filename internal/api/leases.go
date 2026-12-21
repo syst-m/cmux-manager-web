@@ -55,6 +55,20 @@ func (r *Router) handleLeaseIssue(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ttl: %v", err)
 		return
 	}
+	// WP40: the gate §8.2's write group was missing. These three handlers declared ?dryRun (and the
+	// X-DryRun header) in openapi.yaml and then executed unconditionally — a declared parameter no
+	// code read. Same shape as handleUserRole's gate: plan built from what the write changes,
+	// confirmRequired false because §4.7/OQ-3 gates only scale and host-key regeneration.
+	plan := dto.DryRunResponse{
+		Action:        "lease.issue",
+		Before:        map[string]any{"session": sessionID},
+		After:         map[string]any{"session": sessionID, "ttl": ttl.String()},
+		SideEffects:   []string{"the pod's ~/.cmux/lease.json is written with a new token, and the cleartext is returned exactly once (§8.2)"},
+		Reversibility: "the new lease can be revoked (§8.2); the file dies with the pod's $HOME on replacement",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
 	actor, mode := actorFrom(req)
 	doc, err := r.deps.Issuer.Issue(req.Context(), lease.IssueRequest{
 		SessionID:  sessionID,
@@ -134,6 +148,16 @@ func (r *Router) handleLeaseRevoke(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
 		return
 	}
+	plan := dto.DryRunResponse{
+		Action:        "lease.revoke",
+		Before:        map[string]any{"leaseId": pathParam(req, "leaseId"), "state": "active"},
+		After:         map[string]any{"leaseId": pathParam(req, "leaseId"), "state": "revoked"},
+		SideEffects:   []string{"the token stops validating at the WS-PTY handshake (§8.2); the file left in the pod keeps the revoked token until it is replaced"},
+		Reversibility: "a revoked lease cannot be un-revoked; a new issue replaces it",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
 	actor, mode := actorFrom(req)
 	doc, err := r.deps.Issuer.Revoke(req.Context(), lease.RevokeRequest{
 		LeaseID:   pathParam(req, "leaseId"),
@@ -174,6 +198,16 @@ func (r *Router) handleLeaseRotate(w http.ResponseWriter, req *http.Request) {
 	ttl, err := parseDuration(body.TTL)
 	if err != nil {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ttl: %v", err)
+		return
+	}
+	plan := dto.DryRunResponse{
+		Action:        "lease.rotate",
+		Before:        map[string]any{"leaseId": pathParam(req, "leaseId"), "state": "active"},
+		After:         map[string]any{"leaseId": pathParam(req, "leaseId"), "ttl": ttl.String(), "previousToken": "valid until previousExpiresAt = rotation + --lease-rotation-grace (§8.2)"},
+		SideEffects:   []string{"a new lease with a new cleartext token is issued; a session mid-serve picks up the rotated file without a hard 401 window"},
+		Reversibility: "the previous token stays valid through the grace period, so the rotation can be undone by rotating back",
+	}
+	if !r.writeGate(w, req, plan, false) {
 		return
 	}
 	actor, mode := actorFrom(req)

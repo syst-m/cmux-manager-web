@@ -51,8 +51,9 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: every path in api/openapi.yaml's 46, plus the two SPA routes the
-// spec does not describe (`/` and `/assets/*` serve the embedded bundle, not JSON).
+// Default returns the v1 table: the 49 paths api/openapi.yaml declares, the SPA shell trio
+// (`/`, `/assets/*`, `/api/openapi.yaml`) among them — WP40 declared all three after the spec
+// covered only the 46 API paths and the table carried three routes the spec did not describe.
 //
 // The group assignment follows api.md §2.1's table with one documented addition: /login and
 // /login/callback exist in the spec and in the OIDC flow (§2.2) but in none of the table's rows.

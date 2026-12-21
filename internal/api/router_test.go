@@ -2,7 +2,9 @@ package api
 
 // router_test.go — the machine-checkable form of WP6's internal/api deliverable: "the mux, the
 // route-group table, and one file per resource group … the routes must all exist and match
-// api/openapi.yaml's 45 paths."
+// api/openapi.yaml's paths." (WP6's quote carried the count "45"; the count lived in comments here
+// and in router.go, quoted back as if live. WP40 fixed the staleness and re-derived it in the
+// spec's own header: 49 paths, 51 operations.)
 //
 // Two properties are checked, and both are the kind that regress silently:
 //
@@ -107,9 +109,14 @@ func tableIndex() map[string][]auth.Route {
 
 // exactRow picks the row that spells an operation exactly — Method and Path — from the rows sharing its
 // pattern, so a table that satisfied the pattern while renaming the endpoint still fails the test.
+//
+// A row with no Method answers for every method, which is how auth.Default() spells the SPA shell
+// (/ and /assets/*): the spec's `get` on those paths matches such a row on Path alone. Method-less
+// acceptance stopped mattering once WP40 declared the three shell routes and the table rows for
+// "/" and "/assets/*" are the only rows still spelled that way.
 func exactRow(rows []auth.Route, op specOperation) (auth.Route, bool) {
 	for _, r := range rows {
-		if r.Method == op.Method && r.Path == op.Path {
+		if r.Path == op.Path && (r.Method == op.Method || r.Method == "") {
 			return r, true
 		}
 	}
@@ -128,13 +135,12 @@ func rowLabels(rows []auth.Route) []string {
 // tableOnlyRoutes are the rows auth.Default() declares that openapi.yaml does not, with the reason
 // each is allowed. A new row that is not in the spec and not in this map fails the test, which is the
 // point: an endpoint appearing in code with no spec entry is the drift the contract exists to prevent.
-var tableOnlyRoutes = map[string]string{
-	"/": "the SPA shell (contract 2) — an HTML document, not an API operation",
-	// The key is the pattern, not the table's spelling: auth.muxPath turns the row's /assets/* into
-	// Go's subtree form /assets/, and every key here is a pattern (MuxPattern's output).
-	"/assets/":              "the embedded bundle (contract 2), same reason",
-	"GET /api/openapi.yaml": "serves contract 1's bytes; api.md names no path for them (WP6 FOLLOW-UPS)",
-}
+//
+// Empty since WP40. The three entries it carried — the SPA shell "/", the bundle "/assets/*", and
+// GET /api/openapi.yaml — were rows the spec did not describe; WP40 declared all three, so none is
+// table-only any more. The map stays as the mechanism: the next route that lands in the table
+// without a spec entry belongs here with its reason, not exempted quietly.
+var tableOnlyRoutes = map[string]string{}
 
 // specGroupDeviations are the routes whose group in code differs from their x-auth-group, with the
 // reason. The spec marks all three login routes app-group; the table declares them open because a
@@ -156,8 +162,9 @@ var specGroupDeviations = map[string]string{
 
 func TestRoutesMatchOpenAPISpec(t *testing.T) {
 	ops, paths := openAPIOperations(t)
-	if len(paths) != 46 {
-		t.Errorf("embedded spec declares %d paths, the contract says 46", len(paths))
+	if len(paths) != 49 {
+		t.Errorf("embedded spec declares %d paths, the contract says 49 (openapi.yaml's header count)",
+			len(paths))
 	}
 	table := tableIndex()
 	declared := make(map[string]bool, len(ops))
@@ -168,8 +175,19 @@ func TestRoutesMatchOpenAPISpec(t *testing.T) {
 		// row's own Method/Path are then checked against the spec's spelling so the table cannot
 		// satisfy the pattern while renaming the endpoint.
 		pattern := auth.MuxPattern(auth.Route{Method: op.Method, Path: op.Path})
-		declared[pattern] = true
 		rows := table[pattern]
+		if len(rows) == 0 {
+			// The three shell routes: the spec declares them with `get`, but auth.Default() spells
+			// "/" and "/assets/*" as method-less rows (they answer every method), so the table's
+			// keys for them are the bare path. Retry on the bare-path pattern before calling the
+			// operation undeclared — the row exists, it just carries no method.
+			if bare := auth.MuxPattern(auth.Route{Path: op.Path}); bare != pattern {
+				if bareRows := table[bare]; len(bareRows) > 0 {
+					pattern, rows = bare, bareRows
+				}
+			}
+		}
+		declared[pattern] = true
 		if len(rows) == 0 {
 			t.Errorf("spec declares %s %s but auth.Default() has no row for it", op.Method, op.Path)
 			continue

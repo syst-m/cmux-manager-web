@@ -531,6 +531,46 @@ func TestAllowAttemptWindowExpiry(t *testing.T) {
 	}
 }
 
+func TestRetryAfterWaitsForTheOldestFailure(t *testing.T) {
+	// WP40: §14 and the spec's 429 row promise Retry-After; RetryAfter is the number behind it.
+	// The property is "the wait is the time until the OLDEST live failure leaves the window" —
+	// newest-failure-would-be-shorter-and-wrong, since sliding toward the newest failure is the
+	// attacker's best friend: every new failure must never shrink the wait below the oldest
+	// failure's remaining window.
+	// The window is short so the expiry half can cross it; the sleeps stay far under it so the
+	// slop of scheduling never masks the property under test.
+	const window = 400 * time.Millisecond
+	l := NewLocalUsers(LocalConfig{SecretName: "s", MaxAttempts: 3, AttemptWindow: window})
+	l.RecordFailure("admin", "10.0.0.1")
+	time.Sleep(100 * time.Millisecond)
+	l.RecordFailure("admin", "10.0.0.1")
+
+	got := l.RetryAfter("admin", "10.0.0.1")
+	if got <= 0 || got > window {
+		t.Fatalf("RetryAfter = %v, want within (0, %v]", got, window)
+	}
+	// The oldest failure still has more of the window left than the newest: RetryAfter must
+	// measure the oldest one. With a 100ms-old second failure, a newest-failure implementation
+	// would answer ~300ms where the oldest owes ~400ms.
+	if got := l.RetryAfter("admin", "10.0.0.1"); got < window-150*time.Millisecond {
+		t.Errorf("RetryAfter = %v shrank below the oldest failure's remaining window (want > %v) — "+
+			"it is measuring the newest failure", got, window-150*time.Millisecond)
+	}
+	// No live failures: the 429 branch never asked, and the accessor answers 0.
+	if got := l.RetryAfter("nobody", "10.0.0.1"); got != 0 {
+		t.Errorf("RetryAfter of a pair with no live failures = %v, want 0", got)
+	}
+	// The key folds the username the way AllowAttempt and Authenticate do.
+	if got := l.RetryAfter("Admin", "10.0.0.1"); got <= 0 {
+		t.Errorf("RetryAfter(%q) = %v, want the case-folded key's wait", "Admin", got)
+	}
+	// After the window passes, the pair is unblocked and the wait is 0.
+	time.Sleep(window + 20*time.Millisecond)
+	if got := l.RetryAfter("admin", "10.0.0.1"); got != 0 {
+		t.Errorf("RetryAfter after the window elapsed = %v, want 0 — the budget is full again", got)
+	}
+}
+
 func TestAllowAttemptDisabled(t *testing.T) {
 	// MaxAttempts <= 0 disables the limiter. RecordFailure must then be a no-op rather than growing
 	// the attempts map without bound on a brute-force attempt.
