@@ -1204,6 +1204,11 @@ func TestLogLineParsersAgreeOnOneLine(t *testing.T) {
 		{"line without a prefix", "fake logs", "fake logs", "", "", false},
 		{"truncated prefix", "2026-12-17T08:59:43Z stdout", "2026-12-17T08:59:43Z stdout", "", "", false},
 		{"unparseable stamp", "yesterday 08:59:44Z stdout hello", "yesterday 08:59:44Z stdout hello", "", "", false},
+		// The stream-name whitelist's own row: a valid stamp with a stream token that is neither
+		// stdout nor stderr. Added at merge — the orchestrator's Mutant B (delete the whitelist
+		// clause) survived the original four rows, because every one of them fails the cut or the
+		// stamp before the stream check is reached.
+		{"bogus stream name", "2026-12-17T08:59:45Z metrics hello", "2026-12-17T08:59:45Z metrics hello", "", "", false},
 	} {
 		want := dto.LogLine{Ts: tc.wantTs, Stream: tc.wantStream, Text: tc.wantText}
 		if rest := parseLogLine([]byte(tc.line)); rest != want {
