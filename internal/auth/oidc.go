@@ -131,6 +131,21 @@ func oidcConfigured(c OIDCConfig) bool {
 		c.CABundle != "" || c.RedirectURL != "" || len(c.Scopes) > 0
 }
 
+// oidcEndpointsComplete reports whether c carries the whole endpoint set api.md §2.2 names — the
+// shape DefaultOIDCConfig returns and the shape cmd/cmxweb assembles before the deploy clears fields
+// out of it. It is the gate on the constructor's validation (F11), and the distinction it draws is
+// the one that keeps a harness from failing as a deploy: an RP config assembled by hand out of two
+// or three fields — a JWKS fixture, a stub issuer — is a fragment, and validating fragments turns
+// every test rig into a startup error. A deploy-shaped config, by contrast, has only ever lost
+// fields, so a full set missing its client id is the F11 misconfiguration and nothing else.
+//
+// The two predicates read alike and mean different things: oidcConfigured asks "did anyone supply an
+// OIDC block at all?" and gates auth.New's startup check; this asks "is the block a complete
+// endpoint set?" and gates the constructor.
+func oidcEndpointsComplete(c OIDCConfig) bool {
+	return c.Issuer != "" && c.AuthorizationURL != "" && c.TokenURL != "" && c.JWKSURL != ""
+}
+
 // OIDCRP is the authorization-code-with-PKCE relying party. The SPA is a public client: no client
 // secret exists in the browser and the token exchange is server-side, so the browser holds only the
 // session cookie (api.md §2.2).
@@ -176,7 +191,8 @@ type LoginState struct {
 // skipping verification; an unreadable bundle is a construction error surfaced by the return value,
 // not a silently weakened client (the audit's F-05: the error existed and was discarded, so a
 // configured-but-unreadable pin fell back to the system root pool indistinguishably from no pin
-// at all).
+// at all). A config the endpoint set is complete for is validated, and an invalid one is the same
+// kind of construction error (F11; see newOIDCRP).
 func NewOIDCRP(cfg OIDCConfig) (*OIDCRP, error) {
 	// auth.go calls this with the config alone — the Authenticator's Logger is wired one level up,
 	// out of this file's reach — so the RP names its own logger the way internal/collector and
@@ -187,6 +203,22 @@ func NewOIDCRP(cfg OIDCConfig) (*OIDCRP, error) {
 // newOIDCRP is NewOIDCRP with the sink injected, so the placeholder warning's test can capture the
 // line without swapping os.Stdout.
 func newOIDCRP(cfg OIDCConfig, logger *slog.Logger) (*OIDCRP, error) {
+	// F11: the constructor's product encodes the client id into the audience guard — Verify compares
+	// `aud` against rp.cfg.ClientID only when it is non-empty — so a config with no client id built
+	// an RP that accepts a token minted for any audience. Validate knew the configuration was invalid
+	// and nothing called it. It is called here now, which makes an invalid OIDC config a
+	// construction error rather than a permissive runtime, and it is gated on oidcEndpointsComplete
+	// so a hand-assembled fragment (a JWKS fixture, a stub issuer) is still a fixture: auth.go
+	// builds the RP for every mode and holds the "is OIDC consulted?" half of the decision itself,
+	// and the fragments in this package's tests are the same shape a deploy leaves behind.
+	//
+	// The error is returned unwrapped, exactly as auth.New returns it, so the two paths report the
+	// same sentence rather than one of them nesting it inside "building relying party".
+	if oidcEndpointsComplete(cfg) {
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+	}
 	rp := &OIDCRP{
 		cfg:      cfg,
 		client:   &http.Client{Timeout: 15 * time.Second},

@@ -285,6 +285,100 @@ func TestNewOIDCRP(t *testing.T) {
 	}
 }
 
+// TestNewOIDCRPRejectsAnInvalidConfig pins F11 at the constructor. Validate has always required the
+// client id; Verify's audience check is gated on `rp.cfg.ClientID != ""`; and before the fix nothing
+// ever called Validate — so `--auth=oidc` with an empty `--oidc-client-id` started cleanly and then
+// accepted a token minted for any audience. An invalid config is now a construction error rather than
+// a permissive runtime.
+//
+// The constructor's gate is oidcEndpointsComplete, and the rows cover both sides of it. The
+// deploy-shaped config — DefaultOIDCConfig's full endpoint set, the shape cmd/cmxweb assembles and
+// the deploy only ever clears fields from — is validated in full, which is the F11 case. The
+// hand-assembled fragments jwks_test.go and auth_test.go build for their own unrelated purposes
+// still construct: a fragment is a harness, not a deploy, and auth.New's own gate (a supplied
+// config under a group that consults OIDC) is what covers the fragment a deploy *could* produce.
+func TestNewOIDCRPRejectsAnInvalidConfig(t *testing.T) {
+	const wantClientID = "auth: oidc: client_id is required (--oidc-client-id, api.md §2.2)"
+	with := func(f func(*OIDCConfig)) OIDCConfig {
+		c := DefaultOIDCConfig()
+		c.ClientID = "cmxweb"
+		f(&c)
+		return c
+	}
+	for _, tc := range []struct {
+		name    string
+		cfg     OIDCConfig
+		wantErr string
+	}{
+		{
+			"the F11 deploy: the full endpoint set and no client id",
+			DefaultOIDCConfig(),
+			wantClientID,
+		},
+		{
+			"the same with a whitespace client id: an unset flag, not a supplied one",
+			with(func(c *OIDCConfig) { c.ClientID = "  \t" }),
+			wantClientID,
+		},
+		{
+			"a full endpoint set with a relative issuer",
+			with(func(c *OIDCConfig) { c.Issuer = "10.10.111.140" }),
+			`auth: oidc: issuer "10.10.111.140" is not an absolute URL`,
+		},
+		{
+			"a full endpoint set with no token URL",
+			with(func(c *OIDCConfig) { c.TokenURL = "" }),
+			"", // the gate sees an incomplete set: no validation, and the fragment still constructs
+		},
+		{
+			"the valid full endpoint set",
+			with(func(*OIDCConfig) {}),
+			"",
+		},
+		{
+			// jwks_test.go:569's shape. Validate's auth/token-URL rule rejects it; the constructor
+			// does not, because a config this partial is a JWKS fixture and not a relying party.
+			"an issuer-and-client-id fragment",
+			OIDCConfig{Issuer: "https://10.10.111.140", ClientID: "cmxweb"},
+			"",
+		},
+		{
+			// jwks_test.go:582's shape: a client id and nothing else.
+			"a client-id-only fragment",
+			OIDCConfig{ClientID: "cmxweb"},
+			"",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rp, err := NewOIDCRP(tc.cfg)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("NewOIDCRP = (%v, %v), want the RP: the config is valid or a fragment", rp, err)
+				}
+				if rp == nil {
+					t.Fatal("NewOIDCRP returned a nil RP with no error")
+				}
+				return
+			}
+			if err == nil {
+				// The row name and the client id rather than the config itself: OIDCConfig carries
+				// ClientSecret, and a %v dump of it would put the one credential in this file into a
+				// test failure message (rule 6).
+				t.Fatalf("NewOIDCRP(%q) with ClientID %q returned (%v, nil), want the construction error %q — "+
+					"the config is a full endpoint set and invalid, so it must not build",
+					tc.name, tc.cfg.ClientID, rp, tc.wantErr)
+			}
+			if rp != nil {
+				t.Errorf("NewOIDCRP returned %v alongside the error, want nil: the caller must not hold "+
+					"a half-built RP whose audience check is skipped", rp)
+			}
+			if err.Error() != tc.wantErr {
+				t.Errorf("NewOIDCRP error = %q, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestNewPKCE(t *testing.T) {
 	// RFC 7636 §4.1/§4.2: a 32-byte verifier, base64url without padding, and the S256 challenge being
 	// the base64url SHA-256 of the verifier *string*. Recomputing the hash in the test is the point: a
@@ -498,7 +592,12 @@ func mustQueryState(t *testing.T, loginURL string) string {
 func TestOIDCRPStatesAreConcurrentSafe(t *testing.T) {
 	// Two browsers can start a login at once and the mux serves both callbacks concurrently; the states
 	// map is mutex-guarded and this is the -race exercise for it.
-	rp := mustRP(t, DefaultOIDCConfig())
+	//
+	// The client id is set because the constructor validates a complete endpoint set (F11), and
+	// DefaultOIDCConfig carries none. It is incidental here: this test is about the states map.
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	rp := mustRP(t, cfg)
 	var wg sync.WaitGroup
 	urls := make([]string, 8)
 	for i := range urls {
@@ -907,11 +1006,22 @@ func TestOIDCRPVerify(t *testing.T) {
 }
 
 // TestVerifySkipsAudienceWhenClientIDUnset pins the other half of the audience check's guard: with no
-// client_id configured, `rp.cfg.ClientID != ""` is false and the check is skipped, so a token minted for
-// anyone verifies. Validate requires the client id, but New never calls Validate (see the WP9
-// FOLLOW-UPS), so --auth=oidc with an empty --oidc-client-id starts and then accepts any audience.
+// client_id on the RP, `rp.cfg.ClientID != ""` is false and the check is skipped, so a token minted for
+// anyone verifies.
+//
+// WP60 moved how the guard is reached, and the guard itself is unchanged. It used to be reached
+// through the front door: Validate requires the client id but nothing called it, so --auth=oidc with
+// an empty --oidc-client-id started and then accepted any audience (F11). The constructor now calls
+// Validate over a complete endpoint set, so the config that used to reach this test — a bare
+// DefaultOIDCConfig() — is a construction error and is pinned there instead
+// (TestNewOIDCRPRejectsAnInvalidConfig). What is left here is the request-time half the package
+// deliberately did not make unskippable: Verify still skips the audience check when the RP holds no
+// client id, which is why the test clears the field in-package rather than through the config.
 func TestVerifySkipsAudienceWhenClientIDUnset(t *testing.T) {
-	rp := mustRP(t, DefaultOIDCConfig()) // no ClientID
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	rp := mustRP(t, cfg)
+	rp.cfg.ClientID = "" // in-package: the state the constructor no longer lets a deploy reach
 	future := itoa(time.Now().Add(time.Hour).Unix())
 	claims, err := rp.Verify(context.Background(), jwtFor(t,
 		`{"iss":"https://10.10.111.140","sub":"user-1","aud":["someone-else"],"exp":`+future+`}`))
@@ -1043,8 +1153,11 @@ func TestOIDCRPSubject(t *testing.T) {
 	// Claims → Subject is the seam between "what the IdP said" and "who the rest of the server
 	// authorises". Every field the role gate and the SPA read is set here, so a wrong mapping (the
 	// display name landing in Username, say) is a UI that shows the wrong user for a role they do not
-	// have.
-	rp := mustRP(t, DefaultOIDCConfig())
+	// have. The client id is set because the constructor validates a complete endpoint set (F11); it is
+	// incidental here, the way it is in every sibling test.
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	rp := mustRP(t, cfg)
 	exp := time.Now().Add(time.Hour).Unix()
 	got := rp.Subject(&Claims{
 		Subject:   "user-1",
