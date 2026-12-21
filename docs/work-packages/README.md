@@ -791,6 +791,54 @@ Gated at `4b4a576`: `go test ./...` exit 0, `make -s lint` exit 0 (0 issues), `m
 exit 0, `make -s e2e E2E_PORT=8182` exit 0 with **53 passed** across 15 legs, up from the 51/14
 baseline. The register now holds 30 findings, 15 open and 15 closed.
 
+## Wave 23 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [WP65 — spec declarations + four stale register entries](wave23-spec-declarations.md) | `api/openapi.yaml`, `docs/api.md`, `docs/FOLLOW-UPS.md` | deep-coder |
+| [WP66 — the two `/ws/live` residuals](wave23-ws-cluster.md) | `internal/api/ws.go`, `internal/api/ws_test.go`, `docs/FOLLOW-UPS.md` | deep-coder |
+| [WP67 — F28, the unreachable kubeconfig predicate](wave23-kube-redundant-check.md) | `internal/kube/client.go`, `internal/kube/client_test.go`, `docs/FOLLOW-UPS.md` | deep-coder |
+| [WP68 — F32, the missing templates→docs gate](wave23-doc-copy-gate.md) | `scripts/check-doc-copies.py`, `Makefile`, `docs/deployment.md`, `docs/FOLLOW-UPS.md` | deep-coder |
+
+**The partition this wave is set by the register, not by the plan.** Wave 22 closed three packages and
+left fifteen findings open; four of them are single-file work with an owner available, and those four
+are this wave. The remaining eleven are either terminal (F3's TOML grammar — closed by never adding a
+TOML parser; F20's ETag generation half — "no fix is owed"; F26 and F27, this session's own process
+findings), explicitly want their own wave (F31's `prometheus.cache` schema split), or are not
+delegatable feature work at all (F25's `web/src` half, which is a one-owner-per-wave seam with no
+package owning `web/src` this wave).
+
+**Step 0 found three stale register statuses and one stale milestone row.** Re-deriving the register
+rather than reading it turned up F15 (fixed by WP31, still marked Open), F33 (fixed by `6aa0feb`, still
+marked Open), and F4 (names `QueryNamed`, a function WP46 deleted and replaced with `ValidateNamed`).
+All three are folded into WP65 as corrections with their wording pre-written, rather than briefed as
+open work — briefing an agent against an already-fixed finding produces a branch that "fixes" it again.
+`docs/plan.md:291`'s M3 row carries the same rot one level up: it still names "`Exchange` posts
+`client_id` in the form body and sends no client secret whatsoever" as the thing keeping M3 open, which
+WP60 shipped at `internal/auth/oidc.go:436-448`. The row is being re-derived as orchestrator work, not
+delegated.
+
+**Finding numbers and section numbers are both pre-allocated, all four packages.** Wave 22 allocated
+numbers and forgot sections, so WP62 and WP64 both created a section 6 and the merge had to settle it
+after the fact. Wave 23 allocates both: WP65 → F34–F36 and section 8; WP66 → F37–F39; WP67 → F40–F42;
+WP68 → F43–F45. `docs/FOLLOW-UPS.md` has four co-owners this wave, which is the thing the co-ownership
+rule exists for — WP65 is named the register owner and the other three's edits survive only if git's
+three-way merge takes them cleanly.
+
+**Ports: one pair, not four.** Only WP66's gate runs `make e2e`, because only WP66 changes the served
+binary; the other three are spec, `internal/kube`, and a Makefile/script change, so they run no e2e and
+need no port. WP66 is allocated `E2E_PORT=8184`, which since WP50 also claims 8185. The rest of the
+wave has no live-environment contention at all — the case the shared-environment rule prefers over
+serialising a resource.
+
+**`web/src` has no owner this wave, deliberately.** `web/dist` is a committed artefact and `make e2e`
+serves it rather than `web/src`, so a wave with no `web/src` change should not have a `web/src` owner.
+Two packages still need `web/src` edits they may not make: WP65's F25 forces a change to
+`web/src/api/client.test.ts` (its `noCsrf` flag asserts the *absence* of the parameter F25 declares),
+and WP66's `drift` addition may need a SPA change. Both report the diff and the orchestrator applies it
+as a separate commit — which is what made the report-only co-ownership rule non-decorative in wave 22
+(`6aa0feb`) and is the pattern being reused on purpose.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
