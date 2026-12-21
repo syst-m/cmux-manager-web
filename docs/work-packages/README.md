@@ -376,13 +376,66 @@ WP41 both edit `internal/api/sessions.go` and `internal/api/router.go`, and with
 `main` the two auto-merged with no conflict, because their edits sit in different regions of both
 files. Merging WP41 first would have left the same work as a conflict to resolve by hand.
 
-**Wave 15 queue, as it now stands:** the RequestID sweep across ~224 responses; `web/src/api/types.ts`
-+ `client.ts` catch-up (WP40 handed forward the exact `client.test.ts` grading rows for `?confirm` and
-the `client.ts:3` count correction, so that half is transcription, not design); `named.go:62`'s
+**Wave 15 queue, as it now stands:** the RequestID sweep across ~224 responses *(corrected in wave 15:
+counted on the tree it is 22 call sites — 19 `writeJSON` + 3 `writeBody` — because the 50 `WriteErrorf`
+sites already carry the request; see [wave15-requestid-logs](wave15-requestid-logs.md))*;
+`web/src/api/types.ts` + `client.ts` catch-up (WP40 handed forward the exact `client.test.ts` grading
+rows for `?confirm` and the `client.ts:3` count correction, so that half is transcription, not design);
+`named.go:62`'s
 `QueryNamedWindow` range-cache key (a visible product decision — aligning `end` moves every sparkline's
 last datapoint by up to 59 s); `parseLogLine` vs `wsParseLogLine`, which cut the same log line
 differently so the REST view drops the `stdout ` prefix and the WebSocket view keeps it; and the
 `Chip` / `Drawer` / `SegmentedBar` decide-whether-to-wire-or-delete.
+
+## Wave 15 packages
+
+Four packages, built from wave 14's queue plus the two items wave 14 explicitly deferred to itself.
+`main` @ `1958183`, gate green on the base before launch (`make lint` 0, `go test ./...` 0,
+`make dist-check` 0, `make e2e` 0 with 47 passed).
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave15-requestid-logs](wave15-requestid-logs.md) | `internal/api/**` — every file and test | standard |
+| [wave15-web-client](wave15-web-client.md) | `web/src/**` (incl. `api/client.ts`, `api/types.ts`, `api/client.test.ts`), `web/dist/**`, and the `Chip`/`Drawer`/`SegmentedBar` trio | standard |
+| [wave15-collector-named](wave15-collector-named.md) | `internal/collector/**` | standard |
+| [wave15-e2e-hygiene](wave15-e2e-hygiene.md) | `e2e/server.sh`, the `Makefile`'s `e2e:` cleanup lines, `e2e/lib/**` | standard |
+
+Three structural decisions:
+
+**All of `internal/api` goes to one package, even though the sweep is mechanical.** The RequestID sweep
+touches every handler file, and its fix is a signature change on `response.go`'s `writeJSON`/`writeBody`.
+Splitting the tree across two packages means two packages changing the same two signatures from
+different bases — which is wave 14's `stubs_test.go` lesson applied before the fact instead of after.
+So WP44 takes the whole tree, and `parseLogLine`/`wsParseLogLine` comes with it because 18 of the 19
+`writeJSON` call sites are in `ws.go`.
+
+**`web/src` + `web/dist` stays one owner.** Wave 14 proved what breaking this costs — a byte-for-byte
+rebuild comparison to establish that WP41's comment-only edit to `types.ts` left the bundle unchanged —
+so wave 15 gives the whole front end to WP45, including the component trio whose fate has been queued
+since WP24.
+
+**The `Makefile` moves to a package this wave.** In wave 14 the `e2e:` target's port check was
+orchestrator-owned because `3f54d53` had just changed it and a package editing the rule its own run
+depends on grades its own edit. That change is merged and settled, so WP47 may edit the `e2e:` cleanup
+lines; `e2e/playwright.config.ts` and `e2e/fixtures/kube.json` stay with the orchestrator.
+
+Four queue premises checked before writing the packages, and two of them did not survive:
+
+- **The RequestID sweep is 22 call sites, not ~224.** `WriteErrorf` (50 sites) already takes the request
+  and already emits the id; the gap is the 19 `writeJSON` and 3 `writeBody` sites that take no request at
+  all. The queue's figure was an order of magnitude out, and `router_test.go:514` already documents the
+  real defect in its own comment.
+- **`Chip`, `Drawer` and `SegmentedBar` each have exactly one importer — their own `.test.tsx`.** So all
+  three are built, green in CI, and unreachable from any page. The queue said "wire them in or delete
+  them"; the count is what makes it a decision rather than a guess.
+- `named.go:62` verified as described — `end := time.Now().UTC()` handed to a path that puts every
+  parameter in the cache key, with a 60s TTL the entry can never be read under.
+- The e2e orphan population verified live, not from the report: 6 `fake-kube-api.mjs`, 3 `cmxweb serve`,
+  68 `/tmp/cmxweb-e2e.*` directories, counted on the box the morning the wave was cut.
+
+**Not in this wave:** the `redirect_base` OIDC fix. It is blocked on freeidp having a
+`cmux-manager-web` client row, which is another session's work and that session is idle — a blocked item
+is queued, not parallelised.
 
 ## Decision log
 
