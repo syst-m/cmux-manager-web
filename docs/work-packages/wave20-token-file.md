@@ -95,7 +95,9 @@ sets them.
 Two separate problems in one file, and the package owns the whole file so both can be settled:
 
 1. **`docs/deployment.md:713-721`** embeds a copy of the pod manifest that still carries
-   `audience: api` at `:719`. The template dropped it — `deploy/templates/30-deployment.yaml.tmpl:59-61`
+   `audience: api` at `:720` — not `:719`, which is the `expirationSeconds: 3600` line above it; the
+   package's first cut had the off-by-one and WP57 caught it. The template dropped it —
+   `deploy/templates/30-deployment.yaml.tmpl:59-61`
    says so in its own comment: *"§1.4's `audience: api` is the one part of that sentence WP25 had to
    drop."* Reconcile the embedded copy with the current template output.
 2. **The structural reason it drifted.** `make render-check` re-renders `deploy/plain-yaml` from
@@ -143,7 +145,7 @@ Two separate problems in one file, and the package owns the whole file so both c
 `client.go` sets both `BearerToken` (trimmed) and `BearerTokenFile`; `client_test.go:143`'s
 assertion and its comment are updated in the same commit with the reason stated;
 `TestRESTConfigFollowsTheTokenFile` exists and fails without the fix; two mutations of the fix are
-confirmed failing and confirmed applied; `docs/deployment.md:719`'s stale `audience: api` is
+confirmed failing and confirmed applied; `docs/deployment.md:720`'s stale `audience: api` is
 reconciled and the render-check gap is assessed in prose; `go test ./internal/kube/...`,
 `go test ./...`, `make lint` and `make e2e` all report real exit codes; nothing outside the three
 owned files changed.
