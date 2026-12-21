@@ -393,7 +393,36 @@ last datapoint by up to 59 s); `parseLogLine` vs `wsParseLogLine`, which cut the
 differently so the REST view drops the `stdout ` prefix and the WebSocket view keeps it; and the
 `Chip` / `Drawer` / `SegmentedBar` decide-whether-to-wire-or-delete.
 
-## Wave 15 packages
+## Wave 16 packages
+
+Four packages, built from the four gaps the matrix still owes and the two doc corrections wave 15
+left behind. `main` @ `28c8e22`.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave16-matrix-rederive](wave16-matrix-rederive.md) | `docs/testing/matrix.md`, `docs/plan.md`'s M3 row | standard |
+| [wave16-palette-leg](wave16-palette-leg.md) | `e2e/journeys/**` | standard |
+| [wave16-auth-off-profile](wave16-auth-off-profile.md) | `e2e/server.sh`, `e2e/playwright.config.ts`, the `Makefile`'s `e2e:` bring-up, `e2e/lib/reap.sh` | standard |
+| [wave16-page-skeletons](wave16-page-skeletons.md) | `web/src/**`, `web/dist/**` — every page test | standard |
+
+Three structural decisions:
+
+**The wave is four gaps, not a feature.** M0–M2 and M4–M6 all read `built`/`done`, and M3's only
+remaining blocker is external (freeidp's client row, tracked in the M3 row and not movable from
+this repo). So the work that is actually open is the matrix's own open list — G1, G4, G6's per-page
+half, G11's palette half — plus the fact that the matrix's counts and two of its gap rows are
+stale. A wave that invents a fifth feature to look busy is the thing this file keeps warning about.
+
+**`e2e/` splits by file, not by directory.** WP49 takes `e2e/journeys/**` and WP50 takes
+`e2e/server.sh` + `playwright.config.ts` + the `Makefile`. Both are "the e2e directory" to a
+skimming reader and they are disjoint files; the packages say so in each other's do-not-touch lists
+so neither can decide its small config edit is not really *the config*.
+
+**Ports are pre-allocated, because a shared box is a seam that appears in no diff.** WP49 gets
+8131, WP51 8132, WP50 8133, and the orchestrator's own base-gate run took 8130. `make e2e` refuses
+a busy port rather than grading a server it did not build, which is the only reason three concurrent
+e2e runs are safe to schedule at all.
+
 
 Four packages, built from wave 14's queue plus the two items wave 14 explicitly deferred to itself.
 `main` @ `1958183`, gate green on the base before launch (`make lint` 0, `go test ./...` 0,
