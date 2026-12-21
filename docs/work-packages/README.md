@@ -848,6 +848,50 @@ defective*, and F38 likewise). Wave 22's row said 30 findings, 15 open and 15 cl
 wave-23 packages closed five entries, corrected one, and opened twelve, which is how the total moved
 from 30 to 40.
 
+## Wave 24 packages
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [WP69 — F44 and F45, the copy gate's missing coverage direction](wave24-doc-copies-coverage.md) | `docs/deployment.md`, `scripts/check-doc-copies.py`, `docs/FOLLOW-UPS.md` | deep-coder |
+| [WP70 — two stale docblocks and the e2e leg that grades less than it thinks](wave24-e2e-parity.md) | `internal/api/sessions.go`, `internal/api/ws.go`, `e2e/fake-kube-api.mjs`, `e2e/journeys/05-logs.spec.ts` | deep-coder |
+
+**Two packages, not three, and the reason is the register's own shape.** Wave 23 closed five entries and
+left eleven open. Of those eleven, three are terminal (F3's TOML grammar — closed by never adding a
+parser; F26 and F27 — this session's own process findings), one explicitly wants its own wave (F31's
+`prometheus.cache` schema split, a published-contract change larger than any drift package), and one is
+not delegatable at all (M3's browser half — a callback arriving with a real code needs a browser holding
+a freeidp session, which no agent can produce). That leaves five actionable findings across four files,
+and pairing them by *gate* rather than by *feature* collapses three plausible packages into two: F34 and
+F35 are one-sentence docblock fixes whose package would otherwise run the full Go gate to ship eight
+lines of prose, so they ride with the e2e work that has to run that gate anyway.
+
+**Step 0 found one stale citation and one unregistered defect.** `docs/FOLLOW-UPS.md` cites
+`internal/api/sessions.go:1388` for F34's quoted sentence; the sentence is at `:1394-1400`. The citation
+was *correct* when written — at `f65a1da` it sits on line 1388 — and WP66's `driftReport` extraction
+added eleven lines above it. That is the register's own F40 defect class (a citation that was right and
+went stale) rather than a new instance of a wrong citation, and the brief carries `:1394` with the shift
+noted. Separately, `e2e/journeys/05-logs.spec.ts:139-146` documents a parser divergence WP44 already
+fixed — it says `wsParseLogLine`'s `text` still carries the `stdout ` token, where `ws.go:812` now
+returns `Text: msg` from the same `parseLogLineParts` the REST arm uses — and that stale claim is the
+stated reason the journey leaves the stream rows' content ungraded. It is registered nowhere; it is
+**F48**, and closing it upgrades the journey's assertion rather than only correcting its comment.
+
+**Finding numbers pre-allocated; no new sections.** WP69 → F46, F47. WP70 → F48 (pre-named by the
+orchestrator), F49, F50. Every finding this wave produces belongs in an existing section (1–8), so
+unlike waves 22 and 23 there is no section-number contention to pre-empt — both briefs forbid a new
+section outright.
+
+**`docs/FOLLOW-UPS.md` has exactly one owner this wave.** Wave 23 gave it four co-owners and one merge
+conflicted, which is the cost the co-ownership rule exists to pay; this wave removes the contention
+instead. WP69 owns the register. WP70's closure wording and its F48 entry text go in its report and the
+orchestrator applies them at merge — the same report-only pattern that made the rule non-decorative in
+wave 22 (`6aa0feb`) and that wave 23 reused for WP66's `api.md` paragraph.
+
+**Ports: one pair.** Only WP70 runs `make e2e`, because only WP70 changes bytes the served suite reads;
+WP69 is a doc and a checking script. WP70 is allocated `E2E_PORT=8186`, which since WP50 also claims
+8187. `web/src` has no owner this wave, so `make web` and `make dist-check` run nowhere and `npm ci` is
+forbidden in both worktrees.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
