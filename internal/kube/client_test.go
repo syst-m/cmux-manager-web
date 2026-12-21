@@ -139,9 +139,13 @@ func TestRESTConfigPicksTheRightCredentialSource(t *testing.T) {
 		if got := cfg.Host; got != "https://explicit.example:6443" {
 			t.Errorf("host = %q", got)
 		}
-		// The file holds a trailing newline; the bearer token is the file's contents as sent.
-		if cfg.BearerToken != "  sa-token\n" {
-			t.Errorf("bearer token = %q, want the token file's contents verbatim", cfg.BearerToken)
+		// The file holds a trailing newline; the bearer token is the file's contents trimmed.
+		// It used to be pinned verbatim — the pre-WP57 contract, where the string was the only
+		// credential and nothing re-read the file — and the trim came in with BearerTokenFile
+		// below: a rotation-aware transport reads the file itself, so the eager value must not
+		// carry the file's whitespace into the Authorization header.
+		if cfg.BearerToken != "sa-token" {
+			t.Errorf("bearer token = %q, want the token file's contents trimmed", cfg.BearerToken)
 		}
 		if string(cfg.TLSClientConfig.CAData) != string(caPEM) {
 			t.Error("CAData does not match the CA file — the handshake would trust a different bundle")
@@ -160,6 +164,9 @@ func TestRESTConfigPicksTheRightCredentialSource(t *testing.T) {
 		if cfg.BearerToken != "" {
 			t.Errorf("bearer token = %q, want none when no token file was named", cfg.BearerToken)
 		}
+		if cfg.BearerTokenFile != "" {
+			t.Errorf("bearer token file = %q, want none when no token file was named", cfg.BearerTokenFile)
+		}
 	})
 
 	t.Run("nothing named means in-cluster", func(t *testing.T) {
@@ -177,6 +184,37 @@ func TestRESTConfigPicksTheRightCredentialSource(t *testing.T) {
 			t.Errorf("error = %q, want the in-cluster branch to name itself in the message", err)
 		}
 	})
+}
+
+// TestRESTConfigFollowsTheTokenFile grades the rotation contract. A projected service-account token
+// expires every hour and the kubelet rewrites the file; a config carrying only BearerToken freezes
+// the startup credential and the pod 401s an hour after every start. The test cannot observe the
+// clock, so it grades the field that carries the rotation: with a token file named, BearerTokenFile
+// must be that path — and BearerToken must be the trimmed contents, the way the fix sets both.
+// This is the test that fails before WP57: the pre-fix config set BearerToken alone.
+func TestRESTConfigFollowsTheTokenFile(t *testing.T) {
+	dir := t.TempDir()
+	tokenFile := filepath.Join(dir, "token")
+	if err := os.WriteFile(tokenFile, []byte("  sa-token\n"), 0o600); err != nil {
+		t.Fatalf("write the token file: %v", err)
+	}
+
+	cfg, err := Config{
+		Namespace: DefaultNamespace,
+		API:       "https://explicit.example:6443",
+		TokenFile: tokenFile,
+	}.RESTConfig()
+	if err != nil {
+		t.Fatalf("RESTConfig: %v", err)
+	}
+	if cfg.BearerTokenFile != tokenFile {
+		t.Errorf("BearerTokenFile = %q, want %q — without the file the transport cannot follow "+
+			"the kubelet's rotation and the pod 401s one token lifetime after every start",
+			cfg.BearerTokenFile, tokenFile)
+	}
+	if cfg.BearerToken != "sa-token" {
+		t.Errorf("bearer token = %q, want the file's contents trimmed", cfg.BearerToken)
+	}
 }
 
 // TestRESTConfigNamesTheBrokenFile is the error half of §8.1: each of the three sources has its own

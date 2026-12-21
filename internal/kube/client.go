@@ -27,6 +27,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -113,11 +114,16 @@ func (c Config) RESTConfig() (*rest.Config, error) {
 	case c.API != "":
 		cfg := &rest.Config{Host: c.API, QPS: defaultQPS, Burst: defaultBurst}
 		if c.TokenFile != "" {
+			// The eager read keeps a missing token file a startup error, not a request-time one.
+			// The string is the credential in use now; BearerTokenFile is what the transport
+			// re-reads after the kubelet rotates it — projected tokens expire every hour, and a
+			// config with only BearerToken set 401s an hour after every pod start.
 			tok, err := os.ReadFile(c.TokenFile)
 			if err != nil {
 				return nil, fmt.Errorf("kube: token file %s: %w", c.TokenFile, err)
 			}
-			cfg.BearerToken = string(tok)
+			cfg.BearerToken = strings.TrimSpace(string(tok))
+			cfg.BearerTokenFile = c.TokenFile
 		}
 		if c.CAFile != "" {
 			pem, err := os.ReadFile(c.CAFile)
