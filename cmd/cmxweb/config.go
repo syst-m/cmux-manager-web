@@ -78,6 +78,19 @@ type authSection struct {
 	AuthMetrics  string `yaml:"metrics"`
 	LocalEnabled bool   `yaml:"local_enabled"`
 
+	// TrustedProxies is the CIDR set the ingress in front of the listener may assert clients
+	// through X-Forwarded-For (audit F-03). The login rate limit keys on clientIP, and the header
+	// only counts when the *direct peer* is inside the set — an attacker talking to the pod
+	// directly otherwise rotates the header per attempt and buys itself a fresh bucket each time.
+	//
+	// WP41 item 6: auth.Config.TrustedProxies and api.Deps.TrustedProxies carried the field all
+	// along, with full F-03 resolution in NewRouter — but nothing in cmd/cmxweb ever set either, so
+	// the deployed set was permanently the empty "trust no proxy" default no matter what the
+	// ingress was. The package described the field as existing in the config struct and the
+	// template; the struct and template are where it was missing. Empty is the safe default (never
+	// trust the header); the template ships the ade-sandbox ingress range.
+	TrustedProxies []string `yaml:"trusted_proxies"`
+
 	Local struct {
 		SecretName string `yaml:"secret_name"`
 	} `yaml:"local"`
@@ -186,7 +199,7 @@ func loadFile(path string) (config, error) {
 }
 
 // applyEnv overlays the CMXW_* names deployment.md §8.1's table defines. The rule is mechanical —
-// `CMXW_` plus the upper-snake path of the key, `.` becoming `_` — and the table's seven rows are
+// `CMXW_` plus the upper-snake path of the key, `.` becoming `_` — and the table's rows are
 // implemented by name rather than by reflection so a typo in the doc and a typo in code are
 // distinguishable. The three kube credentials the manifest passes as env (CMXW_KUBE_API,
 // CMXW_KUBE_TOKEN_FILE, CMXW_KUBE_CA_FILE) are included: they are in the Deployment's `env:` block, so
@@ -197,10 +210,25 @@ func applyEnv(cfg *config) {
 			*into = v
 		}
 	}
+	// setList is the one non-scalar shape in the table: a list-valued key's env form is the
+	// comma-separated list. Spaces around a comma are not part of a value, and an empty entry is
+	// dropped rather than decoded as a CIDR the binary would then have to reject.
+	setList := func(env string, into *[]string) {
+		if v := os.Getenv(env); v != "" {
+			var parts []string
+			for _, p := range strings.Split(v, ",") {
+				if p = strings.TrimSpace(p); p != "" {
+					parts = append(parts, p)
+				}
+			}
+			*into = parts
+		}
+	}
 	set("CMXW_LISTEN_HTTP", &cfg.Listen.HTTP)
 	set("CMXW_LISTEN_HTTPS", &cfg.Listen.HTTPS)
 	set("CMXW_AUTH_MODE", &cfg.Auth.Mode)
 	set("CMXW_AUTH_METRICS", &cfg.Auth.AuthMetrics)
+	setList("CMXW_AUTH_TRUSTED_PROXIES", &cfg.Auth.TrustedProxies)
 	set("CMXW_AUTH_OIDC_ISSUER", &cfg.Auth.OIDC.Issuer)
 	set("CMXW_AUTH_OIDC_CLIENT_ID", &cfg.Auth.OIDC.ClientID)
 	set("CMXW_AUTH_OIDC_CA_FILE", &cfg.Auth.OIDC.CAFile)
@@ -363,6 +391,10 @@ func (c config) authConfig(appMode, metricsMode string, tokens auth.TokenStore,
 		Local:       localCfg,
 		Tokens:      tokens,
 		Logger:      logger,
+		// The trusted-proxy set (WP41 item 6), raw CIDRs: auth.New parses and validates them, and
+		// NewRouter's F-03 resolution carries the parsed set into api.Deps — Deps.TrustedProxies
+		// stays empty here so the two can never disagree about a value only one of them holds.
+		TrustedProxies: c.Auth.TrustedProxies,
 	}, nil
 }
 

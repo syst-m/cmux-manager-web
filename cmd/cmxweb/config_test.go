@@ -182,3 +182,51 @@ func TestAuthConfigCarriesTheClientSecret(t *testing.T) {
 		t.Errorf("authConfig returned %+v alongside an error, want the zero auth.Config", failed)
 	}
 }
+
+// TestTrustedProxiesLoadFromTheFile is WP41 item 6's config half. The package described the field as
+// "in cmd/cmxweb's config struct and the config template" — the truth was the inverse: it lived in
+// auth.Config and api.Deps, with full F-03 resolution in NewRouter, and the config struct and template
+// never carried it. So every deploy ran on the built-in default — trust no proxy — and the ingress's
+// X-Forwarded-For was ignored by the very rate limit it exists to make honest. These three arms pin
+// the wiring: the file writes the key, the env writes its comma-separated list form (spaces around a
+// comma are not part of a value), and the default names nothing so an off-pod run still trusts no
+// proxy until a file or an env says otherwise.
+func TestTrustedProxiesLoadFromTheFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte("auth:\n  trusted_proxies: [\"10.10.111.128/25\"]\n"), 0o600); err != nil {
+		t.Fatalf("write config file: %v", err)
+	}
+	cfg, err := loadFile(file)
+	if err != nil {
+		t.Fatalf("loadFile: %v", err)
+	}
+	if len(cfg.Auth.TrustedProxies) != 1 || cfg.Auth.TrustedProxies[0] != "10.10.111.128/25" {
+		t.Errorf("file's auth.trusted_proxies = %v, want [10.10.111.128/25]", cfg.Auth.TrustedProxies)
+	}
+
+	// The value must reach auth.Config — the struct the authenticator is built from — not stop in
+	// the config struct, which is the exact shape the bug had.
+	acfg, err := cfg.authConfig("both", "none", auth.NewMemoryTokenStore(), testLogger())
+	if err != nil {
+		t.Fatalf("authConfig: %v", err)
+	}
+	if len(acfg.TrustedProxies) != 1 || acfg.TrustedProxies[0] != "10.10.111.128/25" {
+		t.Errorf("authConfig().TrustedProxies = %v, want the file's set", acfg.TrustedProxies)
+	}
+
+	// The env form: a comma-separated list, one name in §8.1's table, and the spacing of a hand-
+	// typed value is not data.
+	t.Setenv("CMXW_AUTH_TRUSTED_PROXIES", " 192.0.2.0/24 ,10.0.0.1/32, ")
+	applyEnv(&cfg)
+	if len(cfg.Auth.TrustedProxies) != 2 ||
+		cfg.Auth.TrustedProxies[0] != "192.0.2.0/24" || cfg.Auth.TrustedProxies[1] != "10.0.0.1/32" {
+		t.Errorf("CMXW_AUTH_TRUSTED_PROXIES = %v, want [192.0.2.0/24 10.0.0.1/32]", cfg.Auth.TrustedProxies)
+	}
+
+	// And the default: no proxies. The safe built-in — never trust the header — which is also the
+	// state every pre-WP41 deploy silently ran on.
+	if def := defaultConfig(); len(def.Auth.TrustedProxies) != 0 {
+		t.Errorf("defaultConfig().Auth.TrustedProxies = %v, want the empty set", def.Auth.TrustedProxies)
+	}
+}

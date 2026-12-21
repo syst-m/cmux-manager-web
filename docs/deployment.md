@@ -894,11 +894,15 @@ Env names are `CMXW_` + the upper-snake path of the key, with `_` replacing `.`:
 |---|---|
 | `listen.http` | `CMXW_LISTEN_HTTP` |
 | `auth.mode` | `CMXW_AUTH_MODE` |
+| `auth.trusted_proxies` | `CMXW_AUTH_TRUSTED_PROXIES` |
 | `auth.oidc.issuer` | `CMXW_AUTH_OIDC_ISSUER` |
 | `kube.namespace` | `CMXW_KUBE_NAMESPACE` |
 | `prometheus.base_url` | `CMXW_PROMETHEUS_BASE_URL` |
 | `log.level` | `CMXW_LOG_LEVEL` |
 | `lease.ttl` | `CMXW_LEASE_TTL` |
+
+A list-valued key (`auth.trusted_proxies`) takes its env form as the comma-separated list:
+`CMXW_AUTH_TRUSTED_PROXIES="10.10.111.128/25,192.0.2.0/24"`.
 
 ### 8.2 Which key lives where
 
