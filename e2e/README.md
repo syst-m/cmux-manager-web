@@ -19,6 +19,9 @@ e2e/
 ├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope),
 │                            and the single hook that captures the screenshot set
 ├── lib/screenshots.ts       the tracked artifact set: every page at 1440px and 390px, via E2E_SHOTS=1
+├── lib/reap.sh              the leftover reaper (WP47): this checkout's `cmxweb serve` and
+│                            `fake-kube-api.mjs` processes and the `/tmp/cmxweb-e2e.*` dirs whose
+│                            recorded pid is gone — see "Leaked servers"
 ├── artifacts/*.png          those images, committed (16 routes × 2 viewports)
 ├── node_modules             a symlink → ../web/node_modules, tracked on purpose (see "The symlink")
 └── journeys/01…11.spec.ts   one file per leg of a day in the life

@@ -30,6 +30,10 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp40-api-contract` | `524d7c2` | `f704ab8` |
 | `wp41-handler-residuals` | `28f6323` | `7bf7f6e` |
 | `wp43-e2e-logs` | `a0b0b4d` | `4cad0ab` |
+| `wp44-requestid-logs` | `3786c2e` | `05be9dc` |
+| `wp45-web-client` | `a3f2923` | `1c2f6d6` |
+| `wp46-collector-named` | `a09fda8` | `9a364d0` |
+| `wp47-e2e-hygiene` | `9bab654` | `cecbf73` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -99,3 +103,29 @@ committed bundle is byte-identical at 345339 bytes.
 pre-fix test claim was verified by restoring the pre-fix `Logs.tsx` and re-running the suite rather
 than by mutation — `1 failed | 4 passed`, the failure naming `.error-panel[role="alert"]` null on a
 page with content.
+
+## Wave 15
+
+`wp44-requestid-logs` is the only branch here whose recorded tip is not the commit its agent ended
+on. `9e362c9` is theirs; `3786c2e` is the orchestrator's, added at merge, and it exists because of a
+mutation. Their `TestLogLineParsersAgreeOnOneLine` has four rows and every one of them fails the
+first `Cut`, the stamp parse, or the second `Cut` — so none of them ever reaches the
+`stream != "stdout" && stream != "stderr"` clause, and deleting that clause left the whole suite
+green. The row the branch now carries (a valid stamp with the stream token `metrics`) is what makes
+the clause guarded: with it the mutation fails three assertions naming the row, without it nothing
+notices. Their test's own comment claimed the table catches "a mutation inside `parseLogLineParts`
+itself", which was true of the cut and not of the validation. The branch's headline is a correction
+to the wave's own package — the package said "the routing path drops the header", and it doesn't:
+`withRequestID` sits inside `Router.Handler()` and every response through the chain already carried
+`X-Cmxweb-Request-Id`, so the defect was the writers invoked *below* the chain. Their call-site
+table needed a split the merge message records: a naive grep gives 19 `writeJSON(` outside
+`response.go`, 17 of which plus the definition are the `(c *wsConn)` method, not the HTTP helper.
+
+`wp45-web-client`, `wp46-collector-named` and `wp47-e2e-hygiene` are covered by their merge messages
+(`1c2f6d6`, `9a364d0`, `cecbf73`) and by the corrections written into their package files in
+`d478faf`. Two facts are worth carrying past those: `web/dist` stayed a single-owner seam this wave,
+and the proof is `make dist-check` rc=0 on the merged tree — the only check that survives an
+uncommitted merge being misread as drift; and `e2e/lib/reap.sh` now owns every leftover process and
+scratch directory on a checkout, replacing the Makefile's inline `pgrep` loop that could see one of
+the three populations and that two naive `pgrep -fc` invocations from the orchestrator reproduced
+live, each counting its own wrapping shell's argv.

@@ -451,6 +451,13 @@ Named-query wrapper over the Prometheus proxy (§11): `?range=1h&step=60s` retur
 CPU/memory series for the session detail page's sparklines. Same degrade semantics. The generic
 `/query` endpoints are for Grafana-style deep queries.
 
+WP46 pins what the cache underneath this may serve: `named.go` truncates the window's `end` to
+`max(step, RangeTTL)` rather than passing `time.Now()` through, so two reads for the same
+`(name, session, window, step)` inside the TTL are **one** upstream query, and the newest datapoint
+they return is the one sitting on that boundary — up to one `step` behind the present. Before that,
+a caller polling faster than `step` paid a fresh upstream query every time and could not tell a
+cached answer from a fresh one; now it gets the cached answer, which is what the TTL was for.
+
 ### 4.7 Lifecycle actions [v1]
 
 Three mutations, one contract: all `POST`, role **M**+, all support `Idempotency-Key` and
