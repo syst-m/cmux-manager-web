@@ -15,15 +15,33 @@ no schema anywhere in the tree. This project is that backend.
 
 | # | Doc | Read it for | Lines |
 |---|---|---|---|
-| 1 | [**plan.md**](plan.md) | What the problem is, the domain vocabulary, the v1 / v1.1 / v2 cut lines, the risks, the open questions | 302 |
+| 1 | [**plan.md**](plan.md) | What the problem is, the domain vocabulary, the v1 / v1.1 / v2 cut lines, the risks, the open questions | 419 |
 | 2 | [**architecture.md**](architecture.md) | The stack and *why it was inherited rather than chosen*, the lease service, exposure | 287 |
-| 3 | [**data-flow.md**](data-flow.md) | Informers, the WebSocket fan-out, and the table that says where every visible field comes from | 309 |
-| 4 | [**ux.md**](ux.md) | Information architecture, screen inventory, ASCII wireframes, interaction patterns, responsive rules | 340 |
-| 5 | [**design.md**](design.md) | The design tokens the mockups are built from, and the validated palette | 290 |
-| 6 | [**api.md**](api.md) | The wire contract: 38 endpoints, error envelope, WS frame vocabulary, secrets policy | 826 |
-| 7 | [**deployment.md**](deployment.md) | Dockerfile, Makefile, CI, every manifest, the kaniko path from inside the pod, runbook | 1320 |
-| 8 | [**observability.md**](observability.md) | Self-metrics, the ServiceMonitor, Grafana panels, alerting | 675 |
-| — | [**mockups/**](mockups/) | The look and feel, as static HTML — open [`mockups/index.html`](mockups/index.html) | 6 files |
+| 3 | [**data-flow.md**](data-flow.md) | Informers, the WebSocket fan-out, and the table that says where every visible field comes from | 313 |
+| 4 | [**ux.md**](ux.md) | Information architecture, screen inventory, ASCII wireframes, interaction patterns, responsive rules | 358 |
+| 5 | [**design.md**](design.md) | The design tokens the mockups are built from, and the validated palette | 382 |
+| 6 | [**api.md**](api.md) | The wire contract: 38 endpoints, error envelope, WS frame vocabulary, secrets policy | 1004 |
+| 7 | [**deployment.md**](deployment.md) | Dockerfile, Makefile, CI, every manifest, the kaniko path from inside the pod, runbook | 1384 |
+| 8 | [**observability.md**](observability.md) | Self-metrics, the ServiceMonitor, Grafana panels, alerting | 677 |
+| — | [**mockups/**](mockups/) | The look and feel, as static HTML — open [`mockups/index.html`](mockups/index.html) | 15 files |
+| — | [**FOLLOW-UPS.md**](FOLLOW-UPS.md) | The register: every finding a wave was not allowed to fix, each entry citing the `file:line` that pointed at it | — |
+
+**About the `Lines` column.** Every value above was measured with **`wc -l`** in the WP54 checkout
+(`main` @ `fbd6dbe`), and all nine rows use that one tool. `wc -l` and a Python `splitlines()` count
+differ by one on the three files with no trailing newline — `api.md`, `deployment.md` and
+`observability.md` — so mixing the two produces a column no reader can reproduce. `FOLLOW-UPS.md`
+carries no number by choice: a self-count moves every time the register grows.
+
+Seven of the eight rows were wrong before WP54. `plan.md` read 302 against an actual 419, and it was
+stale *because of this repo's own recent work* — WP48 and WP53 both edited that file and neither
+touched the index that counts its lines. That is the mechanism rather than an oversight: nothing in
+the gate ties the column to the file, so the column only moves when someone remembers. `architecture.md`
+was the one correct row.
+
+The `mockups/**` row's count was wrong the same way — it read "6 files" while the directory holds
+fifteen `.html` files. It is corrected here because it is a value in this column; the per-file table
+further down still lists eight of them and is a mockups inventory rather than a line count, so WP54
+re-derived the count and left that table alone.
 
 If you only read two, read **plan** and **ux**.
 

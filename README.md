@@ -79,7 +79,7 @@ docs/                the design set
 ## The docs
 
 `docs/` is the project's design set — plan, architecture, data flow, UX, design system, API
-contract, deployment, observability, and the static mockups. **Start with
+contract, deployment, observability, the static mockups, and the follow-ups register. **Start with
 [docs/README.md](docs/README.md)**; it carries the full reading order. The short version:
 
 | Read first | For |
@@ -91,6 +91,11 @@ contract, deployment, observability, and the static mockups. **Start with
 | [docs/api.md](docs/api.md) | the wire contract |
 | [docs/deployment.md](docs/deployment.md) | Dockerfile, Makefile, CI, every manifest, the runbook |
 | [docs/observability.md](docs/observability.md) | self-metrics, alerts, Grafana |
+| [docs/FOLLOW-UPS.md](docs/FOLLOW-UPS.md) | the register of findings a wave was not allowed to fix — every entry cites the `file:line` that pointed at it |
+
+`FOLLOW-UPS.md` was the missing half of the process until wave 18: twenty-six wave packages
+instruct their agent to record findings there and nineteen Go files send a reader to it, and the
+document itself had never been written.
 
 ## Status
 
