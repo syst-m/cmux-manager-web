@@ -297,9 +297,116 @@ three `/ws/*` endpoints, named as "finding 1", merged as WP29 and WP35, and `/st
 them on the M4 line. None was ever re-counted against the tree until WP48 did it.
 What still keeps the row open is not route coverage but login: the OIDC half cannot be verified until
 freeidp's client row exists, and the `redirect_base` fix is held until it can be. |
-| **M4** | Terminal + metrics + drift view | **built** — re-derived 2026-12-20 at `4f0909f`, re-checked 2026-12-21 at `05be9dc`; the row said "not started". Terminal: `internal/api/ws.go` (WP29, `GET /api/v1/ws/exec`) with `web/src/components/Terminal.tsx` + `pages/TerminalPage.tsx`, graded by `e2e/journeys/06-terminal.spec.ts`. Metrics: `internal/api/metrics.go` (the `/metrics` exposition) and `handleSessionMetrics` (`GET /api/v1/sessions/{id}/metrics`), rendered as the machine page's sparklines — WP38 replaced the two names the page asked for (`cpu`, `memory`) with the pair the collector allowlist serves (`session_cpu`, `session_memory`) and pinned the pair against `internal/collector/queries.go`, so page and fixture can no longer vouch for each other. Drift: `handleSessionDrift` (`GET /api/v1/sessions/{id}/drift`), its DTO, and its rendering in `MachineDetail.tsx`, `MachineCard.tsx`, `Overview.tsx`, `StatTile.tsx`. Open, from WP29's queue: `Terminal.tsx` sends stdin as text where §13.3 says client→server text means `resize` and stdin is binary; no exec shell/command is specified anywhere (`wsExecCommand = []string{"/bin/sh"}` is WP29's invention); no WebSocket metric in `internal/metrics`. From WP37's, **closed by WP42** (`736e305`, which postdates this row's own re-derive — the row carried a fixed defect as open for eight commits before anyone re-derived it): `instantQuery` no longer stamps `time=RFC3339Nano` on an un-timestamped read, so the 15 s instant TTL is reachable. WP46 (`9a364d0`) closed the range half of the same defect: `named.go`'s `QueryNamedWindow` derives `end` as `time.Now().UTC().Truncate(max(step, c.cfg.RangeTTL))` instead of a raw `time.Now()`, so a named range read reuses its entry inside the TTL rather than minting a nanosecond-unique key per call. The visible cost — the reason WP42 queued it instead of fixing it — is that a sparkline's newest datapoint can sit up to one `step` behind the present. |
-| **M5** | Write path (restart/scale/keys) + audit | **built** — re-derived at `4f0909f`; the row said "not started". Server: `handleSessionRestart`, `handleSessionRollout`, `handleSessionScale`, `handleSessionKeys`, `handleSessionKeysAuthorized` (PUT), `handleSessionHostKeyRegenerate` (sessions.go), `handleSessionSecretReveal`, `handleAudit` (audit.go), `handleUsers` / `handleUserRole` / the three token routes (users.go). SPA: `web/src/api/client.ts` exposes 45 methods and **all 45 have call sites** in `pages/` + `components/` — which retires WP38's hand-forward claim that the users, token, lease and config-history writes "have no SPA call sites yet". The confirm gate is closed on both halves: WP27's server-side `confirm=true` check and WP38's `write()` replaying the confirmed call under the dry-run probe's idempotency key. The audit actor is settled by WP36 (`via: [oidc, local, token, none]` in `api/openapi.yaml` and mirrored in `web/src/api/types.ts`). Still open, from WP31's queue: the RequestID sweep across ~224 responses *(corrected in wave 15: 95 writer call sites on the tree, 4 of them taking no request — see `docs/work-packages/wave15-requestid-logs.md`)*, `session_not_found` vs `not_found`, `Retry-After` on 429, `X-DryRun` declared in api.md but never set by the Go, `Error.error.required` vs Go's `,omitempty`, and three routes the spec omits. |
-| **M6** | v1.1: leases, config editor, version surface | **built** — re-derived at `4f0909f`; the row said "not started". Leases: `internal/api/leases.go` (`POST` + `GET /api/v1/sessions/{id}/leases`, and `POST /api/v1/leases/{leaseId}`, one handler dispatching issue/action/revoke/rotate) with `issueSessionLease` / `revokeLease` / `rotateLease` / `sessionLeases` all called from the SPA. Config editor: `internal/api/config.go` (env read + PUT, files read + PUT, history, per-revision diff) rendered by `ConfigAndKeys.tsx` — the inline env input PUTs with the `If-Match` taken from `resourceVersion`, the file textarea base64s its content and PUTs with `cfg.etag` — plus `configHistory` and `configHistoryDiff` call sites. Version surface: `internal/api/version.go` and `Settings.tsx`, which also probes `api.query('prometheus_build_info')` — one of M3's two remaining stub rows, whose 501 there is the no-collector branch, so the deployed binary answers it and the test fixture does not. Open from WP28's queue: config PUT bodies are not dto shapes (item 5), the TOML parser dependency (item 11), and `GetSecret`'s missing `ctx` parameter. |
+| **M4** | Terminal + metrics + drift view | **built** — re-derived 2026-12-20 at `4f0909f`,
+re-checked 2026-12-21 at `05be9dc`, re-derived again 2026-12-21 at `98b90b8` (WP53); the row
+said "not started". Terminal: `internal/api/ws.go` (WP29, `GET /api/v1/ws/exec`) with
+`web/src/components/Terminal.tsx` + `pages/TerminalPage.tsx`, graded by
+`e2e/journeys/06-terminal.spec.ts`. Metrics: `internal/api/metrics.go` (the `/metrics`
+exposition) and `handleSessionMetrics` (`GET /api/v1/sessions/{id}/metrics`), rendered as the
+machine page's sparklines — WP38 replaced the two names the page asked for (`cpu`, `memory`)
+with the pair the collector allowlist serves (`session_cpu`, `session_memory`) and pinned the
+pair against `internal/collector/queries.go`, so page and fixture can no longer vouch for each
+other. Drift: `handleSessionDrift` (`GET /api/v1/sessions/{id}/drift`), its DTO, and its
+rendering in `MachineDetail.tsx`, `MachineCard.tsx`, `Overview.tsx`, `StatTile.tsx`. The queue
+this row carried open came from WP29, and WP53 re-derived all three: one is still open. The
+WebSocket metric was closed and never really open: `internal/metrics/exec_sessions.go:7-16`
+registers `cmxweb_exec_sessions` ("In-flight pods/exec WebSockets.") and
+`internal/kube/write.go:377`/`:386` Inc and Delete it around every exec pump — the file was
+generated from the observability §1.2 family table in the WP6 skeleton (`74ba483`) and no
+commit has touched it since, so the row listed the gauge as missing from the day the row was
+written. The stdin item is closed on the server side: `Terminal.tsx:55` sets
+`socket.binaryType = 'arraybuffer'`, `:60` and `:110` send the structured
+`{v:1,type:'resize',cols,rows}` frame as JSON text, and `wsExecInbound` (`ws.go:512-523`)
+counts non-envelope text as stdin — its own docblock names `Terminal.tsx:107`, which never
+changed and still sends keystrokes as text. What survives of the item is the decision its
+docblock filed, which side should change; a terminal no one can type into is gone either way.
+Still open — the only one of the three: no exec shell/command is specified anywhere. `ws.go:135`
+is `var wsExecCommand = []string{"/bin/sh"}`, the docblock at `:130` saying §13.3 is a
+terminal, not a command runner, and neither document names an argv. It is a spec gap, not a
+defect: `docs/api.md` §13.3 and the openapi `ws/exec` parameters must name the command, and
+the Go carries a documented default in the meantime. The wording replaced: "Open, from WP29's
+queue: `Terminal.tsx` sends stdin as text where §13.3 says …; no exec shell/command is
+specified anywhere …; no WebSocket metric in `internal/metrics`" — three items listed, one
+open. From WP37's, **closed by WP42** (`736e305`, which postdates this row's own re-derive —
+the row carried a fixed defect as open for eight commits before anyone re-derived it):
+`instantQuery` no longer stamps `time=RFC3339Nano` on an un-timestamped read, so the 15 s
+instant TTL is reachable. WP46 (`9a364d0`) closed the range half of the same defect:
+`named.go`'s `QueryNamedWindow` derives `end` as `time.Now().UTC().Truncate(max(step,
+c.cfg.RangeTTL))` instead of a raw `time.Now()`, so a named range read reuses its entry
+inside the TTL rather than minting a nanosecond-unique key per call. The visible cost — the
+reason WP42 queued it instead of fixing it — is that a sparkline's newest datapoint can sit
+up to one `step` behind the present. |
+| **M5** | Write path (restart/scale/keys) + audit | **built** — re-derived at `4f0909f`,
+re-derived again 2026-12-21 at `98b90b8` (WP53); the row said "not started". Server:
+`handleSessionRestart`, `handleSessionRollout`, `handleSessionScale`, `handleSessionKeys`,
+`handleSessionKeysAuthorized` (PUT), `handleSessionHostKeyRegenerate` (sessions.go),
+`handleSessionSecretReveal`, `handleAudit` (audit.go), `handleUsers` / `handleUserRole` / the
+three token routes (users.go). SPA: `web/src/api/client.ts` exposes 45 methods and **all 45
+have call sites** in `pages/` + `components/` — which retires WP38's hand-forward claim that
+the users, token, lease and config-history writes "have no SPA call sites yet". The confirm
+gate is closed on both halves: WP27's server-side `confirm=true` check and WP38's `write()`
+replaying the confirmed call under the dry-run probe's idempotency key. The audit actor is
+settled by WP36 (`via: [oidc, local, token, none]` in `api/openapi.yaml` and mirrored in
+`web/src/api/types.ts`). The queue this row carried open came from WP31, and it is not the
+five items the wave-17 package counted: the row itself lists six, and WP53 re-derived all
+six — five close outright, and the sixth closes on the Go side only. `X-DryRun` declared in
+api.md but never set: closed by WP40, the
+setter now the writer's — `internal/api/response.go:77`'s `const HeaderDryRun` and `:85`'s
+`writeDryRun` doing `w.Header().Set(HeaderDryRun, "true")`; the production setter, not the
+`audit_test.go:197` fixture that sets the header by hand. `Retry-After` on 429: closed by
+WP40 — `writeRateLimited` (`response.go:99`) is the one place a 429 is written and it sends
+the header rounded up and never zero (`response_test.go:232`), and `docs/api.md:960` says it
+in its own words: "*Contract vs code, recorded by WP31, closed by WP40.*"
+`Error.error.required` vs Go's `,omitempty`: closed by WP40 — `internal/api/dto/dto.go:31`
+is `Error ErrorDetail json:"error"`, the member always emitted, pinned by the same
+`response_test.go:187` block that covers the other two. Three routes the spec omits: closed
+by WP40 — the header comment at `api/openapi.yaml:22-30` names them (`/`, `/assets/*`,
+`/api/openapi.yaml`) and records the count going 46→49 paths carrying 51 operations. The
+RequestID sweep: open wording on a closed item — *(corrected in wave 15: 95 writer call sites
+on the tree, 4 of them taking no request — see
+`docs/work-packages/wave15-requestid-logs.md`)* — folded out of the queue and into the
+record. `session_not_found` vs `not_found`: closed on the Go side, one wording decision still
+open on the spec side — every 404 in the tree goes through the shared `notFound` helper
+(`response.go:331`), which emits `not_found` on every session route too (`sessions.go:112`,
+`ws.go:349`, `ws.go:561`, `leases.go:41`), while the spec's per-path 404s say
+`session_not_found`; `docs/api.md` §1.3 has carried the divergence — recorded, narrowing
+filed as a follow-up — since wave 11 (`d5ed751`). Five of the six close as defects or
+carry-forwards; the sixth is a wording decision on the spec, not a defect. The wording
+replaced: "Still open, from WP31's queue: the RequestID sweep … and three routes the spec
+omits." |
+| **M6** | v1.1: leases, config editor, version surface | **built** — re-derived at `4f0909f`,
+re-derived again 2026-12-21 at `98b90b8` (WP53); the row said "not started". Leases:
+`internal/api/leases.go` (`POST` + `GET /api/v1/sessions/{id}/leases`, and
+`POST /api/v1/leases/{leaseId}`, one handler dispatching issue/action/revoke/rotate) with
+`issueSessionLease` / `revokeLease` / `rotateLease` / `sessionLeases` all called from the
+SPA. Config editor: `internal/api/config.go` (env read + PUT, files read + PUT, history,
+per-revision diff) rendered by `ConfigAndKeys.tsx` — the inline env input PUTs with the
+`If-Match` taken from `resourceVersion`, the file textarea base64s its content and PUTs with
+`cfg.etag` — plus `configHistory` and `configHistoryDiff` call sites. Version surface:
+`internal/api/version.go` and `Settings.tsx`, which also probes
+`api.query('prometheus_build_info')` — one of M3's two remaining stub rows, whose 501 there
+is the no-collector branch, so the deployed binary answers it and the test fixture does not.
+The queue this row carried open came from WP28, and WP53 re-derived all three: all three are
+closed. `GetSecret`'s missing `ctx` parameter: `internal/kube/cache.go:111` is
+`func (c *Client) GetSecret(ctx context.Context, name string)` — the docblock at `:105-110`
+recording the `context.Background()` under the old nolint as gone, the request context and
+the signal context each supplied by its caller — and `cache_test.go:312` and `:355` exercise
+it. Config PUT bodies not dto shapes: all four PUT routes the spec declares now carry a named
+request shape the Go matches — `putAuthorizedKey` → `AuthorizedKeyRequest`
+(`api/openapi.yaml:2442`) and `dto.AuthorizedKeyRequest` (`sessions.go:616`);
+`putUserRole` → `RoleChangeRequest` (`:2661`) and `dto.RoleChangeRequest` (`users.go:138`);
+`putConfigEnv` → `ConfigEnvWriteRequest` (`:2499`) and the named local `configEnvWriteRequest`
+(`config.go:183`, whose docblock at `:176` cites the operation it mirrors); `putConfigFile` →
+`ConfigFileWriteRequest` (`:2512`) and `configFileWriteRequest` (`config.go:190`) — none of
+the four still answers with a hand-typed body. The TOML parser dependency: resolved by never
+adding one — `go.mod` carries no TOML module (the direct list is client_golang, x/crypto,
+x/net, yaml.v3 and the three k8s modules) because WP28 itself shipped `validateTOMLContent`
+(`config.go:526`), whose docblock at `:518` states the arrangement: a structural check rather
+than a full grammar, the full TOML implementation left in FOLLOW-UPS as a dependency question.
+The dependency is closed; the full-grammar follow-up remains, named as a follow-up rather
+than a defect. The wording replaced: "Open from WP28's queue: config PUT bodies are not dto
+shapes (item 5), the TOML parser dependency (item 11), and `GetSecret`'s missing `ctx`
+parameter." |
 
 **M1 is the gate.** *(Superseded for M2 on 2026-12-18, by your instruction: M2's scaffold was
 started with M1's approval still outstanding, deliberately, accepting that wave 2 may have to
