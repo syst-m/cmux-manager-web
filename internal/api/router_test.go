@@ -4,7 +4,8 @@ package api
 // route-group table, and one file per resource group … the routes must all exist and match
 // api/openapi.yaml's paths." (WP6's quote carried the count "45"; the count lived in comments here
 // and in router.go, quoted back as if live. WP40 fixed the staleness and re-derived it in the
-// spec's own header: 49 paths, 51 operations.)
+// spec's own header; WP61 re-derived it again after adding POST /api/v1/logout: 50 paths, 52
+// operations.)
 //
 // Two properties are checked, and both are the kind that regress silently:
 //
@@ -162,8 +163,8 @@ var specGroupDeviations = map[string]string{
 
 func TestRoutesMatchOpenAPISpec(t *testing.T) {
 	ops, paths := openAPIOperations(t)
-	if len(paths) != 49 {
-		t.Errorf("embedded spec declares %d paths, the contract says 49 (openapi.yaml's header count)",
+	if len(paths) != 50 {
+		t.Errorf("embedded spec declares %d paths, the contract says 50 (openapi.yaml's header count)",
 			len(paths))
 	}
 	table := tableIndex()

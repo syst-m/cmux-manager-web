@@ -51,7 +51,7 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: the 49 paths api/openapi.yaml declares, the SPA shell trio
+// Default returns the v1 table: the 50 paths api/openapi.yaml declares, the SPA shell trio
 // (`/`, `/assets/*`, `/api/openapi.yaml`) among them — WP40 declared all three after the spec
 // covered only the 46 API paths and the table carried three routes the spec did not describe.
 //
@@ -95,6 +95,13 @@ func Default() Table {
 		// GET /api/v1/me is the whoami read (api.md §2.7, index row 39): every authenticated
 		// role passes — a credential always resolves to at least read-only.
 		{Method: http.MethodGet, Path: "/api/v1/me", Group: GroupApp, Role: RoleReadOnly},
+
+		// POST /api/v1/logout is the logout (api.md §2.8, index row 40): the caller's own
+		// session revoked server-side and its cookie expired client-side — SessionStore.Logout,
+		// the combined method. App group, not open: an open logout answers 200 to an
+		// unauthenticated request while revoking nothing. Any authenticated role ends its own
+		// session, so the role floor is read-only.
+		{Method: http.MethodPost, Path: "/api/v1/logout", Group: GroupApp, Role: RoleReadOnly},
 		{Method: http.MethodGet, Path: "/api/v1/version", Group: GroupApp, Role: RoleReadOnly},
 
 		// --- app: sessions -----------------------------------------------------------------

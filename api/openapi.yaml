@@ -19,15 +19,17 @@
 #   §3    x-index-row: the row number in the §3 endpoint index table.
 #   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
 #
-# Counts, re-derived by WP40 after it declared the three routes auth.Default()'s
-# table carried and this file did not (/, /assets/*, /api/openapi.yaml): 49
-# paths carrying 51 operations. Note the three counts this file has been quoted
-# with — path (unique keys under `paths:`: 46 before WP40, 49 after), operation
-# (method entries: 48 before, 51 after), and route pattern (what the mux
-# registers: 50, because :revoke and :rotate collapse into one pattern). The
-# "45 paths" comment internal/api/router.go carried was WP6's count, still true
-# when WP6 wrote it — stale from WP8's /me onward, and quoted after the table
-# had grown to 51 rows.
+# Counts, re-derived by WP61 after it added POST /api/v1/logout (index row 40,
+# §2.8 — the logout the app never had): 50 paths carrying 52 operations.
+# WP40 re-derived them after it declared the three routes auth.Default()'s table
+# carried and this file did not (/, /assets/*, /api/openapi.yaml). Note the
+# three counts this file has been quoted with — path (unique keys under
+# `paths:`: 46 before WP40, 49 after WP40, 50 after WP61), operation (method
+# entries: 48 before WP40, 51 after WP40, 52 after WP61), and route pattern (what
+# the mux registers: 50 through WP40, 51 after WP61's single-verb path, because
+# :revoke and :rotate collapse into one pattern). The "45 paths" comment
+# internal/api/router.go carried was WP6's count, still true when WP6 wrote it —
+# stale from WP8's /me onward, and quoted after the table had grown to 51 rows.
 openapi: 3.1.0
 
 info:
@@ -1883,6 +1885,48 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/User"}
+        "401": {description: No/invalid credentials (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── logout (index row 40) — end the caller's session (§2.8, WP61) ───────────
+  #
+  # The second half of the auth pair: row 39 reads the caller's identity, row 40
+  # ends the session it was issued under. Appended after /api/v1/me rather than
+  # placed beside the auth rows above — the same convention §2.7 records for row
+  # 39 (WP8): appending does not renumber §3's index or the x-index-row
+  # back-pointers. Group app, not open: an open logout answers 200 to an
+  # unauthenticated request while revoking nothing. The handler does both halves
+  # in one call — auth.SessionStore.Logout, the combined method F10 named as
+  # missing — revoking the session server-side and expiring the cookie.
+
+  /api/v1/logout:
+    post:
+      operationId: logout
+      summary: Log out — end the caller's own session.
+      description: >-
+        §2.8. Both halves in one call: the session behind the caller's credential
+        is revoked server-side, and the cmxweb_session cookie is expired in the
+        same response — a captured cookie stops resolving, and the browser drops
+        its own. The body is the ended credential's summary: components.schemas.
+        LoginResult, the schema §2.3's local login answers, not a second
+        logout-only result type. Cookie-authenticated callers send X-Cmxweb: 1
+        (§2.5's CSRF rule); a Bearer caller's logout still succeeds, the revoke
+        a no-op on the empty session id. Index row 40.
+      x-index-row: 40
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Auth]
+      responses:
+        "200":
+          description: The ended credential's summary; the response carries the expired cookie.
+          headers:
+            Set-Cookie:
+              description: cmxweb_session="" — MaxAge -1, epoch expiry (§2.5).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/LoginResult"}
         "401": {description: No/invalid credentials (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
