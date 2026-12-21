@@ -1173,3 +1173,60 @@ func awaitCache(t *testing.T, router *Router, want int) {
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// ——— WP44: §13.2 and §5 render one line the same way ———
+
+// TestLogLineParsersAgreeOnOneLine pins the convergence of the two log-line parsers. The REST tail
+// (sessions.go's parseLogLine) and the WS stream (this file's wsParseLogLine) share one prefix cut
+// — parseLogLineParts — so the same pod's log renders the same over both transports. Before WP44
+// the ws half cut only the timestamp and its `text` still carried the "stdout " token: same log,
+// two renderings, which e2e/journeys/05-logs.spec.ts documented in its own comment. The expectations
+// are written out literally rather than taken from the shared parser, so a mutation inside
+// parseLogLineParts itself fails the table instead of moving both sides with it. The lines are
+// written out rather than taken from a fixture because the client-go fake answers pods/log with
+// unprefixed text, and the case that matters is the prefixed one the real subresource emits.
+//
+// An unparseable line (a log that predates the timestamps flag, a truncated first line) keeps its
+// whole text in both parsers; `ts` differs by design — the ws half stamps the server clock and the
+// REST half leaves it empty — which is the one difference the two entry points keep.
+func TestLogLineParsersAgreeOnOneLine(t *testing.T) {
+	for _, tc := range []struct {
+		name, line string
+		wantText   string
+		wantTs     string
+		wantStream string
+		parsed     bool
+	}{
+		{"stdout line", "2026-12-17T08:59:41Z stdout cmuxd-remote: serving on :2222",
+			"cmuxd-remote: serving on :2222", "2026-12-17T08:59:41Z", "stdout", true},
+		{"stderr line", "2026-12-17T08:59:42Z stderr k3s[1234]: probe failed",
+			"k3s[1234]: probe failed", "2026-12-17T08:59:42Z", "stderr", true},
+		{"line without a prefix", "fake logs", "fake logs", "", "", false},
+		{"truncated prefix", "2026-12-17T08:59:43Z stdout", "2026-12-17T08:59:43Z stdout", "", "", false},
+		{"unparseable stamp", "yesterday 08:59:44Z stdout hello", "yesterday 08:59:44Z stdout hello", "", "", false},
+		// The stream-name whitelist's own row: a valid stamp with a stream token that is neither
+		// stdout nor stderr. Added at merge — the orchestrator's Mutant B (delete the whitelist
+		// clause) survived the original four rows, because every one of them fails the cut or the
+		// stamp before the stream check is reached.
+		{"bogus stream name", "2026-12-17T08:59:45Z metrics hello", "2026-12-17T08:59:45Z metrics hello", "", "", false},
+	} {
+		want := dto.LogLine{Ts: tc.wantTs, Stream: tc.wantStream, Text: tc.wantText}
+		if rest := parseLogLine([]byte(tc.line)); rest != want {
+			t.Errorf("%s: REST rendered %+v, want %+v", tc.name, rest, want)
+		}
+		ws := wsParseLogLine(tc.line, true)
+		if ws.Text != tc.wantText {
+			t.Errorf("%s: WS text = %q, want %q", tc.name, ws.Text, tc.wantText)
+		}
+		if tc.parsed {
+			// The stream is a fact about the line: §13.2's frame example carries "stream": "stderr",
+			// so the ws half reads it from the prefix instead of assuming "stdout".
+			if ws.Stream != tc.wantStream {
+				t.Errorf("%s: WS stream = %q, want %q", tc.name, ws.Stream, tc.wantStream)
+			}
+		} else if ws.Stream != "stdout" {
+			// Nothing to read the stream from: the documented stand-in.
+			t.Errorf("%s: WS stream = %q, want the fallback %q", tc.name, ws.Stream, "stdout")
+		}
+	}
+}

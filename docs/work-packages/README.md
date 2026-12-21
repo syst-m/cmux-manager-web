@@ -309,7 +309,10 @@ recorded in the M5 row of `docs/plan.md`).
 Three structural decisions, all of them the partition rather than the work:
 
 **The RequestID sweep is deferred to wave 15.** WP31's biggest open item is threading the request's
-`RequestID` through ~224 responses. It is mechanical, and it is spread across every handler file —
+`RequestID` through ~224 responses *(corrected in wave 15: the figure was derived, not counted — the
+tree carries 95 writer call sites outside `response.go` and its tests, of which only 4 take no
+request; see [wave15-requestid-logs](wave15-requestid-logs.md))*
+It is mechanical, and it is spread across every handler file —
 which this wave gives to WP41. Doing it in the contract package means editing files a live agent owns;
 doing it in the handler package means the envelope shape gets written by the package that doesn't own
 the schema. So WP40 settles the shape this wave and the sweep follows, once both halves have merged and
@@ -376,9 +379,12 @@ WP41 both edit `internal/api/sessions.go` and `internal/api/router.go`, and with
 `main` the two auto-merged with no conflict, because their edits sit in different regions of both
 files. Merging WP41 first would have left the same work as a conflict to resolve by hand.
 
-**Wave 15 queue, as it now stands:** the RequestID sweep across ~224 responses *(corrected in wave 15:
-counted on the tree it is 22 call sites — 19 `writeJSON` + 3 `writeBody` — because the 50 `WriteErrorf`
-sites already carry the request; see [wave15-requestid-logs](wave15-requestid-logs.md))*;
+**Wave 15 queue, as it now stands:** the RequestID sweep across ~224 responses *(corrected in wave 15,
+twice: counted on the tree it is 95 writer call sites, not ~224 — and only **4** take no request, 1
+`writeJSON` + 3 `writeBody`, because the 50 `WriteErrorf` and the 41 `writeDTO` sites already carry the
+request. The package's first correction — "22, of which 19 `writeJSON`" — had itself miscounted: 18 of
+those 19 were the `(c *wsConn).writeJSON` frame method in `ws.go`, a different function, and the
+`writeDTO` row was missing from its table; see [wave15-requestid-logs](wave15-requestid-logs.md))*;
 `web/src/api/types.ts` + `client.ts` catch-up (WP40 handed forward the exact `client.test.ts` grading
 rows for `?confirm` and the `client.ts:3` count correction, so that half is transcription, not design);
 `named.go:62`'s
@@ -421,7 +427,10 @@ lines; `e2e/playwright.config.ts` and `e2e/fixtures/kube.json` stay with the orc
 
 Four queue premises checked before writing the packages, and two of them did not survive:
 
-- **The RequestID sweep is 22 call sites, not ~224.** `WriteErrorf` (50 sites) already takes the request
+- **The RequestID sweep is 22 call sites, not ~224** *(corrected again in the wave 15 run: the "19
+  `writeJSON`" counted 18 matches of the `(c *wsConn).writeJSON` frame method — a different function
+  that writes WebSocket frames — and the table missed `writeDTO`'s 41 sites, which take the request.
+  The true figure is **4**: 1 `writeJSON` + 3 `writeBody`.)*. `WriteErrorf` (50 sites) already takes the request
   and already emits the id; the gap is the 19 `writeJSON` and 3 `writeBody` sites that take no request at
   all. The queue's figure was an order of magnitude out, and `router_test.go:514` already documents the
   real defect in its own comment.

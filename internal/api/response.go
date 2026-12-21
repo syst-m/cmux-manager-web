@@ -49,6 +49,25 @@ const (
 // collapse), so response headers do not move and the SPA's and the manifests' agreements hold.
 const HeaderRequestID = auth.HeaderRequestID
 
+// setRequestID stamps §1.3.1's correlation header on w — unless something already set it. WP44 moved
+// the stamp out of the individual writers and callers and into this one function: middleware.go's
+// withRequestID sets the header for every response that goes through the full Router.Handler()
+// chain, but a handler invoked directly (a component test calling handleVersion without the chain,
+// or an embedding that mounts the bare mux) never meets the middleware, and there the writer is the
+// only place the id can come from. RequestID(r) reads the id the middleware put on the context,
+// falling back to the header the client supplied — §1.3.1 lets a client supply its own — so the
+// guard never lets the two layers compete: the middleware's value wins and the writer fills the
+// blank. This is the same move WP40 made for X-DryRun in writeDryRun: the header is a property of
+// the writer set, not of whichever handler happened to own the call site.
+func setRequestID(w http.ResponseWriter, r *http.Request) {
+	if w == nil || r == nil {
+		return
+	}
+	if id := RequestID(r); id != "" && w.Header().Get(HeaderRequestID) == "" {
+		w.Header().Set(HeaderRequestID, id)
+	}
+}
+
 // HeaderDryRun marks §1.7's dry-run responses. WP40: the header has been declared in docs/api.md and
 // the schema's per-path headers since the dry-run contract landed, but the three lines that set it
 // lived inline in writeGate's dry-run arm in sessions.go. They now live here, beside the writer they
@@ -60,11 +79,12 @@ const HeaderDryRun = "X-DryRun"
 // writeDryRun writes §1.7's plan response: the body is the dto.DryRunResponse, the header rides on
 // it, and no ETag is minted — a body that describes work not done is not a versioned resource.
 // Cache-Control is set here rather than left to writeBody because writeJSON writes directly; the
-// plan is per-request output, so like writeBody's 200s it is no-store.
-func writeDryRun(w http.ResponseWriter, plan dto.DryRunResponse) error {
+// plan is per-request output, so like writeBody's 200s it is no-store. WP44: it takes the request
+// so writeJSON can stamp §1.3.1's request-id header through it.
+func writeDryRun(w http.ResponseWriter, r *http.Request, plan dto.DryRunResponse) error {
 	w.Header().Set(HeaderDryRun, "true")
 	w.Header().Set("Cache-Control", "no-store")
-	return writeJSON(w, http.StatusOK, plan)
+	return writeJSON(w, r, http.StatusOK, plan)
 }
 
 // HeaderRetryAfter is §14's back-off promise on a 429. It sat in the contract — §14 and the spec's
@@ -89,12 +109,16 @@ func writeRateLimited(w http.ResponseWriter, r *http.Request, retryAfter time.Du
 
 // writeJSON serialises v and writes it with status. The encoder writes straight to w rather than
 // through a buffer so a large list does not cost two allocations, and the returned error is the
-// caller's to log — a failed write to a disconnected client is not a handler failure.
-func writeJSON(w http.ResponseWriter, status int, v any) error {
+// caller's to log — a failed write to a disconnected client is not a handler failure. WP44: it
+// takes the request so setRequestID can put §1.3.1's header on the response — every success
+// response this writer answers used to carry the header only when the global middleware chain
+// happened to run first.
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, v any) error {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return fmt.Errorf("api: encode %T: %w", v, err)
 	}
+	setRequestID(w, r)
 	return writeRaw(w, status, "application/json; charset=utf-8", body)
 }
 
@@ -120,6 +144,7 @@ func writeRaw(w http.ResponseWriter, status int, contentType string, body []byte
 // an asset — so the rule is one implementation rather than one per endpoint, which is how §12.3's
 // "ETag over the redacted projection" is inherited instead of re-derived 46 times.
 func writeBody(w http.ResponseWriter, r *http.Request, status int, contentType string, body []byte) error {
+	setRequestID(w, r) // before the 304 arm: §1.3.1 says a 304 carries the header too
 	tag := weakETag(body)
 	if r != nil && matchETag(r, tag) {
 		// A bare 304: no body, and the headers the matching client already has stay valid.
@@ -231,12 +256,11 @@ func WriteError(w http.ResponseWriter, r *http.Request, status int, code, messag
 	body.Error.Message = message
 	body.Error.RequestID = requestID
 	body.Error.Details = details
-	// The header and the body carry the same id: the header lets a successful response be
-	// correlated too, the body is what the SPA reads (§1.3).
-	if w != nil && r != nil && w.Header().Get(HeaderRequestID) == "" {
-		w.Header().Set(HeaderRequestID, requestID)
-	}
-	_ = writeJSON(w, status, body)
+	// The header and the body carry the same id: the body is what the SPA reads (§1.3), and the
+	// header is what correlates a call the server did not reject. WP44 moved the header stamp out
+	// of here and into setRequestID, which writeJSON now calls — the envelope stops being the one
+	// writer that knew how to set it.
+	_ = writeJSON(w, r, status, body)
 }
 
 // internalErrorLog is the F-10 sink: WriteAuthError's 500 branch keeps the full error text here,
