@@ -574,7 +574,49 @@ wave 17, both verified against the tree:
 Both are docs-only and neither collides with `wp49-palette-leg`, so the package runs in parallel
 with it. The `redirect_base` OIDC fix stays blocked on freeidp's client row, as waves 16 and 17
 left it, and G1's fixture + journey legs and G4's login-form leg still wait on WP49's ownership of
-`e2e/journeys/**`.
+`e2e/journeys/**` — which resolved on `46d35b2`, and both legs are WP55 below.
+
+## Wave 19 packages
+
+Two packages. `main` @ `8805b83`, with waves 16, 17 and 18 merged and no live branch — the first
+wave this session has cut with a clean branch table, which is worth stating because every prior
+wave's packages had to write around a live `e2e/journeys/**` owner.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave19-e2e-legs](wave19-e2e-legs.md) | `e2e/fixtures/kube.json`, `e2e/lib/fixtures.ts`, `e2e/journeys/**`, `docs/testing/matrix.md`, `README.md`'s test-count sentence | standard |
+| [wave19-oidc-placeholder](wave19-oidc-placeholder.md) | `internal/auth/oidc.go`, `internal/auth/oidc_test.go`, `docs/FOLLOW-UPS.md`'s F22 entry | standard |
+
+Three structural decisions:
+
+**The two e2e residuals are one package, not two.** G1's fixture + journey legs and G4's login-form
+leg are separate gaps in the matrix and separate bodies of work, but both live in `e2e/journeys/**`
+and both change the Playwright test count. Two agents in one directory from one base produce two
+merges whose counts disagree with each other, and the count is the one number `matrix.md` and
+`README.md:103` both publish — so it gets one owner per wave, which makes the wave two packages
+rather than three.
+
+**The auth fix is the second package because it is the only other known-open defect, and it is
+disjoint by construction.** `internal/auth/oidc.go`'s `!= ""` guard at `:352` treats the
+`REPLACE-ME` placeholder as a configured client secret, so the deployed app authenticates with
+`Basic cmux-manager-web:REPLACE-ME` — a non-credential presented as a credential — and that is the
+reason freeidp cannot register the client as `public` + `none`. The decision-log row above already
+chose the shape (*"send the secret iff one is configured… it is why the change is not a one-line
+`SetBasicAuth`"*), so this package implements a settled decision rather than opening an argument. It
+shares no file with WP55, in either direction, and the packages name each other's trees in their
+do-not-touch lists.
+
+**F22 is pre-allocated, because the register's numbering is an append-only sequence.** `docs/FOLLOW-UPS.md`
+runs F1–F21 and WP54 owns that numbering; WP56 is told its entry is F22 rather than told to "use the
+next free number", which is the instruction two agents will each satisfy with the same number. The
+`redirect_base` OIDC fix stays out of this wave for the reason waves 16, 17 and 18 gave: it is
+blocked on freeidp having a `cmux-manager-web` client row, which is another session's work. A blocked
+item is queued, not parallelised — and WP56 is the prerequisite that makes that row's `public`/`none`
+option viable at all, so the two are sequenced rather than concurrent.
+
+**Ports.** WP55 gets `E2E_PORT=8150`, which since WP50 also claims 8151; WP56 runs no e2e at all
+(Go-only, and `make e2e` would grade a `web/dist` it does not change). Wave 16's single-port
+allocation table is the reason this wave states the pair explicitly instead of the port.
 
 ## Decision log
 
