@@ -121,10 +121,11 @@ interface Expectation {
   /** a method that never fetches (a URL builder / a browser navigation) */
   noFetch?: boolean;
   /**
-   * The one write the spec does *not* mark with `X-Cmxweb`: `POST /login/local`
-   * establishes the cookie instead of being authenticated by it, so the CSRF
-   * marker has nothing to defend against (§2.5). The client still sends it —
-   * one unconditional rule for every write is simpler than a per-endpoint list.
+   * A write the spec does *not* mark with `X-Cmxweb`: `POST /login/local`
+   * establishes the cookie instead of being authenticated by it, and `POST
+   * /logout` (WP61 declared neither's parameter) simply omits it. The client
+   * still sends it on both — one unconditional rule for every write is simpler
+   * than a per-endpoint list (§2.5).
    */
   noCsrf?: boolean;
 }
@@ -148,6 +149,10 @@ const EXPECT: Expectation[] = [
   // §2.7, index row 39: whoami. WP8 added `GET /api/v1/me` to openapi.yaml,
   // so the B1 tripwire this row used to assert is gone and the row is normal.
   { method: 'me', verb: 'GET', specPath: '/api/v1/me', path: '/api/v1/me', ts: 'User', idem: false, dry: false, confirm: false },
+  // §2.8, index row 40: the logout. Like login/local it declares no parameters —
+  // not even X-Cmxweb — so noCsrf pins the same omission; the client sends the
+  // marker whatever the spec declares (§2.5's rule is unconditional).
+  { method: 'logout', verb: 'POST', specPath: '/api/v1/logout', path: '/api/v1/logout', ts: 'LoginResult', idem: false, dry: false, confirm: false, noCsrf: true },
   // §3 row 4.
   { method: 'version', verb: 'GET', specPath: '/api/v1/version', path: '/api/v1/version', ts: 'VersionInfo', idem: false, dry: false, confirm: false },
   // §4 rows 5–14.
@@ -207,6 +212,7 @@ const CALLS: Record<keyof typeof api, () => Promise<unknown>> = {
   loginUrl: () => Promise.resolve(api.loginUrl()),
   loginLocal: () => api.loginLocal('sam', 'hunter2'),
   me: () => api.me(),
+  logout: () => api.logout(),
   version: () => api.version(),
   listSessions: () => api.listSessions(),
   getSession: () => api.getSession(S),

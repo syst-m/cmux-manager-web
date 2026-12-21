@@ -11,6 +11,10 @@
  *    (Over·Mach·Attn·You), and an unknown path falls back to Overview.
  *  - **B6**: the live WebSocket actually opens from the shell, and a hello
  *    frame flips the topbar indicator from connecting to live.
+ *  - **WP62**: the topbar sign-out control — the POST it makes, the state clears
+ *    it owes (session anon, machines cold, the live socket and its resume token
+ *    dead), and the two failure arms: a 401 still signs out; anything else is a
+ *    toast and stays signed in.
  *  - the global ⌘K binding and the `cmx-toast` event seam both work without
  *    a page involved.
  */
@@ -18,7 +22,7 @@
 import { act } from 'react';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { App } from './App';
-import { paletteStore, sessionStore } from './state/app';
+import { machinesStore, paletteStore, sessionStore, toastStore } from './state/app';
 import { initials } from './lib/format';
 import * as fx from './test/fixtures';
 import { click, mount, res, resetStores, seedMachines, stubWebSocket, tableWith, text } from './test/harness';
@@ -150,6 +154,75 @@ describe('App', () => {
     const m = mount('/overview', <App />);
     click(q(m.container, '.topbar .search') as HTMLElement);
     expect(paletteStore.get()).toBe(true);
+  });
+
+  it('the topbar Sign out control posts the logout and drops the session to the login screen', async () => {
+    seedMachines([fx.sessionSummary]);
+    const sockets = stubWebSocket();
+    const m = mount('/overview', <App />);
+    // A live session has a resume token — the one the sign-out has to kill with it.
+    sockets[0]!.push({ v: 1, type: 'hello', resumeToken: 'resume-1' });
+    expect(sessionStorage.getItem('cmxweb.ws.resume')).toBe('resume-1');
+
+    const btn = q(m.container, '.topbar-right button.btn') as HTMLElement;
+    expect(text(btn)).toBe('Sign out');
+
+    click(btn);
+    await m.load();
+
+    // The POST the control owes — exactly one, on the logout URL.
+    expect(m.calls.filter((c) => c.method === 'POST' && c.url.split('?')[0] === '/api/v1/logout')).toHaveLength(1);
+
+    // The client-side half: the session anon with the loadSession-style intended
+    // path, the machine store cold again, the resume token gone, and the socket
+    // stopped — a backoff-looping one would have constructed a second here.
+    const here = window.location.pathname + window.location.search;
+    expect(sessionStore.get()).toEqual({ status: 'anon', me: null, intendedPath: here === '/login' ? null : here });
+    expect(machinesStore.get()).toEqual({ status: 'loading', items: [] });
+    expect(sessionStorage.getItem('cmxweb.ws.resume')).toBeNull();
+    expect(sockets).toHaveLength(1);
+
+    // The screen half: the login card replaces the shell.
+    expect(q(m.container, '.login-card')).toBeTruthy();
+    expect(q(m.container, '.app')).toBeNull();
+  });
+
+  it('a failed logout that is not a 401 is a report, not a sign-out', async () => {
+    const m = mount(
+      '/overview',
+      <App />,
+      tableWith({ 'POST /api/v1/logout': res({ error: { code: 'internal', message: 'the session store blinked', requestId: 'r' } }, { status: 500 }) }),
+    );
+    click(q(m.container, '.topbar-right button.btn') as HTMLElement);
+    await m.load();
+
+    // The server never answered, so the session may still be live — the user keeps
+    // it and hears the errorName (§5: the SPA names the failing thing by code).
+    expect(sessionStore.get().status).toBe('authed');
+    expect(q(m.container, '.login-card')).toBeNull();
+    expect(text(q(m.container, '.toast.toast-error') as HTMLElement)).toContain('internal');
+
+    // And don't leak it: the queue holds 5s, `resetStores` does not clear it, and
+    // the next test asserts the first `.toast-error` row it finds.
+    toastStore.set([]);
+  });
+
+  it('a 401 on the logout itself still signs out: the session was already dead', async () => {
+    seedMachines([fx.sessionSummary]);
+    const m = mount(
+      '/overview',
+      <App />,
+      tableWith({ 'POST /api/v1/logout': res({ error: { code: 'unauthenticated', message: 'no session', requestId: 'r' } }, { status: 401 }) }),
+    );
+    click(q(m.container, '.topbar-right button.btn') as HTMLElement);
+    await m.load();
+
+    // The idle TTL fired under an open tab: logout answered 401, and the client
+    // clears the corpse rather than keeping a session the server no longer knows.
+    expect(sessionStore.get().status).toBe('anon');
+    expect(machinesStore.get().items).toHaveLength(0);
+    expect(q(m.container, '.login-card')).toBeTruthy();
+    expect(q(m.container, '.app')).toBeNull();
   });
 
   it('a cmx-toast event surfaces in the toast region as an error', () => {

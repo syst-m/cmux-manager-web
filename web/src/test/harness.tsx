@@ -75,6 +75,7 @@ export const routes: RouteTable = {
   'GET /api/v1/readyz': fx.health,
   'GET /metrics': textRes('# TYPE up gauge\nup 1\n'),
   'POST /api/v1/login/local': fx.loginResult,
+  'POST /api/v1/logout': fx.loginResult,
   'GET /api/v1/me': fx.user,
   'GET /api/v1/version': fx.version,
   'GET /api/v1/sessions': fx.sessionList,
