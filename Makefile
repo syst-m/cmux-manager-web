@@ -102,7 +102,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check web typecheck dist-check palette-check first-paint-check e2e \
+        licenses licenses-check doc-copies-check web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
@@ -161,7 +161,9 @@ vet:
 	go vet ./...
 
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
-lint: fmt vet lint-go openapi-check sha-check licenses-check
+## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
+## doc-copies-check grades manifests→docs, and lint now runs both halves)
+lint: fmt vet lint-go openapi-check sha-check licenses-check doc-copies-check
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -224,6 +226,17 @@ openapi:
 ## missing operationIds. scripts/check-openapi.py; `make lint` and the CI lint job call it.
 openapi-check:
 	python3 scripts/check-openapi.py
+
+## doc-copies-check: docs/deployment.md's embedded manifest blocks are verbatim copies of
+## the rendered deploy/plain-yaml/*.yaml. Each ```yaml block is compared **as parsed YAML**
+## against the manifest it attributes to by the (kind, metadata.name) of its documents — so
+## comments and whitespace drift freely and any value difference fails. Blocks carrying no
+## manifest documents are snippets and need a `<!-- cmxweb:snippet -->` marker above the
+## fence; unattributable or unmarked blocks are reported, never skipped.
+## scripts/check-doc-copies.py; `make lint` calls it. render-check owns the other half of
+## the triangle (templates→manifests); this owns manifests→docs.
+doc-copies-check:
+	python3 scripts/check-doc-copies.py
 
 # ---- web ------------------------------------------------------------------------
 

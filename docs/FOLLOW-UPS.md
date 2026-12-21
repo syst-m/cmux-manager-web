@@ -576,10 +576,11 @@ on the day it was written.
 
 ## 7 · The docs/rendered-artefact pair
 
-The three entries below are wave 22's own findings, recorded under the wave-22 package's
-pre-allocated numbers. They are grouped here rather than slotted into sections 1–5 because all
-three are about the seam between the prose and the artefact the prose describes — the pair F1, F2
-and F8 were found in.
+The first three entries below are wave 22's own findings, recorded under the wave-22 package's
+pre-allocated numbers; wave 23 appended F43–F45 (WP68) under the numbers its own package
+pre-allocated. They are grouped here rather than slotted into sections 1–5 because they are all
+about the seam between the prose and the artefact the prose describes — the pair F1, F2 and F8
+were found in.
 
 ### F31 — the `prometheus.cache` schema split is deferred
 
@@ -617,7 +618,16 @@ wave's first decision.
 > is a subset of this inventory, and the premise that fixing those two makes the bytes agree is
 > false.
 
-**Status: Open.** Scoping the wave-23 gate is the follow-up; the inventory above is the entry.
+**Status: Closed.** WP68 took the inventory branch of the package's fork: the §6.2–§6.5 blocks were
+rewritten as byte-identical copies of the rendered manifests — which resolved the `&labels` /
+`*labels` anchors, the missing documents and every value in the inventory above at once — and the
+gate arrived with them. `scripts/check-doc-copies.py`, wired into `make lint` as
+`doc-copies-check`, grades manifests→docs by parsed value: indentation, key order and comments are
+the tolerated drift, and any value difference fails by name. No anchor *resolver* was built and
+none is owed: the rewrite removed the anchors the doc carried, and one a future edit reintroduces
+is reported as a named parse failure, not skipped. The inventory's `redirect_base` row now reads
+`https://10.10.111.144` in the doc, matching the template and the manifest. The inventory itself
+missed one class — see F43.
 
 ### F33 — `internal/auth/local.go:23` now cites an api.md that has been corrected
 
@@ -634,6 +644,67 @@ about the current doc.
 **Status: Open.** Same treatment as F2's `client.go:56` comment: `internal/auth` is not this
 package's to edit, so the replacement wording travels in WP64's report for the merge to apply —
 past tense, and kept as the record of the resolution rather than deleted.
+
+### F43 — the §6.4 block shipped the template's `__IMAGE__` placeholder, not the rendered image
+
+F32's inventory was assembled value by value, and it missed the one difference that is not a value
+edit. The §6.4 block's container image read `image: __IMAGE__` — the pre-render text of
+`30-deployment.yaml.tmpl` — while `deploy/plain-yaml/30-deployment.yaml` carried
+`10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:33ab7e3a…`. It is not merely that the
+placeholder survived: the block carried the template's own comment block above the line, through
+*"`__IMAGE__` is the whole image ref (registry/repo@digest) — the contract"* and its warning about
+the pre-e04fbe8 `__IMAGE_DIGEST__` mistake — the template's prose reproduced inside the doc's
+block. A gate that fixed only F32's enumerated values would have shipped red on this one line; it
+is the reason WP68's rewrite made the blocks byte copies rather than edited values. The template
+even predicts the failure mode in its own comment: *"§11.2 states and 30-deployment.yaml.tmpl
+implements"* — the contract was stated three times and honoured twice.
+
+> **Pointed at by** `docs/deployment.md:651` at `5e7b997` — *"image: __IMAGE__"*, with the
+> template's comment reproduced at `:646-650` above it.
+
+**Status: Closed** by WP68's true-copy rewrite: the block is now a byte copy of
+`deploy/plain-yaml/30-deployment.yaml` and carries the digest and `v0.1.3`, verified byte-for-byte
+against the manifest by the gate.
+
+### F44 — the §6.1 label-set snippet pins `v0.1.0`, and the gate exempts it by design
+
+The gate grades manifest *blocks*; the label-set snippet in §6.1 carries no `apiVersion` + `kind`
+document, and after WP68 it is exempt whole-block via its `<!-- cmxweb:snippet -->` marker. Its
+values are therefore graded by nothing, and the snippet says
+`app.kubernetes.io/version: "v0.1.0"` under its own comment *"rendered from VERSION by `make
+render`"* — while every object in `deploy/plain-yaml/` carries `v0.1.3`. The snippet's comment
+asserts the one property the snippet cannot have: it is hand-written, so no render reaches it. The
+four §6.2–§6.5 blocks carry `v0.1.3` correctly — they are copies, and the copy gate grades them —
+which makes the snippet the one version string in the doc a bump does not move.
+
+> **Pointed at by** `docs/deployment.md:395` — *"app.kubernetes.io/version: "v0.1.0"    # rendered
+> from VERSION by `make render`"*.
+
+**Status: Open.** The snippet is the one block WP68 owned but chose not to edit past its marker:
+the true-copy rewrite was licensed to replace *manifest* blocks, and this one is prose. The
+cheaper half, as usual: drop the version line (the §6.2–§6.5 blocks show the rendered label set
+anyway), or make the gate state an expectation per snippet. Left as an entry rather than fixed
+because a value the gate cannot see is exactly the shape a register is for.
+
+### F45 — `40-monitoring.yaml` is embedded nowhere, and nothing grades coverage
+
+`doc-copies-check` grades doc→manifests: every embedded block must be a true copy. It is one-way,
+and one manifest is embedded nowhere. The tree carries five files under `deploy/plain-yaml/`; the
+document quotes four of them, and `deploy/plain-yaml/40-monitoring.yaml` has no block anywhere in
+`docs/deployment.md`. A drift inside it — a changed scrape interval, a renamed alert — fails
+nothing, because the only direction the gate checks is *"does what the doc shows match the
+manifest"*. A manifest the doc never shows is simply absent from the comparison. The mirror
+direction — *"every rendered manifest appears in the doc at least once"* — is the coverage check
+the gate does not have.
+
+> **Pointed at by** the gate's own green-run summary at WP68's hand-off — *"doc-copies-check:
+> 4 block(s) compared against the rendered manifests"* — measured against the five files under
+> `deploy/plain-yaml/`.
+
+**Status: Open.** A future wave that owns `docs/deployment.md` *and* has monitoring prose to write
+can add the reverse direction cheaply: every manifest's `(kind, metadata.name)` set must appear
+across the document's blocks. WP68 owned the doc but owed no monitoring section, and the package
+bounded it to the copied half.
 
 ---
 
