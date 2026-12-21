@@ -522,6 +522,36 @@ This is the M4 row's own documented disease, reproduced at scale: that row alrea
 *"the row carried a fixed defect as open for eight commits before anyone re-derived it"* about
 one item WP42 had fixed. WP48 re-derived M3's row and the matrix and left these three behind.
 
+## Wave 18 packages
+
+One package. `main` @ `5ffec98`, with wave 17 merged and `wp49-palette-leg` still live on
+`e2e/journeys/**`.
+
+| Pkg | Owns | Model |
+|---|---|---|
+| [wave18-follow-ups-doc](wave18-follow-ups-doc.md) | `docs/FOLLOW-UPS.md` (new), `docs/README.md`, `README.md` | standard |
+
+**What it is, and why it is not invented work.** Two defects the orchestrator found while closing
+wave 17, both verified against the tree:
+
+- **`FOLLOW-UPS` has never existed.** Twelve wave package files instruct their agent to record
+  findings in `FOLLOW-UPS`, and four Go docblocks send a reader there
+  (`cmd/cmxweb/config.go:115`, `:420`, `internal/api/login.go:36`, `internal/api/sessions.go:1332`)
+  along with `docs/plan.md:405` and `merged-branches.md:71`. `git log --all --diff-filter=A --
+  '*FOLLOW-UPS*'` is empty, and so is the matching `--diff-filter=D` — so it was never created and
+  later deleted; it is a document the process referred to and never wrote. The package creates it
+  and populates it from the citations rather than inventing entries.
+- **`docs/README.md`'s `Lines` column is wrong on seven of eight rows.** Measured with `wc -l` on
+  `5ffec98`: only `architecture.md`'s 287 is correct. `plan.md` reads 302 against an actual 419 —
+  stale *because of* WP48 and WP53, which edited that file and not the index that counts its lines.
+  That is the mechanism: nothing in the gate ties the column to the file, so the column moves only
+  when someone remembers.
+
+Both are docs-only and neither collides with `wp49-palette-leg`, so the package runs in parallel
+with it. The `redirect_base` OIDC fix stays blocked on freeidp's client row, as waves 16 and 17
+left it, and G1's fixture + journey legs and G4's login-form leg still wait on WP49's ownership of
+`e2e/journeys/**`.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
