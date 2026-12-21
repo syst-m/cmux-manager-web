@@ -149,7 +149,11 @@ checks, validation, and diff are performed, then the response says what *would* 
 ```
 
 Dry-run responses set `X-DryRun: true` and are not audited as actions, but a refused-then-granted
-sequence (`428` → replay without the param) is. OQ-3: global or per-endpoint?
+sequence (`428` → replay) is. The confirmation is a third parameter, **`?confirm=true`** — the
+explicit marker the 428's replay carries so the gate does not have to guess at the caller's intent
+(§4.7). It is declared in the spec like `dryRun` — `components.parameters.Confirm`, WP40 — on every
+operation that honours it, and the client sends it uniformly on every write that does. OQ-3: global
+or per-endpoint?
 
 ### 1.8 v1 vs v1.1 marking
 
@@ -174,7 +178,7 @@ header. Open paths here are the declared set, not the complement.
 |---|---|---|---|
 | **open** | `/healthz`, `/readyz`, `/api/v1/healthz`, `/api/v1/readyz` | none | — |
 | **metrics** | `/metrics` | Prometheus scrapes with no token | `--auth-metrics` |
-| **app** | `/` (embedded SPA), `/assets/*`, `/api/v1/**` (except probe mirrors), `/api/v1/ws/**` | cookie session **or** Bearer token | `--auth` |
+| **app** | `/` (embedded SPA), `/assets/*`, `/api/openapi.yaml` (the embedded contract), `/api/v1/**` (except probe mirrors), `/api/v1/ws/**` | cookie session **or** Bearer token | `--auth` |
 
 `--auth` / `--auth-metrics` take `oidc` / `local` / `both` / `off`; unset or invalid is a
 **startup error** — the default must be a real mode, never silently open. The `/api/v1/*` probe
@@ -738,7 +742,15 @@ reachable), reshaped for the SPA: series arrays plus a `degraded` block. The per
 ### 11.2 Allowlist, not a tunnel
 
 The proxy validates `query` against an **allowlist of named queries** plus a structural check
-(promql parse). A naive tunnel re-exposes Prometheus's own API — including its admin surface —
+(promql parse).
+
+The `namespace` and `session` arguments a named query is rendered with are validated before
+substitution. Each must be 1-63 characters of `[A-Za-z0-9._-]`, the Kubernetes label-value
+character set, so an argument carrying a quote, brace or space cannot turn into part of the
+query. There is no leading-character rule: Kubernetes' label-value grammar has none, and `-dev-0`
+is a legal value.
+
+A naive tunnel re-exposes Prometheus's own API — including its admin surface —
 behind a login form. Allowlisted queries are versioned in the spec; the Grafana deep link
 covers "I want my own query".
 
@@ -929,13 +941,16 @@ token gets its own buckets, so a script cannot drain a human's budget and neithe
 drained to hide the other's abuse. Exceeding any limit is 429 `rate_limited` with
 `Retry-After` (§1.3).
 
-> **Contract vs code, recorded by WP31.** `Retry-After` is what the contract promises on a 429 and the
-> handlers do not currently send it — the only 429 the code reaches today is `POST /api/v1/login/local`'s
-> (§2.3), and that path writes the error envelope without the header. The spec is the document at fault
-> here only in the sense that it is right and the code is behind it: a 429 without `Retry-After` tells a
-> client to back off without saying for how long, which is the half of the response the header exists to
-> carry. Filed as a Go fix rather than a spec edit — deleting the promise would be the wrong way to
-> reconcile the two.
+> **Contract vs code, recorded by WP31, closed by WP40.** `Retry-After` is what the contract promises
+> on a 429 and the handlers did not send it — the only 429 the code reaches today is
+> `POST /api/v1/login/local`'s (§2.3), and that path wrote the error envelope without the header. The
+> spec was the document at fault here only in the sense that it is right and the code was behind it: a
+> 429 without `Retry-After` tells a client to back off without saying for how long, which is the half
+> of the response the header exists to carry. Filed as a Go fix rather than a spec edit — deleting the
+> promise would be the wrong way to reconcile the two. **The Go fix shipped (WP40):** the 429 now goes
+> through `writeRateLimited`, and its wait is measured by `auth.LocalUsers.RetryAfter` — the time
+> until the oldest live failure leaves the window, delay-seconds, rounded up, never zero. The other
+> 429 rows in the spec pick up the header when their limiters land.
 
 | Surface | Limit (default) | Why this limit |
 |---|---|---|

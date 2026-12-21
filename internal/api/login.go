@@ -118,7 +118,10 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 	}
 	ip := r.clientIP(req)
 	if !r.deps.Auth.Local.AllowAttempt(body.Username, ip) {
-		WriteErrorf(w, req, http.StatusTooManyRequests, "rate_limited",
+		// WP40: the 429 goes through writeRateLimited so it carries Retry-After (§14 and the
+		// spec's 429 row both promised the header; no Go sent it). The wait is the time until
+		// the oldest live failure leaves the 15-minute window — RetryAfter.
+		writeRateLimited(w, req, r.deps.Auth.Local.RetryAfter(body.Username, ip),
 			"too many failed attempts for this account and address (§14)")
 		return
 	}

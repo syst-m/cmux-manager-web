@@ -288,6 +288,38 @@ func (l *LocalUsers) RecordFailure(username, ip string) {
 	l.attempts[key] = append(l.attempts[key], now)
 }
 
+// RetryAfter returns how long the per-(username, IP) budget stays full: the time until the oldest
+// live failure leaves the AttemptWindow, at which point the budget drops below MaxAttempts and the
+// next attempt is allowed. Zero when no failure is live for the pair (then AllowAttempt would have
+// returned true and the 429 branch never asked). This is the number api.md §14 and the spec's 429
+// row promise through the Retry-After header — WP40: the header was declared in both documents and
+// sent by no Go, and a 429 that cannot answer "when may I retry?" re-promises it per request.
+func (l *LocalUsers) RetryAfter(username, ip string) time.Duration {
+	if l.cfg.AttemptWindow <= 0 {
+		return 0
+	}
+	key := strings.ToLower(username) + "|" + ip
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	now := time.Now().UTC()
+	var oldest time.Time
+	for _, t := range l.attempts[key] {
+		if now.Sub(t) > l.cfg.AttemptWindow {
+			continue
+		}
+		if oldest.IsZero() || t.Before(oldest) {
+			oldest = t
+		}
+	}
+	if oldest.IsZero() {
+		return 0
+	}
+	if wait := l.cfg.AttemptWindow - now.Sub(oldest); wait > 0 {
+		return wait
+	}
+	return 0
+}
+
 // ClearFailures resets the counter after a successful login.
 func (l *LocalUsers) ClearFailures(username, ip string) {
 	l.mu.Lock()

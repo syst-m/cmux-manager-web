@@ -1260,7 +1260,9 @@ func sortSessions(items []dto.SessionSummary, sortKey string) {
 //
 // Everything the fifteen handlers above call that is not a kube read, a collector call or a dto
 // projection. They are grouped at the end of the file rather than beside their callers because several
-// are shared — writeGate by all seven writes, sshFingerprint by the two keys routes and the reveal,
+// are shared — writeGate by the twelve writes that honour ?dryRun (the five session actions below, the
+// two config PUTs, the three lease writes and the two token writes — WP40 added the last two groups),
+// sshFingerprint by the two keys routes and the reveal,
 // sortedKeys by every projection that walks a map — and interleaving them would break the §-ordered
 // reading order the handlers are laid out in.
 
@@ -1350,11 +1352,13 @@ func derefString(s *string) string {
 	return *s
 }
 
-// writeGate is §1.7's write contract in one place, shared by every write this package answers — the five
-// session actions and the two config PUTs. Three branches:
+// writeGate is §1.7's write contract in one place, shared by every write that honours ?dryRun — the
+// five session actions and the two config PUTs in this file, and (WP40) the three lease writes in
+// leases.go and the two token writes in users.go. Three branches:
 //
-//   - ?dryRun=true → answer the plan as a dto.DryRunResponse through writeJSON, so X-DryRun: true rides
-//     and no ETag is minted for a body that describes work not done, and audit it as a dry-run. The audit
+//   - ?dryRun=true → answer the plan as a dto.DryRunResponse through response.go's writeDryRun, so
+//     X-DryRun: true rides and no ETag is minted for a body that describes work not done, and audit
+//     it as a dry-run. The audit
 //     half matters: router.go wraps every write-method route in auditWrite, which commits a generic
 //     routerAuditEvent for any 2xx whose handler staged nothing — so a dry-run that only returned a body
 //     would be recorded as though the action had executed. Staging the event here, with DryRun set, is
@@ -1392,9 +1396,9 @@ func (r *Router) writeGate(w http.ResponseWriter, req *http.Request, plan dto.Dr
 			DryRun:    true,
 			Extra:     map[string]any{"plan": planLines(plan), "confirmRequired": confirmRequired},
 		})
-		w.Header().Set("X-DryRun", "true")
-		w.Header().Set("Cache-Control", "no-store")
-		_ = writeJSON(w, http.StatusOK, plan)
+		// WP40: the header and the write moved to response.go's writeDryRun —
+		// the declaration in docs/api.md now has one Go implementation behind it.
+		_ = writeDryRun(w, plan)
 		return false
 	}
 	if confirmRequired && !strings.EqualFold(req.URL.Query().Get("confirm"), "true") {

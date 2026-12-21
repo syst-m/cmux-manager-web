@@ -257,6 +257,21 @@ func (r *Router) handleUserTokensCreate(w http.ResponseWriter, req *http.Request
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "expiresAt: %v", err)
 		return
 	}
+	// WP40: the gate §9.2's write group was missing. Both token writes declared ?dryRun in
+	// openapi.yaml and then executed unconditionally. Plan built from what the write changes,
+	// same shape as handleUserRole's; confirmRequired false (§4.7/OQ-3 gates only scale and host
+	// keys). It sits after the 404/400 checks, so a plan is only promised for a write that would
+	// otherwise proceed.
+	plan := dto.DryRunResponse{
+		Action:        "auth.token.create",
+		Before:        map[string]any{"owner": owner},
+		After:         map[string]any{"owner": owner, "role": string(role)},
+		SideEffects:   []string{"the account gains an API-token credential; the value is returned exactly once and stored hashed (§2.4)"},
+		Reversibility: "revoking the token removes it — a token is deleted, not deactivated (§9.2)",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
 	raw, err := auth.NewToken()
 	if err != nil {
 		WriteAuthError(w, req, err)
@@ -297,6 +312,16 @@ func (r *Router) handleUserTokenDelete(w http.ResponseWriter, req *http.Request)
 	id := pathParam(req, "tokenId")
 	if _, found := tokenByID(tokens, id); !found {
 		notFound(w, req, "token", id)
+		return
+	}
+	plan := dto.DryRunResponse{
+		Action:        "auth.token.delete",
+		Before:        map[string]any{"tokenId": id, "state": "active"},
+		After:         map[string]any{"tokenId": id, "state": "revoked"},
+		SideEffects:   []string{"the token fails bearer auth on its next request (§2.4)"},
+		Reversibility: "a revoked token cannot be un-revoked; the owner mints a new one",
+	}
+	if !r.writeGate(w, req, plan, false) {
 		return
 	}
 	if err := tokens.Revoke(id); err != nil {

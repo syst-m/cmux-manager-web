@@ -22,7 +22,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 )
 
@@ -179,5 +181,143 @@ func TestWriteAuthErrorKeepsTopologyOutOfThe500Body(t *testing.T) {
 	if body.Error.Message != auth.ErrUnauthenticated.Error() {
 		t.Errorf("401 message = %q, want the pass-through %q",
 			body.Error.Message, auth.ErrUnauthenticated.Error())
+	}
+}
+
+// ——— WP40: the dry-run header, the 429's Retry-After, and the envelope's required members ———
+//
+// Three declarations the two documents carried with no Go behind them. X-DryRun was set inline in
+// writeGate's arm in sessions.go and now belongs to response.go; Retry-After was promised by §14
+// and the spec's 429 row and sent by no 429; and the error envelope's `required: [code, message]`
+// was contradicted by the hand-written struct that tagged all four members ,omitempty. The pins
+// make each property hold; the reasoning lives on the functions themselves and in the WP40 commit.
+
+// TestWriteDryRunCarriesTheHeaderAndMintsNoETag pins the other half of §1.7: the dry-run response
+// carries X-DryRun: true and no-store, and — because a body that describes work not done is not a
+// versioned resource — mints no ETag. writeJSON writes straight through, so the ETag stays absent
+// unless someone "helpfully" routes it through writeBody.
+func TestWriteDryRunCarriesTheHeaderAndMintsNoETag(t *testing.T) {
+	plan := dto.DryRunResponse{
+		DryRun: true,
+		Action: "lease.issue",
+		Before: map[string]any{"session": "sess-wp40"},
+		After:  map[string]any{"session": "sess-wp40", "ttl": "24h"},
+	}
+	rec := httptest.NewRecorder()
+	if err := writeDryRun(rec, plan); err != nil {
+		t.Fatalf("writeDryRun: %v", err)
+	}
+	if rec.Code != http.StatusOK {
+		t.Errorf("status = %d, want 200", rec.Code)
+	}
+	if got := rec.Header().Get("X-DryRun"); got != "true" {
+		t.Errorf("X-DryRun = %q, want %q — the header §1.7 declares rides the plan response", got, "true")
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store (the plan is per-request output)", cc)
+	}
+	if tag := rec.Header().Get("ETag"); tag != "" {
+		t.Errorf("ETag = %q, want none — a dry run is not a versioned resource", tag)
+	}
+	if !strings.Contains(rec.Body.String(), `"dryRun":true`) {
+		t.Errorf("body = %s, want the dto.DryRunResponse with dryRun true", rec.Body.String())
+	}
+}
+
+// TestWriteRateLimitedRoundsUpAndNeverSaysZero pins the §14 back-off promise: Retry-After goes out
+// in delay-seconds, rounded up (a sub-second remainder is exactly when the next attempt fails, so
+// rounding down would promise a retry that is refused), and never sent as 0 — a 429 that says
+// "retry now" says nothing. The zero case is the writer's guard, not the caller's: RetryAfter can
+// return 0 only when no failure is live, which never reaches a 429 branch.
+func TestWriteRateLimitedRoundsUpAndNeverSaysZero(t *testing.T) {
+	cases := []struct {
+		wait time.Duration
+		want string
+	}{
+		{1500 * time.Millisecond, "2"}, // 1.5s rounds up, not down
+		{900 * time.Second, "900"},     // the 15-minute window, whole
+		{900*time.Second + 500*time.Millisecond, "901"},
+		{time.Millisecond, "1"}, // the never-zero guard
+	}
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/v1/login/local", nil)
+		writeRateLimited(rec, r, c.wait, "too many failed attempts")
+		if rec.Code != http.StatusTooManyRequests {
+			t.Errorf("wait %v: status = %d, want 429", c.wait, rec.Code)
+		}
+		if got := rec.Header().Get("Retry-After"); got != c.want {
+			t.Errorf("wait %v: Retry-After = %q, want %q", c.wait, got, c.want)
+		}
+	}
+	// The guard: a zero wait omits the header rather than sending "Retry-After: 0".
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/login/local", nil)
+	writeRateLimited(rec, r, 0, "too many failed attempts")
+	if got := rec.Header().Get("Retry-After"); got != "" {
+		t.Errorf("Retry-After = %q for a zero wait, want the header absent", got)
+	}
+}
+
+// TestTheEnvelopeCarriesBothRequiredMembers pins the schema's `required: [code, message]` through
+// the Go: the components.schemas.Error the spec generates (dto.Error) makes code and message
+// mandatory members, so an SDK generated from the schema receives both even when the message is
+// empty. The hand-written struct the envelope used before WP40 carried ,omitempty on all four and
+// would have dropped `"message":""` off the wire entirely — the one place the two drifted.
+func TestTheEnvelopeCarriesBothRequiredMembers(t *testing.T) {
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	WriteError(rec, r, http.StatusBadRequest, "invalid_request", "", nil)
+
+	var wire map[string]map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &wire); err != nil {
+		t.Fatalf("decode envelope %q: %v", rec.Body.String(), err)
+	}
+	inner, ok := wire["error"]
+	if !ok {
+		t.Fatalf("envelope %q has no error member", rec.Body.String())
+	}
+	if _, ok := inner["code"]; !ok {
+		t.Errorf("envelope %q carries no error.code — a required member missing", rec.Body.String())
+	}
+	msg, ok := inner["message"]
+	if !ok {
+		t.Errorf("envelope %q carries no error.message even when empty — the ,omitempty the "+
+			"hand-written struct carried dropped a required member", rec.Body.String())
+	} else if msg != "" {
+		t.Errorf("error.message = %v, want the empty string the handler passed", msg)
+	}
+	// The control: an empty message must not conjure the optional members. requestId stays absent
+	// with no middleware in the path, and details stays absent with no details passed.
+	if _, ok := inner["details"]; ok {
+		t.Errorf("envelope carries error.details with none passed — the optional member leaked")
+	}
+}
+
+// TestThe429OnTheWireCarriesRetryAfter runs the promise through the real endpoint: five wrong
+// passwords spend the §14 budget, the sixth POST /api/v1/login/local answers 429, and the response
+// carries a Retry-After that is a whole second count within the 15-minute window. This is the pin
+// that a future handler could not satisfy by setting the header only in writeRateLimited's unit
+// tests while the login branch regresses back to a bare WriteErrorf.
+func TestThe429OnTheWireCarriesRetryAfter(t *testing.T) {
+	router, _ := newRouterFixture(t)
+	const body = `{"username":"tester","password":"wrong"}`
+	for i := 1; i <= 5; i++ {
+		rec := doBody(router, http.MethodPost, "/api/v1/login/local", "", body)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("failed attempt %d = %d, want 401: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+	rec := doBody(router, http.MethodPost, "/api/v1/login/local", "", body)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th attempt = %d, want 429", rec.Code)
+	}
+	raw := rec.Header().Get("Retry-After")
+	secs, err := strconv.Atoi(raw)
+	if err != nil {
+		t.Fatalf("Retry-After = %q, want delay-seconds: %v", raw, err)
+	}
+	if secs < 1 || secs > 15*60 {
+		t.Errorf("Retry-After = %d, want 1..900 (the 15-minute window in seconds)", secs)
 	}
 }
