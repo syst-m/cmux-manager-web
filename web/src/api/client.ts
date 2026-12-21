@@ -300,6 +300,14 @@ export const api = {
    * keeps for it is 500/503, never "logged out" again.
    */
   me: () => request<User>('/api/v1/me'),
+  /**
+   * POST /api/v1/logout → LoginResult (the ended credential's summary, §2.3's schema)
+   * §2.8, index row 40 (WP61's endpoint, WP62's caller): ends the caller's own session —
+   * the session row revoked server-side and the cmxweb_session cookie expired in the
+   * same response. The SPA signs out through this; App.tsx's signOut clears the
+   * client-side session state on the answer.
+   */
+  logout: () => request<LoginResult>('/api/v1/logout', { method: 'POST' }),
 
   // ── Meta (row 4) ──────────────────────────────────────────────────────────
   /** GET /api/v1/version → VersionInfo */

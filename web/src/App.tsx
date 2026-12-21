@@ -1,8 +1,9 @@
 /**
- * The app shell: sidebar, top bar with crumbs and the live indicator, content
- * well, mobile tab bar, command palette and the toast region. The shell also
- * owns the three boot obligations — load the session, apply the theme, and
- * open the live WebSocket once — plus the global ⌘K binding.
+ * The app shell: sidebar, top bar with crumbs, the live indicator and the
+ * sign-out control (WP62), content well, mobile tab bar, command palette and
+ * the toast region. The shell also owns the three boot obligations — load the
+ * session, apply the theme, and open the live WebSocket once — plus the global
+ * ⌘K binding.
  */
 
 import { useEffect } from 'react';
@@ -14,6 +15,7 @@ import './styles/charts.css';
 import './styles/components.css';
 import './styles/app.css';
 
+import { api, ApiError, errorName } from './api/client';
 import { crumbsFor, routes } from './routes';
 import {
   attentionItems,
@@ -173,6 +175,47 @@ async function loadOrWait(): Promise<void> {
   else liveClient.start();
 }
 
+/**
+ * WP62: the sign-out the SPA never had. POST /api/v1/logout ends the session
+ * server-side — the session row revoked and the cookie expired in one response —
+ * and what remains is the client-side half, which this clears in the same click:
+ *
+ *   - `sessionStore` → anon: the login screen replaces the shell, and the
+ *     intended path rides along the way loadSession() records it, so signing back
+ *     in lands where the user signed out from.
+ *   - `machinesStore` → cold: the live snapshot belonged to the session that just
+ *     died; the next login's stream re-snapshots from scratch.
+ *   - the live socket stops (it would otherwise reconnect against a dead cookie
+ *     and backoff-loop into 4402), and its resume token dies with the session.
+ *
+ * `liveStore` is not cleared: the indicator unmounts with the shell and the next
+ * connect() sets it. A failed logout that is **not a 401** is a report, not a
+ * sign-out — the server never answered, so the session may still be live, and
+ * the user keeps it and hears the errorName. A 401 means the session was already
+ * gone server-side (e.g. the idle TTL fired under an open tab); the client
+ * clears it anyway.
+ */
+async function signOut(): Promise<void> {
+  try {
+    await api.logout();
+  } catch (e) {
+    if (!(e instanceof ApiError) || e.status !== 401) {
+      toast(errorName(e), 'error');
+      return;
+    }
+  }
+  liveClient.stop();
+  try {
+    // The key live.ts owns (its RESUME_KEY) — meaningless once the session dies.
+    sessionStorage.removeItem('cmxweb.ws.resume');
+  } catch {
+    /* private-mode phone — the socket is stopped either way */
+  }
+  machinesStore.set({ status: 'loading', items: [] });
+  const here = window.location.pathname + window.location.search;
+  sessionStore.set({ status: 'anon', me: null, intendedPath: here === '/login' ? null : here });
+}
+
 // ─── Sidebar ───────────────────────────────────────────────────────────────
 
 function Sidebar({ needs }: { needs: number }) {
@@ -235,6 +278,9 @@ function Topbar({ liveStatus }: { liveStatus: 'connecting' | 'live' | 'reconnect
         <span className="avatar" title={me ? `${me.username} · ${me.role}` : undefined}>
           {initials(me?.username ?? '??')}
         </span>
+        <button className="btn btn-ghost btn-sm" onClick={() => void signOut()}>
+          Sign out
+        </button>
       </div>
     </header>
   );

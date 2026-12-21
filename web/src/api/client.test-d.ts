@@ -94,6 +94,9 @@ export type Declared = {
   // §2.7, index row 39 — the whoami read. The client method predates the spec entry (WP7's
   // B1); WP8 added the spec path, not a new method, so this row is unchanged.
   me: User;
+  // §2.8, index row 40 — the logout (WP61's endpoint, WP62's caller). The body is
+  // §2.3's LoginResult, the ended credential's summary, not a second result type.
+  logout: LoginResult;
   // §4 row 4.
   version: VersionInfo;
   // §4 rows 5–14.
@@ -168,6 +171,7 @@ test('probes, metrics and auth (§2–§3)', () => {
   expectTypeOf(api.loginUrl()).toEqualTypeOf<Declared['loginUrl']>();
   expectTypeOf(api.loginLocal('sam', 'hunter2')).resolves.toEqualTypeOf<Declared['loginLocal']>();
   expectTypeOf(api.me()).resolves.toEqualTypeOf<Declared['me']>();
+  expectTypeOf(api.logout()).resolves.toEqualTypeOf<Declared['logout']>();
   expectTypeOf(api.version()).resolves.toEqualTypeOf<Declared['version']>();
 });
 
