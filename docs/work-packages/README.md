@@ -983,6 +983,15 @@ e2e green is the only proof a shipped config still parses. `web/src` and `web/di
 owner (WP72), so `make web` and `make dist-check` run in WP72's worktree only and `npm ci` is forbidden
 in all three.
 
+**Gated at `87e9013`.** WP73 merged at `c1c69d4` (tip `4221e99`), WP71 at `c0a264c` (tip `cb41bff`),
+WP72 at `c800f81` (tip `b5242c3`), in that order, and the register went in at `87e9013` with all three
+packages' report-only text — 47 entries, 37 Closed, 7 Open, 3 Recorded, re-derived from the headings and
+reconciling with wave 24's 44 / 32 / 9 / 3. Each branch was scope-checked against its own merge-base
+(`d237cb1`) before merging, so the diffs are the owned files and nothing else; the full gate was then run
+once on the merged tree rather than three times on the branches. WP71's work arrived uncommitted and had
+to be committed on its branch before it could be merged — see its merge message and the
+[merged-branch record](merged-branches.md) for what that cost and what it proved.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

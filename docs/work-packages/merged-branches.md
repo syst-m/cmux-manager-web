@@ -51,6 +51,9 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp63-kube-incluster` | `18143aa` | `8af65c3` |
 | `wp64-doc-manifest-sync` | `f89c49f` | `1e327b9` |
 | `wp62-web-logout` | `cd1c06d` | `4b4a576` |
+| `wp71-auth-error-body` | `cb41bff` | `c0a264c` |
+| `wp72-logrow-stream` | `b5242c3` | `c800f81` |
+| `wp73-config-schema-split` | `4221e99` | `c1c69d4` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
@@ -296,6 +299,85 @@ exit 0 (0 issues, now including `doc-copies-check`), `make render-check` exit 0,
 `E2E_PORT=8184` exit 0 twice with **53 passed** both times. Pushed and verified against
 `git ls-remote origin refs/heads/main`. All four branches deleted with their tips recorded above; no
 worktrees remain.
+
+## Wave 25
+
+Three packages, and the fourth candidate deferred rather than squeezed in. Wave 24 left nine open
+findings; three are terminal (F3's TOML grammar, F26 and F27), one is not delegatable (M3's browser
+half), and the actionable set is F51, F37, F49+F50 and F31 — four packages. **F37 went to wave 26** on
+the skill's own rule that the ceiling is orchestrator verification throughput, not agent count, and
+because its fix needs a design decision a brief cannot make for an agent. WP74's brief is already
+written, so the deferral costs the next wave nothing.
+
+**WP71** (tip `cb41bff`, merged `c0a264c`) closed F51 and filed F52. Its work arrived **uncommitted** —
+the branch tip was still the base commit and the change existed only in the working tree, which is the
+failure mode the skill's "never trust the report" step exists to catch: the report was accurate about
+the file list and silent about the commit, and a merge of that branch would have merged nothing. The
+orchestrator committed the diff on the branch and verified the merged result rather than merging the
+claim. The design judgement the brief forced — sentinel vs constructed `*AuthError` — went to
+constructed, and the premise behind it was checked rather than accepted: `auth.go:205` compares
+`ae == ErrCSRF` **by pointer**, so a constructed `AuthError` with a novel Cause still maps to
+401/`unauthenticated` through the type branch. That is what lets the fix add a diagnostic without
+adding a §1.3 row or touching `auth.go`, and it is the part an agent could have gotten wrong silently.
+F52 came out of the brief's own instruction to check the success path for the same property: the 200
+branch decodes with `json.NewDecoder(resp.Body).Decode`, unbounded, where `jwks.go` already reads its
+fetches through a `LimitReader`.
+
+**WP72** (tip `b5242c3`, merged `c800f81`) closed F49 and F50 and filed F53. The brief forced one design
+out of three and forbade implementing two "for coverage"; the agent took the `data-stream` attribute and
+argued the other two away in the component's own docblock, not only in the report — a visible label is a
+fourth column in a row `design.md:299` specifies as three, and folding `stream` into the `.lv` glyph
+would make the left rule mean severity *and* provenance at once. F50's union widening is the part that
+could have broken the build and didn't: the sweep over `web/src` found no exhaustive `switch` and no
+`Record<LogLine['stream'], …>`, so `'stdout' | 'stderr' | ''` breaks nothing and `make typecheck` exits
+0. **F53 is a process finding about this repo's own gate**: the agent's first e2e run failed on its own
+edit — `stream: row.getAttribute('data-stream')` without `await`, a `Promise<string>` assigned to a
+field declared `string | null` — and `make typecheck` did not see it, because `web/tsconfig.json:20`
+includes only `src` and `vite.config.ts`. The repo has `sha-check`, `dist-check` and `doc-copies-check`
+each grading an artefact; the type of `e2e/**` is the artefact none of them grades. It also verified the
+correction the brief carried to WP70's report: two `stream` occurrences in `LogRow.tsx`, not the three
+WP70 counted.
+
+**WP73** (tip `4221e99`, merged `c1c69d4`) closed F31 and filed F54. The package's substance was the
+compat judgement, and the agent argued it rather than inheriting the brief's recommendation:
+additive-with-deprecation, with the hard cut rejected because the repo itself ships the old key (an
+upgraded deploy would either fail on a required-but-absent key or silently drop the operator's 30 s),
+and plain additivity rejected because two permanent spellings of one value is a permanent ambiguity. The
+deprecation warning is what makes the old key a migration rather than a museum piece.
+`TestPrometheusCacheSetsBothTTLs` — WP64's F1 test, the one the split removes the premise of — was
+revised rather than deleted, which is the easy place to cheat: the legacy arm survives intact (30s →
+30s/30s, now also asserting the warning), the unset arm survives, and two arms were added with values
+distinct from each other and from the defaults so a collapse fails by name. **F54** is a genuine find
+inside the package: `config.go`'s docblock argued at `:411-414` that an unset key must stay unset
+*"rather than writing the instant default into the range TTL of every unconfigured deploy"*, and
+`defaultConfig()` at `:173` did exactly that. Latent rather than a field defect, but a comment arguing
+against a behaviour 240 lines below it performed.
+
+**Step 0 corrections that mattered.** `.github/workflows/ci.yml` has `cache:` hits at lines 151 and 204,
+but they are `actions/setup-node` cache settings, not the prometheus key — so ci.yml was never in
+WP73's scope, and taking the register's five-site list at face value would have put a false file in its
+ownership. And F51's register entry and the brief disagreed about the answer (400 + a new §1.3 row, vs
+401 under the existing row); the brief won as the newer text, and the entry now carries an annotation
+saying so rather than a closure that contradicts the prescription above it.
+
+**My mutations were again not the authors'.** For WP71 I shrank the bounded read itself
+(`maxTokenErrorBodyBytes` → `1`) where the author had neutered `isOAuthErrorCode` — the author's
+mutation tests the code-shape check, mine tests the cap, and the test died naming the fallback
+swallowing the value. For WP72 I rendered `data-stream={line.stream || undefined}` where the author had
+rendered a constant — mine tests F50's specific claim that the empty string must be *rendered* and not
+omitted, and it failed `expected null to be ''` in two tests. For WP73 I made the `cache_instant`
+override unconditional (`if instant > 0` → `if true`) where the author had moved the range value into
+the instant field and dropped the legacy fallback — mine tests the *condition* under which a specific key
+applies, and it failed naming `cache: 30s + cache_range: 60s = 0s/1m0s, want 30s/60s`. All three
+grep-confirmed applied before their results were read, and each reverted with `git status` verified
+clean afterwards.
+
+| Gate | On the merged tree |
+|---|---|
+| `go build ./...`, `go vet ./...`, `go test ./... -count=1` | 0, 0, 0 — 12 packages ok |
+| `make -s lint`, `make dist-check` | 0, 0 |
+| `cd web && npm test` | 0 — 293 passed / 38 files (291 + WP72's two new `LogRow` tests) |
+| `make e2e E2E_PORT=8090` | 0 — 53 passed (30.0s), 0 — 53 passed (27.5s) |
 
 ## Wave 24
 
