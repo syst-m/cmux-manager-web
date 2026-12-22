@@ -1539,6 +1539,32 @@ expected set must not be derivable from the found set) and a byte-determinism pr
 has never had. Its hard constraint is that `docs/licenses/` is graded by diff downstream, so the brief
 requires a byte-identity proof against `main` for any refactor of the generator.
 
+It merged as `f9c5647` from PR #12 (head `e6bb13a`) and closes F70's residue (b). The refactor stayed
+inside the constraint: `gen-licenses.py` gains one expression and a docstring line —
+`GO_LICENSES = os.environ.get("CMX_GO_LICENSES") or shutil.which("go-licenses")` — and the byte-identity
+proof was re-run here rather than trusted, because `--check` regenerates and compares against the
+committed files, so `env -u GOROOT python3 scripts/gen-licenses.py --check` printing
+`ok: docs/licenses matches the manifests (3 files)` *is* the proof that the seam generates main's bytes.
+The branch also leaves `docs/licenses/` out of its diff entirely, which is the same claim from the other
+side. Gates on the merged tree: `env -u GOROOT make -s lint` exits 0 with `0 issues.`,
+`coverage-check: e2e/COVERAGE.md is current (44 components).`, and `Ran 4 tests … OK`; `make render-check`
+exits 0; `make scripts-test` exits 0. `web/dist` was correctly not touched — the WP91 brief's one real gap
+was forgetting the bundle is tracked, and this package owns no `web/src` file, so there was no bundle to
+rebuild.
+
+The mutation is deliberately not the author's. WP92's was `EXPECTED_OUTPUTS = tuple(files)` — the F70 bug
+itself. The orchestrator's was `return 1` → `return 0` on the check-failure path, the *warn-instead-of-fail*
+class, and it killed exactly the two check-mode cases with `AssertionError: 0 != 1` while the two write-mode
+cases survived — correct discrimination, since the mutation sits in a path only `--check` walks. Three tree
+contents in the harness were found by real failure and are load-bearing: `go.sum`, `web/embed.go` +
+`web/dist` (`internal/api` imports the `web` package whose `go:embed` makes the tree unresolvable), and the
+root `LICENSE` (go-licenses walks up to find it).
+
+Wave 36 is closed with both packages merged. The register's Open set is now F3 (declined scope, open by
+design), F64 (needs a second fixture user on the shared freeidp — external infra), and F61 (a deferred CSP
+quoting-source question, deferred by WP78 as not separable from its origin-flip finding). Nothing else in
+the register is code work, and the plan's M0–M6 are all closed.
+
 
 ## Decision log
 
