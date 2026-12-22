@@ -181,7 +181,7 @@ jobs:
           go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           rc=0
-          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
             # The push path: the commit-back half. Bounded re-derive loop, same as
             # the web job's — fetch main's live tip, regenerate the audit on that
             # tree, commit it if it moved, lease-push pinned to the fetched tip. No
