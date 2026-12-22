@@ -6,7 +6,8 @@
 #   lint       gofmt -s · go vet · openapi-check · sha-check · licenses-check · golangci-lint
 #   test       go test ./... -count=1 · cover
 #   web        npm ci · typecheck · dist-check · palette-check · Vitest · dist commit-back
-#   e2e        npm ci · pinned playwright install · make e2e (WP23 — closes the gap §4 documented)
+#   e2e        npm ci · pinned playwright install · oidc secret file · make e2e (WP23 — closes the
+#              gap §4 documented; WP84 materializes the secret file so the job can pass without it)
 #   manifests  render-check · rules-check · kustomize
 #   image      buildx multi-arch: OCI tarball on PRs, push to the local registry on main
 #
@@ -229,6 +230,39 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
+
+      # The freeidp client secret file. server.sh refuses to start under E2E_AUTH=oidc when
+      # E2E_OIDC_CLIENT_SECRET_FILE is unreadable, and the repo had no secrets at all — so
+      # the file must be materialized here, on any runner, before `make e2e`. The repo
+      # secret E2E_OIDC_CLIENT_SECRET carries the real value once the user has set it
+      # (`gh secret set E2E_OIDC_CLIENT_SECRET < ~/.secrets-cmux-manager-web-oidc-client-secret`,
+      # the out-of-cluster copy); the app reads the value lazily, so until then this writes
+      # an empty 0600 placeholder and the app starts anyway, and the oidc login journey's
+      # own guard (e2e/journeys/16-oidc-login.spec.ts) skips loudly. Both branches state
+      # the outcome in the step log *and* the job summary — the skip is written in the
+      # output, not merely trusted. Neither branch ever echoes the value.
+      - name: materialize the oidc client secret file
+        env:
+          E2E_OIDC_CLIENT_SECRET: ${{ secrets.E2E_OIDC_CLIENT_SECRET }}
+        run: |
+          f="${E2E_OIDC_CLIENT_SECRET_FILE:-$HOME/.secrets-cmux-manager-web-oidc-client-secret}"
+          umask 077
+          if [ -n "${E2E_OIDC_CLIENT_SECRET}" ]; then
+            printf '%s' "${E2E_OIDC_CLIENT_SECRET}" > "$f"
+            status="written from the repo secret E2E_OIDC_CLIENT_SECRET — the oidc login journey runs for real"
+          else
+            : > "$f"
+            status="EMPTY PLACEHOLDER — repo secret E2E_OIDC_CLIENT_SECRET is not set, so the file exists but carries no value and the oidc login journey skips"
+          fi
+          chmod 600 "$f"
+          echo "$status"
+          {
+            echo "### e2e oidc client secret"
+            echo ""
+            echo "- file: \`$f\` (E2E_OIDC_CLIENT_SECRET_FILE)"
+            echo "- status: $status"
+            echo "- remedy: \`gh secret set E2E_OIDC_CLIENT_SECRET < ~/.secrets-cmux-manager-web-oidc-client-secret\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # The same invocation the Makefile documents and a laptop runs: no duplicated playwright args, so a
       # red run here reproduces with `make e2e` and nothing else.
