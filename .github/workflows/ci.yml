@@ -10,7 +10,8 @@
 #   e2e        npm ci · pinned playwright install · oidc secret file · make e2e (WP23 — closes the
 #              gap §4 documented; WP84 materializes the secret file so the job can pass without it)
 #   manifests  render-check · rules-check · kustomize
-#   image      buildx multi-arch: OCI tarball on PRs, push to the local registry on main
+#   image      buildx multi-arch: OCI tarball on PRs, push to the local registry on main —
+#              behind a reachability probe (WP86), whose skip names itself in the summary
 #
 # The six upstream jobs are independent; `image` needs all six, because the image it
 # builds must be the one whose bundle, lint, tests, e2e journeys, and manifests this commit
@@ -354,12 +355,55 @@ jobs:
         if: github.event_name == 'pull_request'
         run: ls -l /tmp/cmxweb-image.tar
 
-      # The registry speaks plain HTTP on the cluster net. On a self-hosted runner it is
-      # configured once (insecure-registries / containerd registry config); the runner
-      # image here is assumed to be cluster-adjacent — deployment.md §5.1 publishes to it
-      # from CI on every main push.
-      - name: main — build and push
+      # WP86 — the push half, measured. The registry (IMAGE_REPO's host) speaks plain HTTP
+      # on the cluster net. This job runs on GitHub-hosted ubuntu-latest, which is not
+      # cluster-adjacent to an RFC1918 address inside the cluster's network, so the first
+      # time the job actually ran — b0496f1, after WP84 turned web/e2e green and unblocked
+      # it — the buildx push died with `dial tcp 10.10.111.134:5000: i/o timeout` after a
+      # successful build. The old comment here escaped into "on a self-hosted runner it is
+      # configured once" — but the repo has zero self-hosted runners (measured:
+      # `gh api repos/syst-m/cmux-manager-web/actions/runners` → total_count 0, WP84's F68).
+      # The assumption was never true: the job had never published anything from main.
+      #
+      # So the push is gated on a probe, not on a runner repoint: probe `GET /v2/` first
+      # and push only when the registry answers. Same shape the e2e job's secret
+      # materialization uses — name the field (IMAGE_REPO), state the outcome plainly — and
+      # the skip writes the job summary, so a green job that did NOT publish is
+      # distinguishable from one that did. The sequence:
+      #   today         — registry down and/or the net unroutable from GitHub: the push
+      #                   skips, the job is green, and the summary says so by name.
+      #   runner, later — `runs-on: [self-hosted, …]`, one line here and the same line in
+      #                   release.yml: the probe passes on every push and the push becomes
+      #                   real. The gate then changes nothing and nothing needs deleting —
+      #                   it degrades into a no-op instead of blocking the repoint.
+      - name: Probe the registry before the push
+        id: registry
         if: github.event_name != 'pull_request'
+        run: |
+          host_port="${IMAGE_REPO%%/*}"          # 10.10.111.134:5000 — never name the repo's users
+          host="${host_port%%:*}"
+          port="${host_port#*:}"
+          if [ "$port" = "$host_port" ]; then port=80; fi
+          # Any HTTP answer means alive — 200 unauthenticated or 401 with it: this is a
+          # reachability probe, not an auth check. 000 (connection refused, timeout, or a
+          # TLS server answering plain HTTP) means not. Try plain HTTP first (the registry
+          # speaks it — kaniko-build.sh needs --insecure for exactly this), then HTTPS.
+          reachable=no
+          scheme=none
+          for s in http https; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+                      "${s}://${host}:${port}/v2/" || true)"
+            if [ -n "$code" ] && [ "$code" != "000" ]; then
+              reachable=yes
+              scheme="$s (HTTP ${code})"
+              break
+            fi
+          done
+          echo "value=${reachable}" >> "$GITHUB_OUTPUT"
+          echo "registry probe: ${host_port} → reachable=${reachable}, scheme=${scheme}"
+
+      - name: main — build and push
+        if: github.event_name != 'pull_request' && steps.registry.outputs.reachable == 'yes'
         uses: docker/build-push-action@v7
         with:
           platforms: linux/amd64,linux/arm64
@@ -370,3 +414,22 @@ jobs:
           tags: |
             ${{ env.IMAGE_REPO }}:${{ steps.short_sha.outputs.value }}
             ${{ env.IMAGE_REPO }}:dev
+
+      # Reached only when the probe failed: the push half is skipped by design. This is the
+      # step that makes the green job honest — the skip is named in the job summary, not
+      # merely trusted from a log line (the failure mode this repo has been charged with:
+      # a job going green without publishing).
+      - name: main — push skipped (registry unreachable)
+        if: github.event_name != 'pull_request' && steps.registry.outputs.reachable != 'yes'
+        run: |
+          host_port="${IMAGE_REPO%%/*}"
+          status="SKIPPED — nothing was published. The probe found no answer on /v2/ over http or https within 5s: the registry is down and/or the cluster net is not routable from a GitHub-hosted runner."
+          {
+            echo "### image push — skipped"
+            echo ""
+            echo "- registry: \`${host_port}\` (IMAGE_REPO)"
+            echo "- probe: \`GET /v2/\`, http then https, 5s timeout, from a GitHub-hosted ubuntu-latest runner"
+            echo "- status: $status"
+            echo "- consequence: \`${IMAGE_REPO}:${{ steps.short_sha.outputs.value }}\` and \`${IMAGE_REPO}:dev\` are absent from the registry; the job is green because the push is skipped by design, not because it published"
+            echo "- remedy: the kaniko route (\`make push-local TAG=...\`) is unaffected and remains the path every release has used; from CI, the push becomes real the day a self-hosted runner is registered on the cluster net and the \`runs-on\` lines of both ci.yml's image job and release.yml point at it"
+          } >> "$GITHUB_STEP_SUMMARY"
