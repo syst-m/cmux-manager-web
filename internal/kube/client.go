@@ -7,11 +7,13 @@
 // M polls × K types rate-limits the ServiceAccount and makes the first user's page slow for the
 // second one — so even in scaffold form the read path goes through the cache and not the API.
 //
-// One read is the exception, and it is by name: GetSecret fetches the named Secret from the API. It
-// was an informer read until WP32, and its informer was the one the Role's resourceNames rules could
-// never authorise (see Informers). The rule the exception does not break is the one it was written
-// against — a GET per *poll* per *dashboard object*, which is what a read path with no cache turns
-// into thousands of requests.
+// One read is the exception, and it is by name: GetSecret. It was a collection-informer read until
+// WP32 took it out, and its informer was the one the Role's resourceNames rules could never
+// authorise (see Informers); WP74 brought the exception back as a watch, but only one per watched
+// name, field-selector-scoped so the scoped LIST carries the name the rules match (see
+// wireSecretInformers). The rule the exception does not break is the one it was written against —
+// a GET per *poll* per *dashboard object*, which is what a read path with no cache turns into
+// thousands of requests.
 //
 // /readyz answers 503 until every informer reports HasSynced(): a pod that answers 200 with an
 // empty cache shows the user an empty dashboard and looks healthy while lying (data-flow.md §2
@@ -218,7 +220,8 @@ func (c Config) RESTConfig() (*rest.Config, error) {
 // Secrets are absent from the set and from the lister accessors in cache.go. They were a seventh
 // until WP32: the Role grants them through resourceNames rules, a collection LIST has an empty
 // resource name and so matches none of them, and the informer's LIST was Forbidden from the first
-// start — see wireInformers for the full account. Secrets are read by name through GetSecret.
+// start — see wireInformers for the full account. WP74 serves the three watched names from three
+// name-scoped informers beside this struct (secretInformers); GetSecret is the only reader.
 type Informers struct {
 	Pods                   corev1informers.PodInformer
 	Services               corev1informers.ServiceInformer
@@ -270,6 +273,14 @@ type Client struct {
 	clientset kubernetes.Interface
 	factory   informers.SharedInformerFactory
 	informers Informers
+
+	// secretInformers holds one name-scoped Secret informer per name in watchedSecretNames
+	// (informers.go), built beside the factory rather than through it: the factory dedupes one
+	// informer per Go type, and three differently-filtered Secret informers sharing a factory
+	// collapse into one. They are deliberately not in Informers — /readyz keeps the six — so a
+	// Forbidden on the scoped set degrades GetSecret to its by-name GET instead of re-running
+	// WP32's hang. See wireSecretInformers.
+	secretInformers map[string]corev1informers.SecretIndexInformer
 
 	// names maps each informer's Go type onto the resource name used by cmxweb_cache_objects and
 	// the /readyz body, so client-go's WaitForCacheSync result can be reported in the app's own
@@ -348,14 +359,15 @@ func newClientWithExecutor(cfg Config, restCfg *rest.Config, cs kubernetes.Inter
 		return nil, err
 	}
 	c := &Client{
-		cfg:         cfg,
-		restCfg:     restCfg,
-		newExecutor: exec,
-		clientset:   cs,
-		factory:     factory,
-		informers:   inf,
-		names:       names,
-		log:         logx.Named(nil, logx.LoggerKube),
+		cfg:             cfg,
+		restCfg:         restCfg,
+		newExecutor:     exec,
+		clientset:       cs,
+		factory:         factory,
+		informers:       inf,
+		secretInformers: wireSecretInformers(cs, cfg),
+		names:           names,
+		log:             logx.Named(nil, logx.LoggerKube),
 	}
 	// Handlers attach before Start so the very first LIST's deltas are counted; attaching after the
 	// factory runs would miss the initial batch and leave the ETag counter at zero.
@@ -374,8 +386,8 @@ func (c *Client) RESTConfig() *rest.Config { return c.restCfg }
 
 // Clientset exposes the typed client for the write path. Reads go through the cache: a handler that
 // reaches for the clientset to read is the pattern this package exists to prevent. The one read that
-// does reach for it is GetSecret (cache.go) — a by-name GET of one of three Secrets, which is also
-// what the Role grants.
+// does reach for it is GetSecret's fallback (cache.go) — a by-name GET of one of three Secrets, for
+// a name the scoped watch does not cover or has not synced yet.
 func (c *Client) Clientset() kubernetes.Interface { return c.clientset }
 
 // Informers exposes the six informers, and through them their Listers and Indexers.
@@ -399,6 +411,15 @@ func (c *Client) Start(ctx context.Context) error {
 	// StartWithContext does not block, and client-go warns that calling it from a goroutine races
 	// with the wait below — so it runs inline here and the wait follows it in program order.
 	c.factory.StartWithContext(ctx)
+
+	// The scoped Secret informers run beside the factory, not inside it: one goroutine each, and
+	// the wait below does not include them. That exclusion is the graceful-degradation path —
+	// GetSecret answers from the by-name GET until each informer syncs, so a slow or Forbidden
+	// scoped watch delays the cache, never the readiness gate.
+	for _, secretInf := range c.secretInformers {
+		secretInf := secretInf
+		go func() { secretInf.RunWithContext(ctx) }()
+	}
 
 	res := c.factory.WaitForCacheSyncWithContext(ctx)
 	if err := res.AsError(); err != nil {

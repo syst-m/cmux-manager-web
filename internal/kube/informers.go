@@ -6,6 +6,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	appsv1informers "k8s.io/client-go/informers/apps/v1"
 	corev1informers "k8s.io/client-go/informers/core/v1"
@@ -40,8 +41,9 @@ func newFactory(cs kubernetes.Interface, cfg Config) informers.SharedInformerFac
 // collection LIST carries an empty resource name, and a rule that names resourceNames never matches
 // one — so the Secrets LIST was Forbidden and Start() never returned (v0.1.1's pod never became
 // Ready). Removing it rather than widening the Role back to an unscoped secrets list is what F-11
-// was about: a namespace-wide LIST hands the pod's token every Secret in ade-sandbox raw. Secrets
-// are read by name instead — GetSecret (cache.go) is a clientset GET the Role does grant.
+// was about: a namespace-wide LIST hands the pod's token every Secret in ade-sandbox raw. WP74
+// (F37) brought a Secret watch back beside the factory — not through it — as one informer per
+// watched name, scoped by field selector; see wireSecretInformers and GetSecret (cache.go).
 func wireInformers(f informers.SharedInformerFactory) (Informers, map[reflect.Type]string, error) {
 	core := f.Core().V1()
 	apps := f.Apps().V1()
@@ -70,6 +72,44 @@ func wireInformers(f informers.SharedInformerFactory) (Informers, map[reflect.Ty
 		reflect.TypeOf(&appsv1.StatefulSet{}):           "statefulsets",
 	}
 	return inf, names, nil
+}
+
+// watchedSecretNames is the set the Role's two resourceNames rules name — the local-auth Secret
+// (deploy/templates/00-rbac.yaml.tmpl:121-124) and the two SSH keys (:125-128). It is the exact
+// set GetSecret serves from a watch (cache.go); any other name still answers, from the by-name GET
+// the Role also grants. The list lives here rather than in cache.go because the RBAC template's two
+// rules are what it means, and this file already carries the F-11 account those rules are for.
+var watchedSecretNames = []string{
+	"cmux-manager-web-auth",
+	"cmux-ssh-key",
+	"cmux-ssh-host-key",
+}
+
+// wireSecretInformers builds one independent, name-scoped Secret informer per name in
+// watchedSecretNames. This is the shape WP32 said the Role could never authorise, and it can —
+// the premise WP12's package rested on ("a filtered LIST still has an empty name") is false: the
+// apiserver's request-info parser (staging/src/k8s.io/apiserver/pkg/endpoints/request/requestinfo.go,
+// the RequiresExactMatch branch) lifts `metadata.name=X` out of a nameless LIST/WATCH and fills the
+// request's resource Name with X, so a field-selector-scoped LIST carries the name the
+// resourceNames rule matches. It is what the "harmless decoration" list/watch verbs in the RBAC
+// template's comment finally authorise. Three informers because RequiresExactMatch is
+// single-valued: one selector, one name.
+//
+// They are deliberately built with NewTypedFilteredSecretInformer rather than off the factory:
+// the factory dedupes one informer per Go type (InformerFor keys on reflect.Type), so three
+// differently-filtered Secret informers through one factory would collapse into the first
+// requested. Standalone informers are also what keeps a Forbidden on the scoped set from
+// reproducing WP32's hang — they run outside the factory's sync gate (Client.Start), and until
+// each one syncs, GetSecret answers from the GET path. No RBAC edit is needed either way.
+func wireSecretInformers(cs kubernetes.Interface, cfg Config) map[string]corev1informers.SecretIndexInformer {
+	out := make(map[string]corev1informers.SecretIndexInformer, len(watchedSecretNames))
+	for _, name := range watchedSecretNames {
+		// Go 1.22+ loop semantics make the capture safe, and the tweak sets the selector the
+		// RBAC story depends on — it must pin the name into every List and Watch the informer sends.
+		tweak := func(o *metav1.ListOptions) { o.FieldSelector = "metadata.name=" + name }
+		out[name] = corev1informers.NewTypedFilteredSecretInformer(cs, cfg.Namespace, cfg.Resync, nil, tweak)
+	}
+	return out
 }
 
 // validateInformers is the guard against a half-built set: every field must be non-nil, because a
@@ -142,5 +182,6 @@ var (
 	_ corev1informers.ConfigMapInformer             = (corev1informers.ConfigMapInformer)(nil)
 	_ corev1informers.EventInformer                 = (corev1informers.EventInformer)(nil)
 	_ corev1informers.PersistentVolumeClaimInformer = (corev1informers.PersistentVolumeClaimInformer)(nil)
+	_ corev1informers.SecretIndexInformer           = (corev1informers.SecretIndexInformer)(nil)
 	_ appsv1informers.StatefulSetInformer           = (appsv1informers.StatefulSetInformer)(nil)
 )

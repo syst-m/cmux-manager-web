@@ -1,7 +1,8 @@
 package kube
 
-// cache_test.go — the read surface: the six list/get pairs (Secrets has no list and no lister any
-// more — GetSecret reads the API), the ordering that makes their JSON byte-stable, the namespace the
+// cache_test.go — the read surface: the six list/get pairs (Secrets has no list — GetSecret answers
+// the three Role-granted names from their scoped informers and every other name from a by-name
+// GET), the ordering that makes their JSON byte-stable, the namespace the
 // whole set is scoped to, the label set that says which of the namespace's objects are cmux/orca
 // machines, the pod-event field filter, and the two sentinel errors the handlers map to 404.
 //
@@ -26,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -336,47 +338,60 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 	}
 }
 
-// TestGetSecretReadsTheAPIRatherThanTheCache pins the one read in this package that is not an Indexer
-// read.
+// TestGetSecretIsServedFromTheScopedInformersOnceSynced pins the read F37 was about: the one read in
+// this file that was not an Indexer read, which WP74 turned into a watch for the three names the
+// Role grants.
 //
-// GetSecret has been both things at different times: a lister read until WP32, a by-name clientset
-// GET since. A fake clientset answers Get the same way whether or not an informer backs the client, so
-// the obvious test — seed a Secret, assert GetSecret returns it — passes under either implementation
-// and proves nothing. The two sub-tests below instead observe the two things the implementations
-// disagree about:
+// A fake clientset answers a GET the same way whether or not an informer backs the client, so the
+// obvious test — seed a Secret, assert GetSecret returns it — passes under every implementation and
+// proves nothing. The sub-tests instead observe what the implementations disagree about: the fake
+// records what the client actually put on the wire, and a read served by a lister records no action
+// at all, even though both answers return the value.
 //
-//   - on an unstarted client, where no informer has ever LISTed and every Indexer is empty, a
-//     GetSecret that reads the cache misses and one that reads the API finds the object;
-//   - on a started one, the fake records what the client actually sent — a live read leaves a `get`
-//     on secrets behind it, a cache read leaves no action at all, even though both return the value.
-//
-// The second is the load-bearing one: the first would also be satisfied by a read that happened to
-// consult a cache still holding the object.
-func TestGetSecretReadsTheAPIRatherThanTheCache(t *testing.T) {
+//   - on an unstarted client, no informer has ever LISTed and every Indexer is empty, so GetSecret
+//     must fall through to the by-name GET — the pre-WP74 path, kept for cmd/cmxweb's startup read
+//     and for any name outside watchedSecretNames;
+//   - on a started and synced one, a watched name records no GET and still answers with the value —
+//     the hit path F37's count is about;
+//   - an unwatched name on the same started client still records exactly one GET — the fix must not
+//     silently 404 a Secret the three informers do not hold;
+//   - a write through the fake reaches the lister by watch: the value changes with no GET behind it —
+//     the freshness cache.go's docblock claims ("as of the last watch event"), and the ruling on the
+//     audited :reveal read.
+func TestGetSecretIsServedFromTheScopedInformersOnceSynced(t *testing.T) {
 	const (
 		ns    = DefaultNamespace
 		name  = "cmux-manager-web-auth"
 		value = "s3cr3t\n"
 	)
+	// Every sub-test that starts the client seeds the whole watched set, because the sync wait
+	// below reads each name; cmux-anthropic rides along as the unwatched fixture.
+	fixtures := []runtime.Object{
+		secretWithData(ns, name, value),
+		secretWithData(ns, "cmux-ssh-key", "ssh-fixture\n"),
+		secretWithData(ns, "cmux-ssh-host-key", "host-fixture\n"),
+		secretWithData(ns, "cmux-anthropic", "sk-fixture\n"),
+	}
 
-	t.Run("before the informer ever ran", func(t *testing.T) {
+	t.Run("before the informers ever ran", func(t *testing.T) {
 		// newTestClient does not Start: every informer is wired and none has LISTed, so the caches are
-		// empty and only a call that goes to the API can find this Secret.
+		// empty and only the call that goes to the API can find this Secret.
 		client := newTestClient(t, Config{}, secretWithData(ns, name, value))
 
 		secret, err := client.GetSecret(t.Context(), name)
 		if err != nil {
-			t.Fatalf("GetSecret on an unstarted client: %v — a GetSecret that reads the cache misses "+
-				"here, because the informer has never run", err)
+			t.Fatalf("GetSecret on an unstarted client: %v — a GetSecret that reads only the cache "+
+				"misses here, because the informer has never run", err)
 		}
 		assertSecretValue(t, secret, name, value)
 	})
 
-	t.Run("the fake records the GET the read sent", func(t *testing.T) {
-		client, cs := startedTestClient(t, Config{}, secretWithData(ns, name, value))
+	t.Run("a watched name records no GET once its informer syncs", func(t *testing.T) {
+		client, cs := startedTestClient(t, Config{}, fixtures...)
+		waitScopedSecretsSync(t, client, cs)
 
-		// Drop the informers' LIST/WATCH noise first: from here on the only actions the fake records
-		// are the ones GetSecret itself put on the wire.
+		// Drop the wait's noise: from here on the only actions the fake records are the ones
+		// GetSecret itself put on the wire.
 		cs.ClearActions()
 
 		secret, err := client.GetSecret(t.Context(), name)
@@ -385,23 +400,106 @@ func TestGetSecretReadsTheAPIRatherThanTheCache(t *testing.T) {
 		}
 		assertSecretValue(t, secret, name, value)
 
-		gets := []string{}
-		for _, action := range cs.Actions() {
-			get, ok := action.(k8stesting.GetAction)
-			if !ok || action.GetVerb() != "get" {
-				continue
-			}
-			if action.GetResource().Resource != "secrets" {
-				continue
-			}
-			gets = append(gets, get.GetName())
-		}
-		if got := strings.Join(gets, ","); got != name {
-			t.Errorf("GetSecret left %v of `get` actions on secrets, want exactly one named %q — "+
-				"a GetSecret that reads the Indexer sends nothing at all and records no action, "+
-				"which is the stale read WP32 removed", gets, name)
+		if gets := secretGetNames(cs); len(gets) != 0 {
+			t.Errorf("GetSecret of a watched name left %v of `get` actions on secrets, want none — "+
+				"a hit on the scoped informer records nothing at all; a GET here means the watch "+
+				"is never consulted and F37's count is unfixed", gets)
 		}
 	})
+
+	t.Run("a name outside the watched set still falls through to the GET", func(t *testing.T) {
+		client, cs := startedTestClient(t, Config{}, fixtures...)
+		waitScopedSecretsSync(t, client, cs)
+		cs.ClearActions()
+
+		secret, err := client.GetSecret(t.Context(), "cmux-anthropic")
+		if err != nil {
+			t.Fatalf("GetSecret of an unwatched name: %v", err)
+		}
+		assertSecretValue(t, secret, "cmux-anthropic", "sk-fixture\n")
+
+		if got := strings.Join(secretGetNames(cs), ","); got != "cmux-anthropic" {
+			t.Errorf("GetSecret of %q left %q of `get` actions on secrets, want exactly one named "+
+				"\"cmux-anthropic\" — a Secret outside the watched set must still answer, from the "+
+				"by-name GET the Role grants", "cmux-anthropic", got)
+		}
+	})
+
+	t.Run("a write through the API reaches the lister by watch, with no GET behind it", func(t *testing.T) {
+		client, cs := startedTestClient(t, Config{}, fixtures...)
+		waitScopedSecretsSync(t, client, cs)
+
+		updated, err := cs.CoreV1().Secrets(ns).Get(t.Context(), "cmux-ssh-key", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("seed Get of cmux-ssh-key: %v", err)
+		}
+		updated.Data["token"] = []byte("rotated\n")
+		if _, err := cs.CoreV1().Secrets(ns).Update(t.Context(), updated, metav1.UpdateOptions{}); err != nil {
+			t.Fatalf("Update of cmux-ssh-key: %v", err)
+		}
+
+		cs.ClearActions()
+		rotated := false
+		for attempt := 0; attempt < 500 && !rotated; attempt++ {
+			secret, err := client.GetSecret(t.Context(), "cmux-ssh-key")
+			if err != nil && !IsNotFound(err) {
+				t.Fatalf("GetSecret during the freshness wait: %v", err)
+			}
+			if err == nil && string(secret.Data["token"]) == "rotated\n" {
+				rotated = true
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !rotated {
+			t.Fatalf("the freshness wait timed out: GetSecret(%q) never returned %q — the watch "+
+				"never invalidated the lister, or the wrong name's informer answered forever",
+				"cmux-ssh-key", "rotated\n")
+		}
+
+		if gets := secretGetNames(cs); len(gets) != 0 {
+			t.Errorf("the freshness wait left %v of `get` actions on secrets, want none — the new "+
+				"value must arrive by watch; a GET here means the lister never changed", gets)
+		}
+	})
+}
+
+// waitScopedSecretsSync polls GetSecret across every watched name until none of the reads records a
+// GET — the scoped informers' initial LIST/WATCH has landed — so the action-count assertions above
+// measure the hit path and not the pre-sync fallback. Start does not wait for these informers (that
+// exclusion is the graceful-degradation path), so a started test client needs this the way a real
+// pod needs the seconds between readyz and the first drift poll.
+func waitScopedSecretsSync(t *testing.T, client *Client, cs *fake.Clientset) {
+	t.Helper()
+	for attempt := 0; attempt < 100; attempt++ {
+		cs.ClearActions()
+		for _, name := range watchedSecretNames {
+			// An error here is not the measurement: before the sync the name falls through to the
+			// GET — either way the wait just means "not synced yet".
+			_, _ = client.GetSecret(t.Context(), name)
+		}
+		if len(secretGetNames(cs)) == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the scoped Secret informers never synced")
+}
+
+// secretGetNames lists the names of the Secrets the fake clientset recorded `get` actions on — the
+// measurement behind every action-count assertion here: a read served by a lister sent nothing and
+// records nothing.
+func secretGetNames(cs *fake.Clientset) []string {
+	var names []string
+	for _, action := range cs.Actions() {
+		if action.GetVerb() != "get" || action.GetResource().Resource != "secrets" {
+			continue
+		}
+		if get, ok := action.(k8stesting.GetAction); ok {
+			names = append(names, get.GetName())
+		}
+	}
+	return names
 }
 
 // assertSecretValue checks the object GetSecret returned is the named Secret in the managed namespace

@@ -82,24 +82,39 @@ func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
 	return c.configMaps().Get(name)
 }
 
-// GetSecret reads one secret by name straight from the API. It is the one read in this file that is
-// not a cache read, and the only Secret accessor there is: ListSecrets went with it when Secrets left
-// the informer set (WP32).
+// GetSecret reads one secret by name. It is the only Secret accessor in this file: ListSecrets went
+// with it when Secrets left the informer set (WP32), and until WP74 the read itself was the one read
+// here that was not a cache read — a by-name clientset GET on every call, and the per-secret read
+// the drift comparison multiplied by every connection on every poll (F37).
 //
-// It was a lister read until then, and that informer was the one the Role denies. The two
-// resourceNames rules in deploy/templates/00-rbac.yaml.tmpl authorise a GET of one of the three named
-// Secrets; a LIST of the collection carries an empty resource name, which a rule that names
-// resourceNames never matches. So the Secrets informer LISTed Forbidden on every start, Start() never
-// returned, and the pod sat at /readyz 503 with the probe failing — while the old v0.1.0 pod stayed
-// Ready on its already-established watch, which is never re-authorised.
+// The WP74 fix is a watch, not a TTL. The three names the Role's resourceNames rules grant —
+// watchedSecretNames, informers.go — each have their own informer, scoped by the field selector
+// `metadata.name=<name>`. The apiserver's request-info parser lifts that selector's value into the
+// request's resource Name, so each scoped LIST and WATCH is authorised by the very rules that grant
+// the GETs; no namespace-wide LIST is needed, and F-11 stays closed. Until an informer syncs — or
+// for any name outside the set — the read falls through to the by-name GET the Role also grants, so
+// cmd/cmxweb's startup read and the pre-sync window are answered exactly as before.
 //
-// Both real consumers are by name anyway: cmd/cmxweb/main.go reads the local-auth Secret at startup,
-// and internal/api's audited :reveal handler reads one session's key. The collection LIST existed to
-// populate a cache no reader ever queried.
+// What is retained: the three informers hold whole *corev1.Secret objects, and so does every read —
+// GetSecret hands out the object as always. That is not a §12.3 widening. §12.3 governs what leaves
+// the process: callers still reduce the object to a fingerprint and a byte length, and the retained
+// set is the three names the Role already names — the same harvest a container compromise gets from
+// a stolen token — not every Secret the API ever answers. A fingerprint cache would have been the
+// version with the retention argument; the watch is the version without one, because the retention
+// is bounded by the RBAC template, not by a policy this file chose.
 //
-// data-flow.md §2: "Secrets are read but never served raw… the raw bytes never enter the response
-// struct." The caller reduces the object to a fingerprint and a byte length; a handler that
-// serialises a corev1.Secret has leaked every value in it.
+// Freshness: a lister hit answers as of the last watch event, milliseconds behind the API, so the
+// drift fingerprint is no staler than §1.5's ETag already promised ("informer generation +
+// resourceVersion"). Two things the staleness does touch, ruled here so a cache cannot change an
+// audited contract by accident:
+//
+//   - the audited :reveal handler (internal/api, sessions.go) now answers from the watch: a reveal
+//     gives the key as of the last watch event. That is the contract the reveal promised — the
+//     *current* key — to within watch latency, and both the REST route and the ws projection now
+//     read the same view, so the two cannot disagree about a fingerprint;
+//   - PatchSecret's callers discard the returned Secret, so no read-after-write happens inside one
+//     request; the only write→read window is across requests, and it is the watch-latency window
+//     above. An unwatched name never enters it — it GETs every time.
 //
 // The context comes from the caller (WP41 item 8): write.go's convention — a ctx parameter from the
 // HTTP handler — finally holds here too. It used to be built from context.Background() under a
@@ -107,8 +122,27 @@ func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
 // it by name alone and the generated context made contextcheck demand ctx all the way down the call
 // chain. Both callers can now supply one — the request's context in internal/api, the signal
 // context in cmd/cmxweb — and secretReadTimeout caps the caller's context rather than replacing it,
-// so the bound survives and the cancellation reaches the wire.
+// so the bound survives and the cancellation reaches the wire. It bounds the GET fallback only; the
+// lister path is a local read with no wire to cap.
+//
+// The history of the removal this reverses, kept because the F-11 account is the reason the watch
+// is scoped by name rather than by collection: the collection LIST was Forbidden on every start,
+// Start() never returned, and the pod sat at /readyz 503 with the probe failing — while the old
+// v0.1.0 pod stayed Ready on its already-established watch, which is never re-authorised.
 func (c *Client) GetSecret(ctx context.Context, name string) (*corev1.Secret, error) {
+	if informer, ok := c.secretInformers[name]; ok && informer.HasSynced() {
+		// The informer holds exactly one object; a miss means the Secret was deleted after the
+		// last watch event — the same 404 the GET path reports, so both answers wrap ErrNotFound.
+		// The typed lister deep-copies the stored object, exactly as a GET would hand back a fresh
+		// one, so a caller that mutates what it read cannot corrupt the watch's Indexer.
+		secret, err := corev1listers.NewSecretLister(informer.GetIndexer()).
+			Secrets(c.cfg.Namespace).Get(name)
+		if err != nil {
+			return nil, fmt.Errorf("kube: get secret %s: %w", name, ErrNotFound)
+		}
+		return secret, nil
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, secretReadTimeout)
 	defer cancel()
 
