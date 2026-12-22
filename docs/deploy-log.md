@@ -390,6 +390,8 @@ that is a one-line change in WP23's Makefile (§9).
    no browser can log in through OIDC, and `auth.mode: both` is what keeps the deploy usable.
 2. **`Makefile:65` `CMXW_LB_IP ?= 10.10.111.143`** — the address belongs to `svc/pgsi`; the default
    should be `10.10.111.144` (WP23's file).
+   *Corrected 2026-12-22:* the default is now `10.10.111.144`, at `Makefile:86` — the `.143`
+   this item named is gone from the file, so the item is closed and the line number moved.
 3. **`docs/deployment.md` §1.4's `audience: api`** on the projected token is wrong for k3s and for
    upstream kube alike (WP22's file); §6.5's address and `render-manifests.py`'s `DEFAULT_LB_IP` name
    the same `.143` (WP22's file too).
@@ -398,6 +400,11 @@ that is a one-line change in WP23's Makefile (§9).
 5. **The registry volume is at capacity** (`/dev/sda 39.3G/39.3G`, `Err:28`). Two `_uploads` directories
    from this build were removed; the registry needs GC and a capacity plan before the next push with
    `--cache`.
+   *Corrected 2026-12-22:* measured on `local-registry-c9954585b-bfcx4` as
+   `overlay 261168604 KB total, 115416872 used, 132829916 available, 46%` — the volume was
+   grown since WP25 and `Err:28` no longer holds. `/var/lib/registry` is 40.5 GB, which is the
+   figure the original `39.3G` measured; the capacity plan this item asked for turned out to be
+   a filesystem resize rather than a GC pass.
 6. **`make verify` port-forwards `svc/cmxweb`**, which no manifest in this repo creates; the Service is
    `cmux-manager-web` (WP23's target).
 7. **No render input for `admin-token`**: the live Secret carries a minted bearer token
