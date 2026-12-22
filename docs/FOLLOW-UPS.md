@@ -591,6 +591,11 @@ updating it was right and the ownership list is what was wrong. Filed because th
 miss: a hacker-man proof file is a fixture site for the defect it proves, so a package that fixes an
 F-01-family defect has to own the proof as well, or the gate goes red on a file the brief never named.
 
+**Status: Closed**, by WP77 (wave 27), `5e5b3b7` — filed and fixed in the same branch: the proof file
+was added to WP77's owned list before its gate ran, so the second gate run is the one that passed.
+Filed without a status line in `9ab05a6` and given one here, because an entry that does not state its
+state is an entry the next reader has to re-derive.
+
 ## 4 · WebSocket
 
 ### F17 — keystrokes arrive as text frames and the spec puts them on binary
@@ -1238,6 +1243,10 @@ paragraph's own shape is what let it survive — *"Creating the row is blocked o
 path, not on a decision here"* reads as a permanent property when it was always a description of a state
 that would end. Correcting it means dating the claim, not deleting it: the derivation is the value of
 the section, and a reader needs to know which facts were true when.
+
+**Status: Closed**, by the orchestrator, `f69c384` — the same commit that filed it, which rewrote the
+paragraph with its claim dated instead of deleting it. The entry shipped without a status line and has
+one now: with F58 and F60 also closed, every heading in this file states its state.
 
 ## 8 · Stale sites the wave-23 fixes exposed
 
