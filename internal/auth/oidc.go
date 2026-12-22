@@ -463,7 +463,19 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 		return nil, tokenRejectedError(resp.StatusCode, resp.Body)
 	}
 	var tr TokenResponse
-	if err := json.Unmarshal(readBodyCapped(resp.Body, maxTokenSuccessBodyBytes), &tr); err != nil {
+	body, readErr := readBodyCapped(resp.Body, maxTokenSuccessBodyBytes)
+	if err := json.Unmarshal(body, &tr); err != nil {
+		// F56: the read shape decides why a failed answer failed. A body cut on the wire and the
+		// same body cut by the cap used to both surface as `decode: unexpected end of JSON
+		// input`, and the two want different runbooks — a body cut on the wire is the network's
+		// fault, a body at the cap is the peer's. A complete body never reaches here: the
+		// classification runs only on a parse failure.
+		if readErr != nil {
+			return nil, fmt.Errorf("auth: oidc: token exchange: the response body was cut short after %d bytes: %w", len(body), readErr)
+		}
+		if int64(len(body)) == maxTokenSuccessBodyBytes {
+			return nil, fmt.Errorf("auth: oidc: token exchange: the response body was truncated at the %d-byte cap", maxTokenSuccessBodyBytes)
+		}
 		return nil, fmt.Errorf("auth: oidc: token exchange: decode: %w", err)
 	}
 	if tr.AccessToken == "" {
@@ -506,14 +518,19 @@ const maxTokenSuccessBodyBytes = 1 << 20 // 1 MiB
 // bounded the error read in one style and the success read stayed json.Decoder in another, and
 // the unbounded half became a ticket.
 //
-// A read error mid-body is swallowed: the caller receives the truncated bytes and its parse of
-// them fails, which is the correct outcome on both paths — a body past the cap is not an answer —
-// and matches what the error path has always done. The cost is that a capped-truncated body and
-// a wire-truncated body are indistinguishable in the decode message; making the two
-// distinguishable is a separate finding, deliberately not folded in here.
-func readBodyCapped(r io.Reader, limit int64) []byte {
-	body, _ := io.ReadAll(io.LimitReader(r, limit))
-	return body
+// It returns the error io.ReadAll reports alongside the bytes — the shape jwks.go's getJSON has
+// had since the beginning (F56). The read shape is the only signal that separates the three ways
+// a body ends: read whole (err nil), cut at the cap (err nil and len == limit), or cut on the
+// wire (err non-nil). A read that ends exactly at the cap *with* an error is the third case, and
+// err != nil owns it: the error is the fact about the transport and len == limit only the fact
+// about the size — both are true then, but only the error says why the read stopped.
+//
+// Neither caller consults the error on a body that answers: a complete, parseable body is an
+// answer whether the transport grumbled afterwards or not. The error explains a failed answer,
+// never a successful one.
+func readBodyCapped(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit))
+	return body, err
 }
 
 // maxOAuthErrorDescriptionBytes caps the `error_description` surfaced in the error message. §1.3's
@@ -546,17 +563,30 @@ type tokenErrorResponse struct {
 //   - nothing parseable — a non-JSON body, `{}` with no `error` member, or an `error` value that
 //     is not code-shaped (a prose sentence or a number wearing a string): the message falls back
 //     to exactly what the pre-F51 error said, "unexpected status %d", so the lossy case keeps the
-//     old wording and the new wording only ever appears when there is a fact to state;
+//     old wording and the new wording only ever appears when there is a fact to state; under F56
+//     the fallback gains the reason the body is unparseable when the read itself explains it —
+//     the byte count of a body cut short by the wire (with the transport's error) or the cap a
+//     truncated body hit. The settled wording stays the prefix; the truncation is appended;
 //   - a code but no description: the code alone.
 //
-// The body read is capped at maxTokenErrorBodyBytes; a read error mid-body yields whatever was read,
-// which the parse either understands or discards.
+// The body read is capped at maxTokenErrorBodyBytes; when the envelope yields no code, the read
+// error — the one signal that separates a body cut by the cap from one cut on the wire (F56) — is
+// appended to the fallback instead of being swallowed. The classification runs only in the no-code
+// branch: a body that answers is an answer, and the read shape never overrides one.
 func tokenRejectedError(status int, body io.Reader) error {
-	raw := readBodyCapped(body, maxTokenErrorBodyBytes)
+	raw, readErr := readBodyCapped(body, maxTokenErrorBodyBytes)
 	var ter tokenErrorResponse
 	_ = json.Unmarshal(raw, &ter)
 	if !isOAuthErrorCode(ter.Error) {
-		return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: unexpected status %d", status)}
+		cause := fmt.Sprintf("oidc: token exchange: unexpected status %d", status)
+		if readErr != nil {
+			cause = fmt.Sprintf("oidc: token exchange: unexpected status %d: the response body was cut short after %d bytes: %v",
+				status, len(raw), readErr)
+		} else if int64(len(raw)) == maxTokenErrorBodyBytes {
+			cause = fmt.Sprintf("oidc: token exchange: unexpected status %d: the response body was truncated at the %d-byte cap",
+				status, maxTokenErrorBodyBytes)
+		}
+		return &AuthError{Cause: cause}
 	}
 	if ter.ErrorDescription == "" {
 		return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s", ter.Error)}
