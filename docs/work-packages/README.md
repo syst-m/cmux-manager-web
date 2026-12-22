@@ -1565,6 +1565,31 @@ design), F64 (needs a second fixture user on the shared freeidp — external inf
 quoting-source question, deferred by WP78 as not separable from its origin-flip finding). Nothing else in
 the register is code work, and the plan's M0–M6 are all closed.
 
+## Wave 37 packages
+
+One package, and it is the one the register keeps naming without owning.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP93 — the stale host `GOROOT`](wave37-goroot-makefile.md) | F66's class | `Makefile` | `6ee75a0` |
+
+**WP93** is the fix three packages named and none of them could make. This shell exports
+`GOROOT=/opt/go` (go1.26.8) while `GOTOOLCHAIN=auto` re-execs a pinned go1.27, and every recipe that
+runs `go` inherits the mismatch through make's environment. WP87 turned the resulting silent
+shrink into a loud FAIL, which fixed the *reporting* and left the *host* wrong — so a machine with a
+stale profile variable now fails a gate it should pass. WP87 carried an `env -u GOROOT` footnote in
+its merge, WP91 named it again, and WP92 wrote that the one-line fix sat outside its ownership at the
+time it was written. It is now inside it: WP92 is merged and its branch deleted, so `Makefile` has no
+in-flight owner and the orchestrator can hand the file over rather than edit under an agent.
+
+The brief names both shapes — a single `unexport GOROOT` near the top versus `env -u GOROOT` prefixed
+on all eight go-invoking recipes — and takes the first, because `unexport` covers variables that
+arrived from the environment and therefore reaches the two Python recipes too, which inherit it and
+pass it down to `go-licenses` in their own subprocesses. Its acceptance test is deliberately the
+invocation nobody has been running: a bare `make -s lint` with no prefix, which is the case that
+fails today, plus the same command under `env -u GOROOT` on base and branch to prove the healthy path
+did not move.
+
 
 ## Decision log
 
