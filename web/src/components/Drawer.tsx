@@ -40,7 +40,9 @@ export function Drawer({ open, onClose, title, children }: Props) {
 
   return (
     <>
-      <div className="dialog-scrim" onClick={onClose} aria-hidden="true" />
+      {/* `.scrim` (z-index 40, under the panel's 41), not ConfirmDialog's `.dialog-scrim`
+          (z-index 50): the panel is a *sibling* of the scrim, not a child of it — F74. */}
+      <div className="scrim" onClick={onClose} aria-hidden="true" />
       <div
         className="drawer"
         role="dialog"
