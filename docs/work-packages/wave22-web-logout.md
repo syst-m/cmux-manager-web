@@ -16,10 +16,10 @@ has **zero non-test callers**. Verified before this package was cut:
 
 | Check | Result at `35d5b7f` |
 |---|---|
-| `grep -rn 'logout\|signOut\|sign-out' web/src --include='*.ts*'` | **zero hits.** No client function, no component, no test. |
+| `grep -n 'logout\|signOut\|sign-out' web/src --include='*.ts*'` | **two hits at `35d5b7f`**, both the English phrase in a comment and a test name (`App.test.tsx:7`, `:103`) — never an implementation. The row said "zero hits"; the command never produced zero. Corrected by F27. |
 | `grep -n 'export ' web/src/api/client.ts` | `newIdempotencyKey:116`, `requestRaw:140`, `request:177`, `requestText:182`, `errorName:486`. **No `logout()`.** |
 | `ls e2e/journeys/` | 14 legs, `01-login` … `14-login-form`. **No logout leg.** |
-| `grep -n 'export function' web/src/App.tsx` | `App:51`, `loadOrWait:171`, `Sidebar:178`, `Topbar:215`, `Tabbar:250`. |
+| `grep -n 'export function' web/src/App.tsx` | **one line: `App:51`.** The four names after it (`loadOrWait`, `Sidebar`, `Topbar`, `Tabbar`) are module-private — `export function` does not match them. Corrected by F27; the component inventory itself was right to the line. |
 
 A user who logs in has no way to log out from the UI. `SessionStore.Logout` exists (WP61) and does
 both halves correctly; the browser never asks for it.

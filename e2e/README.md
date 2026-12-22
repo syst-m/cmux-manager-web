@@ -50,7 +50,7 @@ framework can do is report green having run nothing: `playwright test` with no b
 Useful invocations:
 
 ```sh
-make e2e                          # the whole suite: 58 tests across 16 legs, 12.0s warm / ~24s cold (the Go build dominates)
+make e2e                          # the whole suite: 58 tests across 16 legs, ~31s once bin/cmxweb is built
 make e2e-shots                    # the same run, and refresh e2e/artifacts/ (see "The screenshot set")
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed
 npx --prefix web playwright test --config e2e/playwright.config.ts 04-machine-detail

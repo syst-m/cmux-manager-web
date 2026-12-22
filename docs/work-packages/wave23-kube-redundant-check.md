@@ -10,8 +10,11 @@ the code.
 ### F28 — `validateKubeconfig`'s clusters predicate is structurally unreachable as a sole discriminator
 
 `internal/kube/client.go`'s `validateKubeconfig` (added by WP63, merged `8af65c3`, closing F23) checks
-three things in order: the current-context resolves, the named cluster exists, and
-`len(cfg.Clusters) == 0`. The orchestrator's mutation — `len(cfg.Clusters) == 0` softened to
+three things in order: `len(cfg.Clusters) == 0`, the current-context resolves, and the named cluster
+exists. (The order this file originally stated — context, cluster, membership — was the wrong sequence
+for the file at `8af65c3` and at `5e7b997`; F40 is the entry that caught it, and the package's
+recommendation, *"the predicate is reachable if it moves first"*, described a move that had already been
+made.) The orchestrator's mutation — `len(cfg.Clusters) == 0` softened to
 `< 0`, grep-confirmed at `:119` — **passed the whole suite**. Not a weak test: a structural
 impossibility. Whenever `Clusters` is empty, either `CurrentContext` is unresolvable (the context
 check fires first) or the named cluster is absent from the empty map (the cluster check fires next), so
