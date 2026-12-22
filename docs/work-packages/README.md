@@ -1448,6 +1448,32 @@ files)`, `make render-check` ok); the release path itself was proven separately 
 `gh workflow run release.yml --ref wp88-release-push -f tag=v0.1.4` → run `51012239584`, `success`.
 
 
+## Wave 35 packages
+
+Two packages, and the partition is now the constraint rather than the budget: with `scripts/`,
+`release.yml` and the docs all closed out in wave 34, the only two files/areas left that nothing else is
+waiting on are `.github/workflows/ci.yml` and `e2e/**`. Both packages are derived from prior findings
+rather than new scope.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP89 — the audit commit-back](wave35-ci-audit-commitback.md) | closes **F70**'s structural half | `.github/workflows/ci.yml` | `8f422a0` |
+| [WP90 — the e2e coverage audit](wave35-e2e-coverage-audit.md) | may create **F74** | `e2e/**` | `8f422a0` |
+
+**WP89** is the half of F70 that WP87 explicitly left undone. WP87 made `--check` honest; it did not make
+the audit *shippable*, which is what F70's title is actually about — a dependabot PR cannot commit its own
+regenerated audit because nobody can push to dependabot's head branch. The package forces a position among
+"commit back on `pull_request`", "commit back on `push` to `main`" (the `web/dist` precedent at
+`ci.yml:173-180`), and "stop grading the audit on the PR path at all", and requires the argument against
+the other two in the file, not just in the report.
+
+**WP90** answers a question the repo has never answered and the user's instruction demands: which
+components do the 16 journey specs actually assert on, out of the 65 `.tsx` files in `web/src`? It ships a
+generated matrix (`e2e/lib/coverage.py` → `e2e/COVERAGE.md`), the tests that close the gaps it finds, and a
+staleness check so the matrix cannot shrink silently — the same shape WP87 used for the licence artefacts.
+It is scoped to `e2e/**` only: a component that is untestable because it exposes no accessible hook is
+filed as F74, not patched under an audit.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
