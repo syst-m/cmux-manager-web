@@ -377,15 +377,21 @@ type TokenResponse struct {
 
 // Claims is the subset of ID-token claims this project acts on. `aud` is a string-or-array per
 // RFC 7519 §4.1.3; the Audience type carries both spellings through encoding/json (WP19 finding 1).
+//
+// `preferred_username` is OIDC Core §5.1's "Username or preferred identifier for the End-User" — the
+// claim whose whole purpose is naming the account (F63, WP80). Claims used not to parse it, so the
+// username the app reported was whatever the issuer put in `email`; freeidp sends no `email` for the
+// e2e user, which left every OIDC subject with an empty one.
 type Claims struct {
-	Subject   string   `json:"sub"`
-	Issuer    string   `json:"iss"`
-	Audience  Audience `json:"aud"`
-	Email     string   `json:"email"`
-	Name      string   `json:"name"`
-	Groups    []string `json:"groups"`
-	ExpiresAt int64    `json:"exp"`
-	Raw       map[string]any
+	Subject           string   `json:"sub"`
+	Issuer            string   `json:"iss"`
+	Audience          Audience `json:"aud"`
+	PreferredUsername string   `json:"preferred_username"`
+	Email             string   `json:"email"`
+	Name              string   `json:"name"`
+	Groups            []string `json:"groups"`
+	ExpiresAt         int64    `json:"exp"`
+	Raw               map[string]any
 }
 
 // Audience is a JWT audience claim. RFC 7519 §4.1.3 allows either a single string or an array of
@@ -682,10 +688,22 @@ func (rp *OIDCRP) Verify(ctx context.Context, idToken string) (*Claims, error) {
 }
 
 // Subject maps verified claims onto the Subject the rest of the server authenticates with.
+//
+// `Username` follows the precedence preferred_username → email → sub (F63, WP80). Every other
+// credential kind in this package puts an *account name* there — local.go sets Username from
+// user.Username and keeps Email separate, token.go sets it from t.Owner — and the OIDC branch was
+// the only one that put an address there, because Claims had no better claim to read. Now that it
+// has one: `email` stays the second choice rather than the first, so an issuer that sends both
+// claims names the account the way the account is named rather than the way its mailbox does. A
+// blank `preferred_username` counts as absent — a whitespace-only claim names nobody — as does a
+// blank `email`; the chain therefore ends at `sub`, the one claim RFC 7519 §4.1.2 requires, so a
+// subject that exists cannot map to an empty username. `dto.User`'s `omitempty` on `username`
+// stops biting for the same reason: the field is now populated for every credential kind, so there
+// is no empty value left for the tag to drop.
 func (rp *OIDCRP) Subject(c *Claims) Subject {
 	return Subject{
 		ID:          c.Subject,
-		Username:    c.Email,
+		Username:    usernameFromClaims(c),
 		DisplayName: c.Name,
 		Email:       c.Email,
 		Role:        RoleFromGroups(c.Groups),
@@ -693,6 +711,20 @@ func (rp *OIDCRP) Subject(c *Claims) Subject {
 		Credential:  KindOIDC,
 		ExpiresAt:   time.Unix(c.ExpiresAt, 0).UTC(),
 	}
+}
+
+// usernameFromClaims picks the account name out of verified claims: `preferred_username` first (OIDC
+// Core §5.1's username claim), `email` next for the issuers that send nothing else, and `sub` last
+// because it is the one claim every ID token carries. Blank means absent at every step — an
+// issuer that pads the claim with spaces has not named the user — so the trimmed value is what
+// comes back, never the whitespace.
+func usernameFromClaims(c *Claims) string {
+	for _, candidate := range [...]string{c.PreferredUsername, c.Email, c.Subject} {
+		if name := strings.TrimSpace(candidate); name != "" {
+			return name
+		}
+	}
+	return ""
 }
 
 // RoleFromGroups maps a freeidp group claim onto a role. The mapping is api.md §9's, marked
