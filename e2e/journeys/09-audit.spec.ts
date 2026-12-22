@@ -23,7 +23,12 @@ import { credentials } from '../lib/fixtures';
 import { apiBody, open } from '../lib/session';
 
 interface AuditListBody {
-  items?: { id?: string; action?: string }[];
+  items?: {
+    id?: string;
+    action?: string;
+    before?: Record<string, unknown>;
+    after?: Record<string, unknown>;
+  }[];
   totalCount?: number;
   nextCursor?: string | null;
 }
@@ -126,5 +131,55 @@ test.describe('09-audit', () => {
     await expectQuery({ action: 'secret.reveal', limit: '50' }, 2);
     await expectQuery({ actor: credentials.username, action: 'secret.reveal', limit: '50' }, 1);
     await expectQuery({}, 4);
+  });
+
+  // WP90: the audit drawer — the last vitest-only pair on the coverage matrix's first run. The
+  // trail was complete; the sheet over the table had never been opened by any leg. EntryRow's
+  // toggle is the row's half of the page-level `open` state, and the sheet is the drawer of
+  // ux.md §5: same card-head as every page, body of `.diff` / `.ctx` lines.
+  test('opening a row opens the audit drawer, and the sheet closes', async ({ page }) => {
+    await open(page, '/audit');
+
+    // The trail this harness always carries: every spec's own login lands in it. The page
+    // renders the API's order verbatim (Audit.tsx never sorts), so items[0] is the first row.
+    const body = await apiBody<AuditListBody>(page, AUDIT_PATH);
+    const entry = (body.items ?? [])[0];
+    expect(entry, 'the audit trail carries at least the login row').toBeTruthy();
+    if (!entry) return; // unreachable when the truthiness check holds; keeps TS happy
+
+    const rows = page.locator('table.table tbody tr');
+    const toggle = page.locator('button[aria-label^="Audit detail for "]').first();
+    await expect(rows).toHaveCount((body.items ?? []).length);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    const drawer = page.locator('.drawer[role="dialog"]');
+    await expect(drawer).toBeVisible();
+    await expect(drawer.locator('.card-head h3')).toHaveText(`Audit · ${entry.action ?? 'entry'}`);
+
+    // The sheet's body is EntryDetail: the ctx line leads with the entry's id, and any
+    // before/after the entry carries renders as del/add lines (the login entry may
+    // carry neither — the ctx line is the part that is always there).
+    await expect(drawer.locator('.diff')).toBeVisible();
+    await expect(drawer.locator('.diff .ctx').first()).toContainText('id');
+    if (entry.before !== undefined) {
+      await expect(drawer.locator('.del').first(), 'the entry\'s before-values render as deletions').toBeVisible();
+    }
+    if (entry.after !== undefined) {
+      await expect(drawer.locator('.add').first(), 'the entry\'s after-values render as additions').toBeVisible();
+    }
+
+    // Close: the scrim. The sheet's own ✕ button is unreachable by pointer — Drawer renders the
+    // scrim as a *sibling* of the panel (Drawer.tsx:41-42), and `.dialog-scrim` stacks at
+    // z-index 50 while `.drawer` sits at 41 (app.css:344, 329), so the scrim sits over the whole
+    // sheet, Close button included. (ConfirmDialog nests its `.dialog` inside the scrim and so is
+    // immune; the drawer never was — F74.) The scrim click is one of the sheet's two documented
+    // close paths, and it is the honest one to assert until the button starts taking clicks.
+    // Click the scrim's corner: the drawer covers the sheet's half of the screen.
+    await page.locator('.dialog-scrim').click({ position: { x: 8, y: 8 } });
+    await expect(drawer).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 });
