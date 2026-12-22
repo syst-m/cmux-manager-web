@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -562,7 +563,7 @@ type tokenErrorResponse struct {
 // the constructed Cause carries the IdP's `error` value, and Status/Code still answer 401 and
 // "unauthenticated" because both match the type, not the string.
 //
-// Three shapes come out:
+// Four shapes come out:
 //
 //   - a machine code the IdP named: the code rides in Cause, and its `error_description`, if any,
 //     follows under maxOAuthErrorDescriptionBytes runes;
@@ -573,32 +574,126 @@ type tokenErrorResponse struct {
 //     the fallback gains the reason the body is unparseable when the read itself explains it —
 //     the byte count of a body cut short by the wire (with the transport's error) or the cap a
 //     truncated body hit. The settled wording stays the prefix; the truncation is appended;
-//   - a code but no description: the code alone.
+//   - a code but no description: the code alone;
+//   - a code the cut bytes still carried (F62): the body failed to decode — cut by the cap or by
+//     the wire — yet the members that arrived still completed the `error` member. The envelope is
+//     salvaged from the bytes (salvagedErrorEnvelope) and the claim rides with the note: the code,
+//     the description if it completed, and the note as a parenthetical, so one message can carry
+//     both facts without pretending the envelope was whole. A member that never completed is
+//     dropped whole rather than claimed as a fragment — a cut `error_description` is not a
+//     description.
 //
-// The body read is capped at maxTokenErrorBodyBytes; when the envelope yields no code, the read
-// error — the one signal that separates a body cut by the cap from one cut on the wire (F56) — is
-// appended to the fallback instead of being swallowed. The classification runs only in the no-code
-// branch: a body that answers is an answer, and the read shape never overrides one.
+// The body read is capped at maxTokenErrorBodyBytes. The read shape decides when the note speaks:
+// on the no-code branch it rides under F56's settled rule — the read error is appended to the
+// fallback instead of being swallowed. On the code branch F62 gave the note its own grammar: it
+// rides a claim only when the envelope itself failed to decode, so an envelope that parsed — even
+// one exactly the cap's size — answers untouched. A body that answers is an answer; the read shape
+// never overrides one. What it does override is the claim of a body that did not answer: when the
+// decode fails, the code may no longer come from the decode (Go 1.26's Unmarshal validates before
+// it fills, so a cut body leaves the struct zero) but from the bytes that arrived — and a code
+// claimed that way never speaks silently, because the note rides alongside it.
 func tokenRejectedError(status int, body io.Reader) error {
 	raw, readErr := readBodyCapped(body, maxTokenErrorBodyBytes)
 	var ter tokenErrorResponse
-	_ = json.Unmarshal(raw, &ter)
-	if !isOAuthErrorCode(ter.Error) {
+	decodeErr := json.Unmarshal(raw, &ter)
+	code, desc := ter.Error, ter.ErrorDescription
+	if decodeErr != nil {
+		// F62: the envelope failed as JSON. Pre-1.26 encoding/json would have left the completed
+		// members populated; Go 1.26.0 — the floor go.mod admits — validates before it fills and
+		// leaves the struct zero, so the salvage walk recovers the fill the decoder skipped.
+		code, desc = salvagedErrorEnvelope(raw)
+	}
+	// The note's wording is F56's and identical on both branches; readBodyCapped's contract owns
+	// the case where the read ended exactly at the cap with an error: the error is the fact about
+	// the transport, the cap only the fact about the size.
+	note := ""
+	switch {
+	case readErr != nil:
+		note = fmt.Sprintf("the response body was cut short after %d bytes: %v", len(raw), readErr)
+	case int64(len(raw)) == maxTokenErrorBodyBytes:
+		note = fmt.Sprintf("the response body was truncated at the %d-byte cap", maxTokenErrorBodyBytes)
+	}
+	if !isOAuthErrorCode(code) {
 		cause := fmt.Sprintf("oidc: token exchange: unexpected status %d", status)
-		if readErr != nil {
-			cause = fmt.Sprintf("oidc: token exchange: unexpected status %d: the response body was cut short after %d bytes: %v",
-				status, len(raw), readErr)
-		} else if int64(len(raw)) == maxTokenErrorBodyBytes {
-			cause = fmt.Sprintf("oidc: token exchange: unexpected status %d: the response body was truncated at the %d-byte cap",
-				status, maxTokenErrorBodyBytes)
+		if note != "" {
+			cause = fmt.Sprintf("oidc: token exchange: unexpected status %d: %s", status, note)
 		}
 		return &AuthError{Cause: cause}
 	}
-	if ter.ErrorDescription == "" {
-		return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s", ter.Error)}
+	cause := fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s", code)
+	if desc != "" {
+		cause = fmt.Sprintf("%s: %s", cause, truncateRunes(desc, maxOAuthErrorDescriptionBytes))
 	}
-	return &AuthError{Cause: fmt.Sprintf("oidc: token exchange: the token endpoint rejected the code: %s: %s",
-		ter.Error, truncateRunes(ter.ErrorDescription, maxOAuthErrorDescriptionBytes))}
+	if note != "" && decodeErr != nil {
+		cause = fmt.Sprintf("%s (%s)", cause, note)
+	}
+	return &AuthError{Cause: cause}
+}
+
+// salvagedErrorEnvelope recovers RFC 6749 §5.2's two members from a body that failed to decode.
+// tokenRejectedError calls it on a failed Unmarshal: Go 1.26.0 — go.mod's floor — validates
+// before it fills, so a cut body leaves tokenErrorResponse entirely zero and the very members F62
+// is about ("members that arrived before the truncation stay populated") can never arrive through
+// the decode. The Token walk gives the package the fill semantics F62 was written against, read
+// out of the raw bytes: json.Decoder.Token streams — completed members arrive as tokens and the
+// walk stops, with an error, at whatever the cut landed on.
+//
+// A member counts only when it completed: a string value whose closing quote never arrived is
+// dropped whole rather than claimed as a fragment, because a half-arrived description is not a
+// description and the alternative is a message that lies about what the IdP said. A non-string
+// value (a number or structure wearing the `error` member) contributes nothing, matching what
+// Unmarshal would have filled into the string field. Nested members are skipped by a depth count,
+// so an `error` inside a nested object is not the top-level member. Duplicates take the last
+// completed value — the way Unmarshal fills. A body that was never a JSON object at all salvages
+// nothing, and the fallback speaks.
+func salvagedErrorEnvelope(raw []byte) (code, desc string) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	first, err := dec.Token()
+	if d, ok := first.(json.Delim); err != nil || !ok || d != '{' {
+		return "", ""
+	}
+	depth, wantKey := 1, true
+	var key string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			// The bytes ran out mid-member: what completed before the cut is the answer.
+			return code, desc
+		}
+		if d, ok := tok.(json.Delim); ok {
+			switch d {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return code, desc // the top-level object closed
+				}
+				wantKey = true // the value completed; the next token opens the next member
+			}
+			continue
+		}
+		s, isStr := tok.(string)
+		switch {
+		case wantKey:
+			if !isStr {
+				return code, desc // a scalar in key position: malformed bytes; stop salvaging
+			}
+			key, wantKey = s, false
+		case isStr && depth == 1:
+			switch key {
+			case "error":
+				code = s
+			case "error_description":
+				desc = s
+			}
+			wantKey = true
+		default:
+			// A non-string top-level value, or a scalar inside a nested structure: the member
+			// contributes nothing, but it still completed.
+			wantKey = true
+		}
+	}
 }
 
 // isOAuthErrorCode reports whether v is the shape of a machine code: RFC 6749 §4.2.2.1's registered

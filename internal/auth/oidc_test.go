@@ -1142,31 +1142,52 @@ func cutBodyServer(t *testing.T, status int, full string, keep int) *httptest.Se
 // F56 they did: both the 3 MiB answer from a lying peer and the 200 whose connection died at
 // 600 KiB surfaced as `decode: unexpected end of JSON input`, and the two want different runbooks.
 //
-// The table carries six rows: three per call site — a body that parses, a body the cap cuts, a
-// body the wire cuts. Each truncation pair is cut from the *same* full body: the cap row serves
-// it whole so the client's own LimitReader does the cutting, the wire row serves it through
+// The table carries eleven rows: three per call site from F56 — a body that parses, a body the cap
+// cuts, a body the wire cuts — plus F62's five: a complete body with no `error` member, and four
+// cut positions on one fixture. Each truncation pair is cut from the *same* full body: the cap row
+// serves it whole so the client's own LimitReader does the cutting, the wire row serves it through
 // cutBodyServer, which closes the connection partway through the declared length.
 //
-// The wire fixtures cut inside a long string value, and the error-path one cuts before the
-// `error` member's value completes — that is what keeps the truncation fact visible: a cut that
-// landed after `invalid_grant` had completed would let the partial decode claim the code and
-// swallow the note, which is a different (pre-existing) property of the ignored Unmarshal error,
-// not of this test.
+// The wire fixtures cut inside a long string value. WP79 wrote that the error-path fixture must
+// cut before the `error` member's value completes, because a cut landing after `invalid_grant`
+// had completed "would let the partial decode claim the code and swallow the note." F62 (WP82) is
+// about that avoided case — and about the premise underneath it. Go 1.26.0, the floor go.mod
+// admits, validates before it fills: json.Unmarshal on a syntax error leaves the struct entirely
+// zero, so the swallowing decode F62 was filed against never manifested on this toolchain at all —
+// the premise both WP79's comment and F62's entry state ("members that arrived before the
+// truncation stay populated") describes pre-1.26 encoding/json. tokenRejectedError now recovers
+// the fill the validating decoder skips: on a failed decode, salvagedErrorEnvelope reads the
+// members that completed out of the raw bytes. So the rows below prove the precedence from both
+// cut positions: f62Full is cut at byte 15 (before the `error` value completed — the fallback
+// speaks) and at byte 30000 (after it — the salvaged code claims, the note rides as a
+// parenthetical, and the description that never completed is dropped whole). The pair differs by
+// nothing but where the wire ended, which is the whole of F62's ruling.
 //
 // The mutation guard: drop either readErr branch and that path's wire row dies — the message
 // falls back to the collapse it was filed under; drop either cap branch and that path's cap row
-// dies on the exact pin; the ok rows die on any mutation that classifies a body that answers.
+// dies on the exact pin; the ok rows die on any mutation that classifies a body that answers;
+// neuter the salvage walk (return nothing) and the three F62 claim rows die — cut after the error
+// member completed, cut after the description completed, and cut by the cap after the error member
+// completed — while the fallback rows and the complete row survive, because on Go ≥ 1.26.0 no
+// other row can tell the salvage from the walk never having run.
 func TestOIDCRPExchangeTruncation(t *testing.T) {
 	cfg := DefaultOIDCConfig()
 	cfg.ClientID = "cmxweb"
 
-	// The two full fixtures. The success one is the same shape TestOIDCRPExchangeBodyCap builds:
-	// valid JSON only when read whole. The error one is a §5.2 envelope whose `error` member is
-	// cut mid-value, so the truncation leaves no code to claim.
+	// The full fixtures. The success one is the same shape TestOIDCRPExchangeBodyCap builds:
+	// valid JSON only when read whole. errorFull is F56's: a §5.2 envelope whose `error` member
+	// is cut mid-value at every cut position it sees, so the truncation leaves no code to claim.
+	// f62Full is WP82's: a 70000-byte §5.2 envelope whose `error` member completes at byte 25 and
+	// whose `error_description` runs to its closing quote — cut at different points, it answers
+	// every question the precedence between a claimed code and a known-cut body has.
 	successOverhead := len(`{"access_token":"at-1","extra":""}`)
 	successFull := `{"access_token":"at-1","extra":"` + strings.Repeat("A", 1048577-successOverhead) + `"}`
 	errorOverhead := len(`{"error":""}`)
 	errorFull := `{"error":"` + strings.Repeat("A", 70000-errorOverhead) + `"}`
+	f62Full := `{"error":"invalid_grant","error_description":"` + strings.Repeat("A", 69952) + `"}`
+	if len(f62Full) != 70000 {
+		t.Fatalf("f62Full is %d bytes, want 70000 — the F62 fixture's arithmetic drifted", len(f62Full))
+	}
 
 	rows := []struct {
 		name string
@@ -1178,6 +1199,10 @@ func TestOIDCRPExchangeTruncation(t *testing.T) {
 		status int
 		ok     bool // the body answers: the row asserts success, not a message
 		want   string
+		// wantEnds is set on the F62 rows a wire cut gave a claim: the message is `want` plus
+		// the transport's own error text plus this — the parenthetical F62 gives the note must
+		// close, or the note leaked out of the claim's grammar.
+		wantEnds string
 	}{
 		{
 			name: "200 path: a body that parses", path: "200",
@@ -1211,6 +1236,53 @@ func TestOIDCRPExchangeTruncation(t *testing.T) {
 			want: fmt.Sprintf("auth: oidc: token exchange: unexpected status %d: the response body was cut short after %d bytes: ",
 				http.StatusBadRequest, 30000),
 		},
+		{
+			// F62's no-code row: the body answered — it is complete JSON — and said nothing.
+			// The read shape contributes no note because nothing was cut.
+			name: "error path: a body with no error member", path: "error",
+			full: `{}`, keep: -1, status: http.StatusBadRequest,
+			want: "auth: oidc: token exchange: unexpected status 400",
+		},
+		{
+			// F62's ruling, wire side: the cut lands inside the description, 29975 bytes after
+			// the `error` member completed. The salvage claims the code; the description that
+			// never completed is dropped whole — no fragment rides the claim.
+			name: "error path: cut after the error member completed", path: "error",
+			full: f62Full, keep: 30000, status: http.StatusBadRequest,
+			want:     fmt.Sprintf("auth: oidc: token exchange: the token endpoint rejected the code: invalid_grant (the response body was cut short after %d bytes: ", 30000),
+			wantEnds: ")",
+		},
+		{
+			// The same fixture as the row above, cut at byte 15 — mid-`error`-value. Nothing
+			// completed; the fallback speaks. This row and the one above are the same bytes cut
+			// at two positions: the brief's pair, differing by nothing but where the wire ended.
+			name: "error path: cut before the error member completed", path: "error",
+			full: f62Full, keep: 15, status: http.StatusBadRequest,
+			want: fmt.Sprintf("auth: oidc: token exchange: unexpected status %d: the response body was cut short after %d bytes: ",
+				http.StatusBadRequest, 15),
+		},
+		{
+			// F62's ruling, cap side: the full envelope served whole and cut by the client's own
+			// LimitReader at 65536 — deep inside the description, after the `error` member
+			// completed. The code claims; the description never completed and is dropped, so the
+			// claim shape matches the wire row above and only the note's wording differs.
+			name: "error path: cut by the cap after the error member completed", path: "error",
+			full: f62Full, keep: -1, status: http.StatusBadRequest,
+			want: fmt.Sprintf("auth: oidc: token exchange: the token endpoint rejected the code: invalid_grant (the response body was truncated at the %d-byte cap)",
+				maxTokenErrorBodyBytes),
+		},
+		{
+			// The cut lands one byte short of the envelope's close: both members completed. The
+			// description is claimed — and capped like any answer's — and the note still rides.
+			// The fixture is deliberately small: f62Full's description completes past the 64 KiB
+			// cap, where the cap would cut before the wire ever could, and the row must prove
+			// the wire side.
+			name: "error path: cut after the description completed", path: "error",
+			full: `{"error":"invalid_grant","error_description":"Code expired or was already used."}`,
+			keep: 80, status: http.StatusBadRequest,
+			want:     "auth: oidc: token exchange: the token endpoint rejected the code: invalid_grant: Code expired or was already used. (the response body was cut short after 80 bytes: ",
+			wantEnds: ")",
+		},
 	}
 	msgs := make(map[string]string, len(rows))
 	for _, tc := range rows {
@@ -1237,6 +1309,9 @@ func TestOIDCRPExchangeTruncation(t *testing.T) {
 				// why this row asserts a prefix and the cap row asserts equality.
 				if strings.Contains(msg, "truncated at the") {
 					t.Errorf("message = %q, want the wire phrasing — the cap note fired on a body the cap did not cut", msg)
+				}
+				if tc.wantEnds != "" && !strings.HasSuffix(msg, tc.wantEnds) {
+					t.Errorf("message = %q, want it to end %q — the claim's parenthetical never closed, so the note rode the claim's grammar wrong", msg, tc.wantEnds)
 				}
 			} else if msg != tc.want {
 				t.Errorf("message = %q, want exactly %q", msg, tc.want)
@@ -1268,10 +1343,17 @@ func TestOIDCRPExchangeTruncation(t *testing.T) {
 	}
 	// The anti-collapse assertion F56 was filed under: within each path, the cap row and the
 	// wire row must produce different messages — the same body cut two ways must not read as
-	// one string.
+	// one string. F62 extends it: the four outcomes must stay four strings. A claimed code on a
+	// cut body must not collapse into the complete-body claim, the no-code fallback, or its own
+	// other cut position — each pair below is one of the distinctions the brief demanded.
 	for _, pair := range [][2]string{
 		{"200 path: cut by the cap", "200 path: cut on the wire"},
 		{"error path: cut by the cap", "error path: cut on the wire"},
+		{"error path: a body that parses", "error path: a body with no error member"},
+		{"error path: a body that parses", "error path: cut after the error member completed"},
+		{"error path: cut before the error member completed", "error path: cut after the error member completed"},
+		{"error path: cut after the error member completed", "error path: cut by the cap after the error member completed"},
+		{"error path: cut after the error member completed", "error path: cut after the description completed"},
 	} {
 		if msgs[pair[0]] == "" || msgs[pair[1]] == "" {
 			t.Fatalf("rows %q / %q never recorded a message", pair[0], pair[1])
