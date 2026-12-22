@@ -997,7 +997,13 @@ half alone.
 > prose then says the context check fires first. The entry disagrees with itself, and both halves
 > were taken on faith for a wave.
 
-**Status: Open.** A process entry, in the class of F27 (a package's greps that do not reproduce) and
+**Status: Closed**, by the orchestrator on 2026-12-22 — the file did owe a fix after all, and it is
+made: `wave23-kube-redundant-check.md`'s description of `validateKubeconfig` now states the order the
+code has (`internal/kube/client.go:134` clusters, `:138` context, `:142` membership) instead of the
+order the prose asserted, and carries the note that the package's own recommendation — *"the predicate
+is reachable if it moves first"* — described a move already made. The entry's own citation drift (the
+off-by-one at `5e7b997`) is not restated here, because the entry is the record of it. A process entry,
+in the class of F27 (a package's greps that do not reproduce) and
 F33 (an entry citing a doc that has since been corrected): no file owes a fix, and the only repair
 is to the register's own habit. The hazard is specific. An entry cites `file:line`; `file:line`
 drifts — this one is off by one at `5e7b997` because of an unrelated comment edit at `6aa0feb` —
@@ -1035,12 +1041,22 @@ ServiceAccount token: scoped LIST → 200, unscoped LIST → 403, GET `cmux-ssh-
 outside the resourceNames set → 403. The namespace-wide LIST the register feared is still denied; F-11's
 scoping is intact.
 
-**Status: Open**, filed by WP74 (wave 26) alongside the F37 closure it came from. The entry is the
-register's own reasoning, not a code site, and the register should carry it as such: the file that
-recorded the ruling is `deploy/templates/00-rbac.yaml.tmpl` (the comment above the three `resourceNames`
-rules) and `internal/kube/cache.go`, and both still say the informer option is unavailable while the
-code now implements it. The fix is prose in both files pointing at WP74's proof, and the general rule is
-worth stating in `docs/rbac.md`: **a resourceNames rule is not decoration if the request can name the
+**Status: Closed**, by the orchestrator on 2026-12-22 — the prose fix the entry prescribes, made in the
+file that recorded the ruling. Two corrections to the entry's own prescription, both found by going and
+looking. (1) **`docs/rbac.md` does not exist** — the entry names it as where the general rule should go,
+and there is no such file anywhere in the repo (the RBAC prose lives in the template and
+`docs/deployment.md`), so the rule is stated in the template comment itself, which is the file the entry
+also names as the one that recorded the wrong ruling. (2) **`internal/kube/cache.go` was already
+correct** — WP74's own code comment at `:89-95` states the true rule ("the apiserver's request-info
+parser lifts that selector's value into the request's resource Name, so each scoped LIST and WATCH is
+authorised by the very rules that grant the GETs"), so of the two files the entry says "both still say
+the informer option is unavailable", only the template did. The stale sentence and the correct one were
+both in the tree for six waves and only one of them was load-bearing, which is the general shape worth
+remembering: a fix that lands in code leaves the prose version of the bug behind, and the prose version
+is what the next reader quotes.
+
+The original filing follows. Filed by WP74 (wave 26) alongside the F37 closure it came from. The entry is
+the register's own reasoning, not a code site, and the general rule is **a resourceNames rule is not decoration if the request can name the
 resource, and a field selector naming `metadata.name` does name it.**
 
 ## 6 · Web SPA
@@ -1118,7 +1134,14 @@ on the day it was written.
 > function, no component, no test."* — and `:22` — *"`App:51`, `loadOrWait:171`, `Sidebar:178`,
 > `Topbar:215`, `Tabbar:250`."*
 
-**Status: Open.** Found by WP62, wave 22, by re-running both greps against `35d5b7f`.
+**Status: Closed**, by the orchestrator on 2026-12-22; both premise-table rows in
+`wave22-web-logout.md` are corrected in place — the logout grep now reports its two real hits and the
+`export function` grep reports the one line it actually returns. The entry's *conclusion* has since been
+overtaken as well, which the original did not predict: the grep returns **29** hits on today's tree, not
+two, because a logout was implemented since (`web/src/App.tsx:198 async function signOut()`, calling
+`api.logout()`), so "no client function, no component, no test" is now false as well as mis-measured.
+That is the same lesson as F40 in a second costume — a vouched-for grep is a snapshot, and the tree
+moves under it. Found by WP62, wave 22, by re-running both greps against `35d5b7f`.
 
 ### F49 — `LogRow` renders no `stream`, so F18's stream half is unobservable at e2e
 
@@ -1313,7 +1336,19 @@ reader trusts for what the suite covers, and it has been wrong since the suite g
 e2e directory's instance of the defect class F40 names for the register itself, a count nobody
 re-measures.
 
-**Status: Open**, filed by WP76 (wave 26). WP76 owned `e2e/**` and could have fixed it, and did not:
+**Status: Closed**, by the orchestrator on 2026-12-22 — and the closure is itself the entry's
+point. **The count had already been fixed and the register never learned**: `e076efc` (WP78, wave 27,
+the e2e OIDC leg) changed that header line from `38 tests,` to `58 tests across 16 legs` as part of a
+package whose register number was F61, and no entry was updated, because the fix rode along in a diff
+nobody was reading for it. That is F40's class exactly — a fact corrected in a file and left stale in
+the register — and it is why this session re-derives counts instead of carrying them. The remaining
+half of the line was the timing pair `12.0s warm / ~24s cold`, a 38-test-era number that WP78's edit
+left behind; it is now `~31s once bin/cmxweb is built`, measured at 30.4s and 32.3s on two runs this
+week. The durable fix the entry asks for — derive the count from `--list` rather than typing it — is
+the right one and is not done here: a duration is not derivable from any artefact, so the line now
+carries the derivable count and a measured duration labelled as measured, which is the most an
+unverifiable number can honestly be written as. Filed by WP76 (wave 26). WP76 owned `e2e/**` and could
+have fixed it, and did not:
 F53's closure is a tsconfig and four deletions, and folding an unrelated stale number into it would have
 made the number unfindable in the diff. The fix is one line, and the durable fix is the same one F40
 asks for — every count in a doc should be derivable from the artefact it describes, so that

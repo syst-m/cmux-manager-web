@@ -83,13 +83,32 @@ metadata:
 rules:
   # F-11 (the audit): the old shape listed `secrets` inside the namespace-wide read rule AND
   # granted it get/list/watch/patch/update unscoped — every Secret in ade-sandbox, readable raw
-  # by the projected token. Split into the two resourceNames rules below. The list/watch verbs
-  # on those rules authorise nothing and are harmless decoration: a request that carries a name
-  # matches the rule, but a collection LIST carries an empty resource name and matches none of
-  # them. They stay because they cost nothing and pruning them would change the rule shape for
-  # no effect. What the manager reads is a by-name GET — GetSecret (internal/kube/cache.go);
-  # the informer that used to fill a Secrets cache from a list/watch left the set in WP32, once
-  # this name restriction proved it could never LIST. The write verbs stay on the pair the
+  # by the projected token. Split into the two resourceNames rules below.
+  #
+  # The ruling this block used to carry — that the list/watch verbs here "authorise nothing and
+  # are harmless decoration", because a collection LIST carries an empty resource name and so
+  # matches no resourceNames rule — was true of an *unscoped* LIST and false of a *name-scoped*
+  # one, and F55 is the entry that caught it. apiserver's
+  # pkg/endpoints/request/requestinfo.go (v0.31.0, :247-251) sets requestInfo.Name from the
+  # parsed field selector whenever RequiresExactMatch("metadata.name") succeeds on a nameless
+  # list/watch request, and that block sits inside the `len(Name) == 0 && Verb == "get"` branch
+  # WITHOUT being behind the AuthorizeWithSelectors feature gate. So a LIST carrying
+  # `fieldSelector=metadata.name=cmux-ssh-key` is authorised as a get of cmux-ssh-key, and these
+  # verbs authorise exactly the scoped watch WP32 gave up on. WP74 proved it against the live
+  # ade-sandbox API with this app's own ServiceAccount token — scoped LIST 200, unscoped LIST 403,
+  # GET cmux-ssh-key 200, GET a Secret outside the resourceNames set 403 — and the namespace-wide
+  # LIST F-11 feared is still denied, so the narrowing is intact. The general rule, stated here
+  # because this file is where the wrong ruling was recorded and there is no docs/rbac.md to put
+  # it in: **a resourceNames rule is not decoration if the request can name the resource, and a
+  # field selector naming `metadata.name` does name it.**
+  #
+  # What the manager reads is now a watched set, not only a by-name GET: GetSecret
+  # (internal/kube/cache.go) is served from per-name informers over those very verbs (WP74's F37
+  # fix — `watchedSecretNames`, informers.go), falling through to the by-name GET the Role also
+  # grants until an informer syncs. The comment this replaces said the informer "left the set in
+  # WP32, once this name restriction proved it could never LIST", which is the sentence F55
+  # corrects: the restriction never blocked the scoped watch, and the code has since used it.
+  # The write verbs stay on the pair the
   # manager actually rotates. The cross-namespace shape of this Role was not verifiable from the
   # audit box (namespace-scoped kube context, `kubectl auth can-i` at cluster scope Forbidden);
   # the resourceNames narrowing is the fix WP27 could verify here.
