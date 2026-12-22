@@ -229,7 +229,12 @@ sha-check:
 ## licenses: regenerate the dependency manifest — go.mod + web/package-lock.json.
 # Deterministic output (no timestamps): that is what makes licenses-check a diff gate
 # instead of a report you run by hand. Writes docs/licenses/ (the house location the
-# sibling repo fixed) and needs no toolchain: both inputs are committed files.
+# sibling repo fixed). "Committed inputs" is not the same as "no toolchain", and an
+# earlier revision of this comment claimed it was: the Go half shells out to
+# go-licenses, resolved on PATH or overridden via CMX_GO_LICENSES (WP92's injection
+# seam), so this target needs the toolchain F75's stale host GOROOT was breaking — and
+# since WP87 a failing go-licenses is a loud FAIL naming the ungraded artefact, not the
+# silent two-of-three shrink F70's sub-defect was.
 licenses:
 	python3 scripts/gen-licenses.py
 

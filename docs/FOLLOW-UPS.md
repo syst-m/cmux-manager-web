@@ -1719,8 +1719,14 @@ exits 0 and the tree stays clean.
 
 ### F76 — the `## licenses:` docblock says the target "needs no toolchain", which the `go-licenses` path contradicted first
 
-**Status: Open**, found by WP93 (wave 37) while making the change, and reported rather than fixed
-because it is not WP93's edit to make.
+**Status: Closed**, by the orchestrator directly (wave 37), one commit after WP93's merge, in the
+primary checkout rather than through a package. The global routing rule sends code changes to
+`deep-coder`, but it binds when `deep-coder` *owns* the change, and with no package in flight and the
+fix being four lines of `#` comment under the `## licenses:` line, a wave-38 brief, a branch, a PR and
+a CI cycle was the wrong instrument — the skill's own carve-out for a change this size applies. Verified
+by `make -s lint` exit 0 (`0 issues.`, `coverage-check: … (44 components).`, `Ran 4 tests … OK`) and by
+`make help`, which still renders the `## licenses:` line and now shows the corrected continuation
+alongside it, the same way `scripts-test:` renders its own block.
 
 `Makefile:206`'s doc-comment for the `licenses:` target claims it needs no toolchain on the grounds that
 both inputs are committed files. `scripts/gen-licenses.py` has always shelled out to `go-licenses` for
