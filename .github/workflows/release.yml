@@ -201,10 +201,17 @@ jobs:
             echo "- remedy: the kaniko route (\`make push-local TAG=...\`) is unaffected and is the path every release in this repo's history used; from CI the push becomes real the day a self-hosted runner is registered on the cluster net and the \`runs-on\` line of both workflows points at it."
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The missing `echo` was latent: this line is `"/path/bin" >> $GITHUB_PATH`,
+      # which bash reads as a *command* named /home/runner/go/bin. Under the
+      # default `bash -e` for a `run:` step it aborts the script — "Is a
+      # directory", exit 126 — and it has never once executed, because the push
+      # step above killed the job first every time. The probe unmasks it: the
+      # day the registry is reachable from the runner this step is reached for
+      # the first time and fails. ci.yml:115 carries the correct form.
       - name: regenerate the license audit
         run: |
           go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
-          "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           python3 scripts/gen-licenses.py
 
       - name: package the audit
