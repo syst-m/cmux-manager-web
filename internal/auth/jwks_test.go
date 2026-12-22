@@ -135,7 +135,31 @@ func rsaSigner(t *testing.T, key *rsa.PrivateKey) func([]byte) []byte {
 	}
 }
 
+// ecSigner signs the way a conformant issuer does: RFC 7518 §4.1.4 fixes a JWS ES256 signature as
+// the fixed-width 32||32 r||s concatenation, and this is the form the ES256 branch in jwks.go now
+// requires. Before WP77 it minted every fixture with ecdsa.SignASN1 and base64url-encoded the DER
+// straight into the JWS — so the fixtures and the verifier shared the one wrong encoding and agreed
+// with each other, which is the other half of F58: every ES256 token in this file was one no IdP
+// would ever have issued.
 func ecSigner(t *testing.T, key *ecdsa.PrivateKey) func([]byte) []byte {
+	t.Helper()
+	return func(hash []byte) []byte {
+		t.Helper()
+		r, s, err := ecdsa.Sign(rand.Reader, key, hash)
+		if err != nil {
+			t.Fatalf("ecdsa.Sign: %v", err)
+		}
+		sig := make([]byte, 64)
+		r.FillBytes(sig[:32])
+		s.FillBytes(sig[32:])
+		return sig
+	}
+}
+
+// ecSignerASN1 is the DER-signing form ecSigner used before WP77, kept on purpose: the table in
+// TestVerifySignature carries a DER-signed row and pins what the strict branch does with it — the
+// wrong-length rejection — so the suite covers both encodings, not only the one it now accepts.
+func ecSignerASN1(t *testing.T, key *ecdsa.PrivateKey) func([]byte) []byte {
 	t.Helper()
 	return func(hash []byte) []byte {
 		t.Helper()
@@ -188,6 +212,13 @@ func signRS256(t *testing.T, hdrJSON, claimsJSON string) string {
 func signES256(t *testing.T, hdrJSON, claimsJSON string) string {
 	t.Helper()
 	return jwsSigned(t, hdrJSON, claimsJSON, ecSigner(t, testKeys(t).ec))
+}
+
+// signES256ASN1 is signES256 with the ASN.1 signer: a DER SEQUENCE{r,s} signature where RFC 7518
+// §4.1.4 requires the fixed-width r||s form. It exists for the DER row of TestVerifySignature.
+func signES256ASN1(t *testing.T, hdrJSON, claimsJSON string) string {
+	t.Helper()
+	return jwsSigned(t, hdrJSON, claimsJSON, ecSignerASN1(t, testKeys(t).ec))
 }
 
 // payloadFor is a claims body that passes every claim check for an RP configured with the given issuer,
@@ -409,19 +440,19 @@ func TestParseJWKS(t *testing.T) {
 	})
 }
 
-// TestParseJWKSRealFreeIDPDocument parses the JWKS freeidp served when WP30 captured it. The fixture
-// keys above are generated to be exactly what the parser expects; this is the document a real deploy
-// fetches, and it is the only cheap way to know the parser reads real-world encodings and not just its
-// own test data. It also pins what the WP30 report records about freeidp: eleven EC/P-256/ES256 keys
-// and no RSA key at all, so every real token lands on the ECDSA path even though the discovery document
-// advertises RS256 too.
+// TestParseJWKSRealFreeIDPDocument parses the JWKS freeidp serves. The fixture keys above are
+// generated to be exactly what the parser expects; this is the document a real deploy fetches, and it
+// is the only cheap way to know the parser reads real-world encodings and not just its own test data.
+// It also pins what freeidp publishes: twelve EC/P-256/ES256 keys (eleven at WP30's capture, twelve
+// at the 2026-12-22 re-capture that added aCRH0cdcyk3fK5oV) and no RSA key at all, so every real
+// token lands on the ECDSA path even though the discovery document advertises RS256 too.
 func TestParseJWKSRealFreeIDPDocument(t *testing.T) {
 	set, err := parseJWKS([]byte(realFreeIDPJWKS), time.Now().UTC())
 	if err != nil {
 		t.Fatalf("parseJWKS(real freeidp document): %v", err)
 	}
-	if len(set.keys) != 11 {
-		t.Errorf("len(keys) = %d, want the 11 keys the document lists", len(set.keys))
+	if len(set.keys) != 12 {
+		t.Errorf("len(keys) = %d, want the 12 keys the document lists", len(set.keys))
 	}
 	for kid, k := range set.keys {
 		if k.alg != "ES256" {
@@ -676,6 +707,22 @@ func TestVerifySignature(t *testing.T) {
 		signRS256(t, headerJSON("RS256", rsaJWKID), payload),
 		payloadB64(t, strings.ReplaceAll(payload, "user-1", "user-2")))
 
+	// An RP against the real freeidp JWKS document (realFreeIDPJWKS), so the captured-token row below
+	// verifies against the key the live issuer actually published under kid aCRH0cdcyk3fK5oV. The
+	// token is not signed by the fixture key set and cannot be: nothing here minted it.
+	realURL, _ := jwksServer(t, realFreeIDPJWKS)
+	rpReal := rpAgainst(t, realURL, time.Hour, 0)
+
+	// 64 bytes of arithmetic progression: the does-not-verify counterpart to the garbage row. It is
+	// the right *length*, so the F58 length check lets it through to the math — and the math
+	// refuses it. Between the two rows, "wrong-length segment" and "signature that does not verify"
+	// are pinned to different error strings, which is exactly the distinction F58's evidence base
+	// said this code could not make.
+	esGarbage := make([]byte, 64)
+	for i := range esGarbage {
+		esGarbage[i] = byte(i)
+	}
+
 	for _, tc := range []struct {
 		name    string
 		rp      *OIDCRP
@@ -683,7 +730,13 @@ func TestVerifySignature(t *testing.T) {
 		wantErr string
 	}{
 		{"RS256, signed by the published key", rp, signRS256(t, headerJSON("RS256", rsaJWKID), payload), ""},
+		// The three shapes F58's fix must tell apart, each pinned by its own row: the raw 64-byte
+		// r||s form (verifies — the form §4.1.4 requires and a conformant issuer signs), the DER
+		// form (the strict branch's answer: the wrong-length error, not a silent re-verification),
+		// and the token captured from the live issuer itself.
 		{"ES256, signed by the published key", rp, signES256(t, headerJSON("ES256", ecJWKID), payload), ""},
+		{"ES256, DER signature from the published key — the encoding §4.1.4 forbids", rp, signES256ASN1(t, headerJSON("ES256", ecJWKID), payload), "want the 64-byte fixed-width r||s form"},
+		{"ES256, the id_token captured from the live issuer on 2026-12-22", rpReal, realFreeIDPToken, ""},
 		{"RS256, signed by a key its own issuer publishes", rpOther, signedByOther, ""},
 		{
 			// The row the interim could not fail: a valid RS256 signature from a key the fixture issuer
@@ -693,7 +746,12 @@ func TestVerifySignature(t *testing.T) {
 		},
 		{"RS256, signature computed over a different payload", rp, swapped, "signature does not verify"},
 		{"RS256, garbage signature", rp, headerB64(t, "RS256", rsaJWKID) + "." + payloadB64(t, payload) + ".ZmFrZQ", "signature does not verify"},
-		{"ES256, garbage signature", rp, headerB64(t, "ES256", ecJWKID) + "." + payloadB64(t, payload) + ".ZmFrZQ", "signature does not verify"},
+		// The ES256 garbage row, verbatim from the WP30 table with its assertion re-pinned: three
+		// bytes is a wrong-length segment, and under the strict reading the length check answers
+		// before any crypto does — three bytes is not valid DER either, so no encoding quirk can
+		// rescue it. The row after it is the does-not-verify counterpart at the right length.
+		{"ES256, garbage signature", rp, headerB64(t, "ES256", ecJWKID) + "." + payloadB64(t, payload) + ".ZmFrZQ", "want the 64-byte fixed-width r||s form"},
+		{"ES256, 64-byte garbage signature", rp, headerB64(t, "ES256", ecJWKID) + "." + payloadB64(t, payload) + "." + base64.RawURLEncoding.EncodeToString(esGarbage), "signature does not verify"},
 		{"RS256, signature segment is not base64url", rp, headerB64(t, "RS256", rsaJWKID) + "." + payloadB64(t, payload) + ".!!!!", "decode id_token signature"},
 		{"RS256, header with no kid", rp, base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","typ":"JWT"}`)) + "." + payloadB64(t, payload) + ".ZmFrZQ", "header has no kid"},
 	} {
@@ -742,10 +800,12 @@ func swapPayloadSegment(t *testing.T, token, newPayloadB64 string) string {
 	return parts[0] + "." + newPayloadB64 + "." + parts[2]
 }
 
-// realFreeIDPJWKS is the JWKS document freeidp served at https://10.10.111.140/.well-known/jwks.json
-// when WP30 captured it on 2026-12-20, verbatim. It is a fixture and not a generated key on purpose:
-// the eleven keys below are what a real deploy of this code fetches, and their encodings (URL-safe
-// base64, fixed-width coordinates) are the ones the parser has to get right in production.
+// realFreeIDPJWKS is the JWKS document freeidp served at https://10.10.111.140/.well-known/jwks.json,
+// verbatim: captured by WP30 on 2026-12-20 (eleven keys) and re-captured on 2026-12-22, when the
+// issuer added the twelfth — aCRH0cdcyk3fK5oV, the key realFreeIDPToken below is signed with. It is
+// a fixture and not a generated key on purpose: the keys below are what a real deploy of this code
+// fetches, and their encodings (URL-safe base64, fixed-width coordinates) are the ones the parser has
+// to get right in production.
 const realFreeIDPJWKS = `{
   "keys": [
     {"kty":"EC","use":"sig","alg":"ES256","kid":"AV4eGsKI5DVp69YA","crv":"P-256","x":"1spfV-813m7Mb-Zr-gQQRWkeL9KXYBgIzRmMUcFVtj8","y":"cg0uEjqow_birceC9XQVegJFpIVSx2LsQ-ZQuFUbPwQ"},
@@ -754,6 +814,7 @@ const realFreeIDPJWKS = `{
     {"kty":"EC","use":"sig","alg":"ES256","kid":"L0Q3AMx3jQlanUzR","crv":"P-256","x":"OtwuBtZ6HNoFa8hmU-B8PNvK44jZhj0Yk3ASkrLN5qg","y":"KgI0ivsnmaHVU5fKpwNoiHYAOfFvp6GIPMnoT5WYHTc"},
     {"kty":"EC","use":"sig","alg":"ES256","kid":"RMYo676v-XnSXidw","crv":"P-256","x":"T6oidWJ1WQu7eWGnn5-2sgZQnG9eMVCTP4DJ7lUFYxs","y":"vovZpL3bmOQVln10AavXP0kZQdBQwqZv28qhOnuI9-g"},
     {"kty":"EC","use":"sig","alg":"ES256","kid":"Vw9IVH15IWB15nGt","crv":"P-256","x":"ivynfFSq6T_SFh6pABj_pWC_vgFkwXCgZLl7ruWGVOQ","y":"AaNhCiniXMbUeMWLudbALgQd491KXC1_azrnMyCCUHo"},
+    {"kty":"EC","use":"sig","alg":"ES256","kid":"aCRH0cdcyk3fK5oV","crv":"P-256","x":"RpE8yBiqcQ907LAYHSiUDLwutxw8NbJWZsAw7I8w84M","y":"h95iOWcXfrOj6VZAVZhl7Pmz4hnm1esl_CYQrkXtr2o"},
     {"kty":"EC","use":"sig","alg":"ES256","kid":"ba07oMH1ifDR5p3e","crv":"P-256","x":"yi5gkRBpWMzaTc5X9K5FeJi5QG9L-fm2ZO-8GLg-y84","y":"2Gu-g7p7u0pEM7hfz08MX_J_FP9Abg9KrkNL7L96ijU"},
     {"kty":"EC","use":"sig","alg":"ES256","kid":"fPiKAkb73XWQmaks","crv":"P-256","x":"059h2Ns5b2KCighvdIj3tfpp9UXIekFOHoeW0WqQZbE","y":"f7KGip_Y_MiA2YE2hH3Pt1HES24uq-ndSvkUdIroc_Q"},
     {"kty":"EC","use":"sig","alg":"ES256","kid":"olVeyBU7FyMGKwSh","crv":"P-256","x":"Rxc4jP_Yz4N-Ccof2QK3xf0Wee7qTHhymqINTZTXVPY","y":"WpRCGP4ackzYcui8ZGX5HK3TQKNqNW7juSEZ50mjZAM"},
@@ -761,3 +822,13 @@ const realFreeIDPJWKS = `{
     {"kty":"EC","use":"sig","alg":"ES256","kid":"zCq-U_Jeta9tcgxB","crv":"P-256","x":"fSB0s0bCRn1L0K4-Q9swFk4dT6IppDR_NohxVYOtAss","y":"SIrJTlNMpvaIcnF-MLR8fKC86VzvLRCknYe5YkhNk8E"}
   ]
 }`
+
+// realFreeIDPToken is the id_token freeidp issued on 2026-12-22 through the real authorization-code
+// flow (iat 1797902903), captured verbatim: header, payload, and the 86-character signature
+// segment that decodes to the 64-byte fixed-width r||s form — nothing here re-minted it. It is the
+// token F58 was measured on, and the TestVerifySignature row that carries it runs the token through
+// the same code path a login does. verifySignature rather than the full Verify is deliberate: the
+// claim checks are Verify's own, and the exp below expired within the hour — the table is about the
+// signature, which is the half F58 broke. The old code verified it with VerifyASN1 and got false;
+// this row is the proof the fixed branch gets true.
+const realFreeIDPToken = `eyJhbGciOiJFUzI1NiIsImtpZCI6ImFDUkgwY2RjeWszZks1b1YiLCJ0eXAiOiJKV1QifQ.eyJhdF9oYXNoIjoidUNwdGI2SVBxT0F4UXBBcWdMMzQ4USIsImF1ZCI6ImNtdXgtbWFuYWdlci13ZWIiLCJhdXRoX3RpbWUiOjE3OTc5MDI5MDMsImF6cCI6ImNtdXgtbWFuYWdlci13ZWIiLCJleHAiOjE3OTc5MDY1MDMsImZhbWlseV9uYW1lIjoiZTJlIiwiZ2l2ZW5fbmFtZSI6ImNteHdlYiIsImlhdCI6MTc5NzkwMjkwMywiaXNzIjoiaHR0cHM6Ly8xMC4xMC4xMTEuMTQwIiwibG9jYWxlIjoiZW4iLCJuYW1lIjoiY214d2ViIGUyZSIsInByZWZlcnJlZF91c2VybmFtZSI6ImNteHdlYi1lMmUiLCJzdWIiOiJjbXh3ZWItZTJlIn0.0zuephCsPQq1w__HDW8FZ0nXWPm-5_Tx1Dmpmu5cbOBgjEuRLFjFZ4D8WGvKMNvw0c6LSkQbRb-t2K2WX28xww`

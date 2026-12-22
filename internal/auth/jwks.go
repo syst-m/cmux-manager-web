@@ -393,10 +393,28 @@ func (rp *OIDCRP) verifySignature(ctx context.Context, hdr jwtHeader, token stri
 		if !ok {
 			return fmt.Errorf("auth: oidc: kid %q is a %s key, cannot verify ES256", hdr.Kid, key.alg)
 		}
-		// VerifyASN1 takes the DER-encoded r||sequence form RFC 7518 §3.4 requires in a JWS, which is
-		// what crypto/ecdsa signs and verifies; the raw r||s concatenation is the SSH wire format and
-		// is not what a JWS carries.
-		if !ecdsa.VerifyASN1(ecKey, sum[:], sig) {
+		// F58, the encoding the branch verified in. It called ecdsa.VerifyASN1, which parses the
+		// DER SEQUENCE{r,s} Go's ASN.1 helpers produce — and the comment here cited §3.4 for it.
+		// §3.4 is RSASSA-PKCS1-v1_5, the RSA section; the rule for JWS ES256 lives in §4.1.4, and it
+		// says the signature is the base64url of the fixed-width r||s concatenation — 64 bytes for
+		// the P-256 every JWKS here publishes — and is emphatically not DER. That is why the branch
+		// rejected every token a conformant issuer signed, the app included: no real id_token had
+		// ever verified against it.
+		//
+		// The strict reading of §4.1.4, deliberately: exactly 2 × 32 bytes, no DER fallback. A
+		// tolerant verifier — raw first, DER on a length miss — cannot tell a conformant peer from a
+		// broken one, which is how F58 survived as long as it did: this app's only ES256 peers were
+		// itself and a fixture suite minting the wrong form. freeidp emits the raw form; every
+		// conformant issuer does. The DER case keeps its own error so the rejection stays legible
+		// instead of masquerading as a bad signature — a wrong-length segment and a does-not-verify
+		// signature are different failures, and the whole evidence base of F58 was that this code
+		// could not tell them apart.
+		if len(sig) != 64 {
+			return fmt.Errorf(
+				"auth: oidc: id_token signature is %d bytes, want the 64-byte fixed-width r||s form RFC 7518 §4.1.4 requires",
+				len(sig))
+		}
+		if !ecdsa.Verify(ecKey, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 			return fmt.Errorf("auth: oidc: id_token signature does not verify (ES256, kid %q)", hdr.Kid)
 		}
 	default:

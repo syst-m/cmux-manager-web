@@ -54,6 +54,13 @@ const (
 // mismatch in the table, plus the unknown-`kid` case beside it — the other half of "an unverifiable
 // token is an error, not a fallback".
 //
+// WP77 closed F58 and the proof moved once more, by the file's own charter above ("fixing F-01 can
+// update this proof"): the ES256 rows' signer was minting DER SEQUENCE{r,s} signatures — the same
+// encoding mismatch internal/auth/jwks_test.go's ecSigner carried — so the pair's "valid signature"
+// row was a token no IdP issues and it agreed with a verifier that could not verify one. The signer
+// now emits the RFC 7518 §4.1.4 fixed-width r||s form freeidp actually sends, and the garbage
+// row's assertion moved to the wrong-length error the strict branch names for it.
+//
 // The proof needs key material the RP can find. internal/auth's test keys are package-private, so
 // this file generates its own RSA and EC pair, publishes them as a JWKS over a local HTTP server,
 // and sets that server's URL as the RP's jwks_uri — which also keeps the proof off the network: with
@@ -165,8 +172,12 @@ func TestF01_OIDCIdTokenSignatureNotVerified(t *testing.T) {
 		// token this server verifies arrives over this path — leaving it unproven while RS256 was
 		// the only signed row would have proved the half that matters least.
 		{"ES256 header, valid signature", signES256(t, hdrES256, good), ""},
+		// Three bytes: neither the 64-byte r||s form nor valid DER, so the F58 length check names
+		// it before any crypto runs — the message moved here in WP77, when the branch stopped
+		// accepting the DER form and the row it used to answer with ("does not verify") went to
+		// the 64-byte-garbage case this file no longer needs to carry.
 		{"ES256 header, garbage signature", jwt(t, hdrES256, good, "Zm9v"),
-			`auth: oidc: id_token signature does not verify (ES256, kid "key-2")`},
+			`auth: oidc: id_token signature is 3 bytes, want the 64-byte fixed-width r||s form RFC 7518 §4.1.4 requires`},
 		// The key the kid names must be the key for the algorithm the header names: an RS256 header
 		// pointing at the EC key is not verifiable, whatever its signature bytes are.
 		{"RS256 header naming the ES256 key → rejected",
@@ -380,14 +391,22 @@ func rsaSigner(t *testing.T, key *rsa.PrivateKey) func([]byte) []byte {
 	}
 }
 
+// ecSigner signs the way a conformant issuer does: RFC 7518 §4.1.4 fixes a JWS ES256 signature as
+// the fixed-width 32||32 r||s concatenation. Before WP77 it minted its token with ecdsa.SignASN1
+// — DER, the encoding the pre-fix verifier in internal/auth/jwks.go demanded and no IdP emits — so
+// the proof's "valid signature" row and the verifier behind it shared the defect and agreed. This
+// is the same fix internal/auth/jwks_test.go's ecSigner got in the same wave.
 func ecSigner(t *testing.T, key *ecdsa.PrivateKey) func([]byte) []byte {
 	t.Helper()
 	return func(sum []byte) []byte {
 		t.Helper()
-		sig, err := ecdsa.SignASN1(rand.Reader, key, sum)
+		r, s, err := ecdsa.Sign(rand.Reader, key, sum)
 		if err != nil {
-			t.Fatalf("ecdsa.SignASN1: %v", err)
+			t.Fatalf("ecdsa.Sign: %v", err)
 		}
+		sig := make([]byte, 64)
+		r.FillBytes(sig[:32])
+		s.FillBytes(sig[32:])
 		return sig
 	}
 }
