@@ -1334,6 +1334,34 @@ Gate on merged `8e6d0ee`: `go test ./...` exit 0 (14 packages), `make -s lint` `
 `make render-check` ok, `make e2e E2E_PORT=8190` **58 passed (32.2s)**.
 
 
+## Wave 32 packages
+
+One package. It came out of the tag push, not out of the register: cutting the five missing release
+tags made `gh run list` readable enough to notice that CI had never been green on `main`.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP84 — CI's three red jobs](wave32-ci-red-jobs.md) | **F68** | `.github/workflows/ci.yml`, `.github/workflows/release.yml` | `7ff3211` |
+
+**The brief's premises were checked before it was written and two of them were still wrong.** The
+brief claimed `actionlint` sits in the repo's lint path (it does not — `grep -i actionlint Makefile` is
+empty) and that a fresh worktree needs `npm ci` (it does not — `Makefile:246-251` documents the
+`web/node_modules` symlink convention and skips the install under `-L`). Both were verified against the
+tree once the agent reported them, and both are recorded in F68 rather than quietly absorbed: this is now
+the fifth register entry whose whole content is a defect in a work-package file, alongside F26, F27, F40
+and F55.
+
+**The verification the report earned.** Branch tip matched the reported SHA exactly; the diff was the two
+files the package owns and nothing else; the worktree was clean; and the branch's two CI runs
+(`50985200884`, `50987077157`) were confirmed 7/7 green per job rather than accepted as "CI passed". The
+merge commit's own run is the stronger proof for the `web` fix, because the commit-back step is gated
+`if: github.ref == 'refs/heads/main'` and had therefore never executed on a branch run.
+
+Gate on merged `b0496f1`: `go build ./...` and `go vet ./...` exit 0, `go test ./... -count=1` exit 0
+(12 `ok`, 0 `FAIL`), `make -s lint` `0 issues.`, `make render-check` ok, `make e2e E2E_PORT=8196`
+**58 passed**.
+
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

@@ -1475,6 +1475,67 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F68 — CI could never go green on `main`: three defects in `.github/workflows/`, two of them claims about artefacts that do not exist
+
+Filed by WP84 (wave 32) and closed by it in the same package; measured by the orchestrator before the
+brief was written (`gh run list --workflow=ci.yml --limit 12` → the `e2e` job is `completed/failure` on
+**all twelve** recent `main` pushes, without exception) and re-measured on the merge.
+
+Three causes, all in `.github/workflows/`, and each one was a *claim* that disagreed with the artefact it
+described:
+
+1. **`ci.yml:173-180` committed the bundle back with a bare `git push`** — no lease, no fetch. The job's
+   own `checkout@v5` has `fetch-depth: 0`, so its local `main` is the triggering SHA and any concurrent
+   push rejects it: `! [rejected] main -> main (fetch first)` → `##[error]Process completed with exit
+   code 1`. The job reported a git race as a build failure, two steps after `make dist-check` — the step
+   that actually grades drift — had passed. Fixed by a bounded loop that fetches `origin/main`, checks
+   out its tip, **rebuilds** `web/dist` on that tree, commits if changed, and pushes
+   `--force-with-lease=refs/heads/main:<fetched-tip>`. The rebuild inside the loop is what keeps the two
+   outcomes apart: a concurrent push is absorbed and the pushed bundle is the build of the *merged* tree,
+   while genuine drift is still graded by `dist-check` and untouched by the loop. A bare
+   `--force-with-lease` was rejected because it refuses on exactly the race it must survive and discards
+   the concurrent run's output; dropping the commit-back was rejected because `ci.yml:170-172` states the
+   contract it exists to keep.
+2. **The `e2e` job required a secret the repository does not have.** `gh secret list` and `gh variable
+   list` both return empty and `ci.yml` contained **zero** `secrets.` references, so
+   `E2E_OIDC_CLIENT_SECRET_FILE` never existed and `e2e/server.sh` refused to start:
+   `FAIL: E2E_AUTH=oidc but E2E_OIDC_CLIENT_SECRET_FILE=/home/runner/.secrets-… is not readable` →
+   `make: *** [Makefile:365: e2e] Error 1`. The job could never have passed, so the twelve failures were
+   one permanent condition, not twelve regressions. Fixed by materializing the file from
+   `secrets.E2E_OIDC_CLIENT_SECRET` when set and writing an empty placeholder otherwise — the app reads
+   the value lazily, so `server.sh` starts and `16-oidc-login.spec.ts`'s own guard skips the journey.
+   Both branches name the field and the file and never the value (rule 6). CI now reports
+   `5 skipped / 53 passed` where the secret is absent; locally, with the file present, 58 passed. An
+   `if:` guard or `continue-on-error` was rejected as silent and whole-job.
+3. **`release.yml` is active and tag-triggered and produced no run for the five tags cut the same day.**
+   Measured with a probe matrix rather than guessed: one annotated tag fires in 3–7 s, a tag at an old
+   commit fires, REST ref creation fires, a branch update plus one tag fires, two tags in one push fires
+   twice — and **`git push --tags` with five produces zero runs**, the only shape that reproduces the
+   incident. `git ls-remote` confirmed all five refs were delivered, so the push succeeded and the trigger
+   fired nothing. Operational rule now recorded in the file's header: **one tag per push**. A second fact
+   came out of the same probe: `/actions/runners` reports zero self-hosted runners and a dispatch times
+   out reaching `10.10.111.134:5000` from a hosted runner, so the header's assumption that "the runner is
+   assumed cluster-adjacent" was never true and the workflow cannot complete its push half as written even
+   when it fires.
+
+**Two of the five findings are defects in the brief, not the code, and both were verified before being
+accepted.** The brief stated `actionlint` is in the repo's lint path — `grep -i actionlint Makefile` is
+empty, it is not. And the brief said a fresh worktree needs `cd web && npm ci`, which `Makefile:246-251`
+contradicts in prose the brief had not read: `web/node_modules` is a symlink in a worktree and `npm ci`
+follows it and empties the primary checkout, so the Makefile skips the install under `-L`. This is the
+same class as F26, F27, F40 and F55 — a work-package file whose own text is the defect — and it is the
+fifth such entry.
+
+**Status: Closed**, by WP84 (wave 32), `c9ab6b6`, merged `b0496f1`. The closure is checkable as
+`gh run list --branch main`: `b0496f1` is the first `main` push whose `web` job is `success`, and the
+branch runs `50985200884` and `50987077157` are the first two 7/7-green CI runs the repo has had.
+Named residue, none of it code: register a cluster-adjacent self-hosted runner and repoint both
+`runs-on` lines (`ci.yml`'s image job carries the same false assumption and had simply never run on
+`main`, sitting behind the always-red e2e job); `gh secret set E2E_OIDC_CLIENT_SECRET`, which is the
+user's action and until then CI says so out loud; and backfill the `v0.1.0`–`v0.1.4` GitHub Releases,
+which needs the runner first. The second freeidp fixture user's password
+(`E2E_OIDC_PASSWORD_FILE`) is the extension once the issuer is reachable from CI — see F64.
+
 ### F31 — the `prometheus.cache` schema split is deferred
 
 F1 was fixed by routing the one published key through `SetCacheTTL` (option (c) of the wave-22
