@@ -68,6 +68,13 @@ Consequences, all of which have bitten this repo:
 ## You own
 
 - `web/src/api/client.ts`, `web/src/api/client.test.ts` — the `logout()` export and its test
+- `web/src/api/client.test-d.ts`, `web/src/test/harness.tsx` — **added at F26's closure**, 2026-12-22.
+  Neither was on the original list and both are forced: `client.test-d.ts:149`
+  (`Methods = Expect<Equals<keyof Declared, keyof typeof api>>`) is a compile error the moment `api`
+  gains a member, so `Declared` must gain `logout`; and `harness.tsx:78` is the stub route row
+  `'POST /api/v1/logout'` that `client.test.ts`'s `CALLS` loop needs the moment the method exists.
+  One line each, neither discretionary. The original list graded itself on files it owned while being
+  checked by files it did not — see [F26](../FOLLOW-UPS.md).
 - `web/src/App.tsx`, `web/src/App.test.tsx` — the `Topbar` control and its test
 - `web/src/styles/components.css` — only if the control needs a class the existing token set does
   not cover; prefer reusing what `Topbar` already renders with

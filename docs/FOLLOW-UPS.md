@@ -1111,7 +1111,18 @@ form; a standalone named export would have failed both tripwires.)
 > **Pointed at by** `docs/work-packages/wave22-web-logout.md:132` — *"two mutations confirmed applied
 > and confirmed failing; nothing outside the owned files changed."*
 
-**Status: Open.** Found by WP62, wave 22. The edit is made; the entry is the standing claim that a
+**Status: Closed**, by the orchestrator on 2026-12-22 — the two files are now on WP62's **You own**
+list, with the line each one forces. Both premises re-checked rather than inherited: the package names
+neither file anywhere (`grep -n 'client\.test-d\.ts\|test/harness\.tsx'` over the brief returns zero
+hits), and both tripwires are where the entry says — `client.test-d.ts:149` and `harness.tsx:78`. The
+general rule the entry was reaching for, stated now that it is fixed: **a** You own **list that omits a
+file the package's own gate compiles against is a list that grades itself on a subset** — the fix is to
+put the tripwire on the list, never to relax the tripwire. This is the fourth register entry whose whole
+content is a defect in a work-package file rather than in code (with F27, F40 and F55), and the shape
+repeats in all four: the brief asserts a premise, the gate disagrees, and the entry that records the
+disagreement is the only artefact that survives with the truth in it.
+
+Found by WP62, wave 22. The edit is made; the entry is the standing claim that a
 package's ownership list must cover the files its own verification pins.
 
 ### F27 — two of the premise table's greps do not reproduce
