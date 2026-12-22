@@ -1052,9 +1052,12 @@ type wsLiveResource struct {
 // ws.go supplies the `id` alias beside it rather than renaming a field the REST route declares.
 //
 // The cost is stated honestly: every snapshot and every 2 s poll re-runs the comparison for every
-// pod, and the comparison reads one Secret per secret reference — the same reads the per-session
-// REST route makes, multiplied by connections. Acceptable at the fixture's scale; the FOLLOW-UPS
-// note carries what it costs at a larger one.
+// pod. The comparison used to read one Secret per secret reference straight from the API — the same
+// reads the per-session REST route makes, multiplied by connections (F37) — and since WP74 the
+// reads are watch-maintained: the three names the Role grants are served by three name-scoped
+// Secret informers in internal/kube, so a hit records no API call at all and only a reference to a
+// Secret outside that set still makes a by-name GET. Per-connection multiplication now multiplies
+// informer reads, not API requests.
 var wsLiveResources = []wsLiveResource{
 	{
 		name: "sessions",
