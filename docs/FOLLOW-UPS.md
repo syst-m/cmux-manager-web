@@ -1475,6 +1475,70 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F69 — `image`'s push assumed a cluster-adjacent runner that has never existed
+
+Filed by WP86 (wave 33) and closed by it in the same package; the orchestrator measured the failure on
+the merge commit rather than reading it off the report.
+
+`ci.yml:357-360` said, of the main-push step:
+
+> The registry speaks plain HTTP on the cluster net. On a self-hosted runner it is configured once
+> (insecure-registries / containerd registry config); the runner image here is assumed to be
+> cluster-adjacent — deployment.md §5.1 publishes to it from CI on every main push.
+
+`ci.yml:326` is `runs-on: ubuntu-latest`, and `gh api repos/syst-m/cmux-manager-web/actions/runners`
+returns `total_count: 0`. **The assumption was never true, so the job has never published anything from
+any main push** — which is why the defect survived: `image` `needs:` `web` and `e2e`, both of which were
+red on every main push until WP84, so `image` was `skipped` and never reached the step that fails. The
+first run in the repo's history where the job actually ran is `50988981523` (the run for WP84's own merge
+commit `b0496f1`), and it says so:
+
+```
+buildx failed with: ERROR: failed to build: failed to solve: DeadlineExceeded:
+failed to push 10.10.111.134:5000/ade-sandbox/cmux-manager-web:b0496f1:
+Head "https://10.10.111.134:5000/v2/ade-sandbox/cmux-manager-web/blobs/sha256:06cfeebf…":
+dial tcp 10.10.111.134:5000: i/o timeout
+```
+
+The image built; the push timed out. A GitHub-hosted runner cannot route to an RFC1918 address inside the
+cluster's network, and the registry's own unreachability from *outside* the cluster is a separate, still
+open condition (the `registry-ns` pod has been stuck in `ContainerCreating` since a 10Gi→120Gi PVC patch,
+`resize2fs: Permission denied to resize filesystem`) — the entry is about the workflow's false premise,
+not about the pod.
+
+WP86 took the option that is correct in both registry states rather than the one that needs
+infrastructure to be verifiable: `Probe the registry before the push` (`id: registry`) asks `GET /v2/`
+over http then https with a 5s timeout — any HTTP answer means alive, 200 or 401, because it is a
+reachability probe and not an auth check — and the push runs only when
+`steps.registry.outputs.reachable == 'yes'`. Otherwise `main — push skipped (registry unreachable)`
+writes the job summary naming what was not published, the consequence, and the remedy, so **a green job
+that did not publish is distinguishable from one that did**. That is the same shape WP84 used for the e2e
+secret, and the same reason: `continue-on-error` and an `if:` guard on the whole job muffle the signal
+instead of naming it.
+
+The three rejected options are on the record because the brief forced a position: a bare
+`runs-on: [self-hosted, …]` is the right end state but with zero registered runners it makes every PR
+pending forever — it breaks the PR path to fix the main path, and proves nothing on the branch; deleting
+the push (the kaniko `make push-local` route at `Makefile:140` is what all five releases actually used)
+removes a function rather than repairing it, retires the `:dev` tracking tag's only producer, and leaves
+`release.yml`'s identical defect in place; `continue-on-error` is rejected by WP84's precedent.
+
+**Status: Closed**, by WP86 (wave 33), `d89e314`, merged `a36cbd5`. Checkable as: `git diff --name-only
+1a889f6..d89e314` is `.github/workflows/ci.yml` alone (+70 −7); PR #5's run `50992782008` is `success`
+on all seven jobs; and the next `main` push's `image` job carries a job summary that says the push was
+skipped. Two things the PR run could not prove and the orchestrator checked directly: that
+`IMAGE_REPO` reaches the new `run:` blocks as a shell variable (it does — `env:` at `ci.yml:39` is
+workflow-level, so every step inherits it), and that the probe script behaves correctly, run with
+`GITHUB_OUTPUT` set against four `IMAGE_REPO` shapes — the real (down) registry → `no`, a live HTTP server
+→ `yes`, a dead port → `no`, a port-less value → the `:80` fallback → `no`.
+
+**Named residue, none of it code:** (a) `release.yml`'s push half carries the identical
+unreachable-registry defect and should take the same probe or the same runner repoint; (b) when a
+cluster-adjacent self-hosted runner is registered, `runs-on` is repointed in both workflows, one line
+each, after which the probe passes on every push and the gate degrades into a no-op that needs no
+deleting; (c) the `v0.1.0`–`v0.1.4` GitHub Releases still need backfilling, which needs the runner first
+(F68's residue, unchanged).
+
 ### F68 — CI could never go green on `main`: three defects in `.github/workflows/`, two of them claims about artefacts that do not exist
 
 Filed by WP84 (wave 32) and closed by it in the same package; measured by the orchestrator before the
