@@ -1,6 +1,6 @@
 # Design system
 
-Status: **in review — one direction implemented, two proposed** · Last updated: 2026-12-20 · Related: [mockups](mockups/) · [ux](ux.md) · [architecture](architecture.md) · [plan](plan.md)
+Status: **approved — Vellum is the implemented direction; Foundry and Ledger stay proposed, now ranked (§1.4)** · Last updated: 2026-12-22 · Related: [mockups](mockups/) · [ux](ux.md) · [architecture](architecture.md) · [plan](plan.md)
 
 The look-and-feel layer: colour, type, spacing, components, and the rules the mockups in
 [mockups/](mockups/) are built from. Hand-written CSS with tokens — no Tailwind, matching both
@@ -13,8 +13,8 @@ proposed alternatives, rendered per screen, with a place to record the answer.
 
 **Implemented: Vellum.** Everything in §2–§6 documents one direction — the warm neutral surfaces
 and violet accent that `web/src/styles/tokens.css` ships today, and the eight original mockups.
-**Proposed, unranked: Foundry and Ledger** (§1.2), added in WP24 and rendered on the three
-highest-traffic screens in [mockups/](mockups/).
+**Proposed: Foundry and Ledger** (§1.2), added in WP24 and rendered on the three
+highest-traffic screens in [mockups/](mockups/), and ranked in §1.4.
 
 This section exists because the M1 gate — `plan.md:289`, *"mockups complete 8/8. `Awaiting your
 approval`"* — has been open since before M2 started. It could not close while there was exactly one
@@ -75,6 +75,36 @@ theme switch, which is what this document has to say out loud:
   `mockups.css` and `tokens.css` have identical values. Wave 10's job is to keep that true after the
   rewrite — a direction approved in the mockups and not carried into `tokens.css` is the failure
   mode this package exists to prevent.
+
+### 1.4 The ranking, and where the answer is actually recorded
+
+Added 2026-12-22. Two things this section had never had: a ranking of the three directions, and a
+statement of *where the review's answer lives*.
+
+**The ranking.**
+
+| Rank | Direction | Why it sits here |
+|---|---|---|
+| **1** | **Vellum** — implemented | Approved at the M1 gate on 2026-12-20 and shipped in `web/src/styles/tokens.css`. Everything below is the alternative, not a live contest. |
+| **2** | **Foundry** | The cheapest and most reversible alternative in the set. It changes the layout system — 72px rail, 2px spacing root, 30px controls, flat bordered cells — while inheriting Vellum's validated hexes **verbatim**, so §7's palette manifest needs no re-validation and reverting is restoring one file with no colour churn. Its cost is real and flagged: both webfonts go, and the 40px hero figure shrinks to 24px. |
+| **3** | **Ledger** | The most expensive, and the only one that changes a *rule* rather than a value. 49 of 67 tokens differ, it adds a token kind Vellum has no slot for (`--font-display`), and it breaks §3's "no display or serif face anywhere" — so adopting it edits §3 as well as §2.1 and §7. |
+
+**The one substantive quality argument in the set belongs to the lowest-ranked direction, and it is
+separable.** Ledger's re-stepped ramp clears 3:1 on all eight light slots, which is what lets it drop
+the contrast relief §2.4 needs for Vellum's light mode. That is a colour-system win, not a layout win,
+and nothing about it requires Ledger's serif figures, its blue accent, or its 1360px measure. If light
+mode is ever made a first-class target, the move is to take **Ledger's ramp without Ledger's layout** —
+which the current document makes awkward because §1.2 bundles the two. Worth splitting §1.2's table into
+palette and layout columns if that ever gets taken up.
+
+**Where the answer is recorded.** [mockups/index.html](mockups/index.html) says *"the radios above are
+the record"*. That is not true and it is why this review has read as still-open for two days after the
+gate closed: static radio state on a page served over HTTP lives in one browser's DOM for one page load
+and never reaches the repository. The radios are an **input device**, not a record. The record is this
+section — a direction is adopted when it is named here, in a commit, and the mockups' radio state is
+incidental to it. Recorded as part of closing the M1 record rather than as a new approval: the gate is
+the user's alone, it closed on 2026-12-20 for the mockup set as drawn, and nothing in this section
+reopens it or adopts Foundry or Ledger on their own.
 
 ## 2. Colour
 
