@@ -603,7 +603,9 @@ WP82's rows fail without it on go1.26 *by restoring* the partial fill by hand ra
 old code emitted a claim. Two footnotes for whoever inherits it: the go1.26.0 toolchain binary refuses
 to run when `GOROOT=/opt/go` overrides its own root (`compile: version "go1.26.8" does not match go
 tool version "go1.26.0"`), so cross-toolchain verification has to lean on the byte-identical source
-instead of running both compilers.
+instead of running both compilers. (That host value is itself now fixed in the Makefile — see
+[F75](#f75--make-handed-every-go-recipe-a-stale-goroot-so-make--s-lint-was-red-on-a-machine-that-was-fine)
+— so the workaround this footnote prescribed, `env -u GOROOT`, is now what the build does on its own.)
 
 **Status: Recorded**, by WP82 (wave 30) in its report and filed here on merge `c36bb79`. Recorded rather
 than Open because there is nothing left to do: the behaviour is a property of the toolchain, the fix is
@@ -1676,6 +1678,57 @@ property is a family property, not a point property, so they now say so). Left a
 `CHANGELOG.md:119`, `docs/deploy-log.md:43`, the wave briefs, `docs/plan.md:61`, `docs/ux.md:233`,
 `docs/mockups/terminal.html:30`, `pen/…/last-run.txt` — those record what was true when written,
 including that the local toolchain here is still go1.26.8.
+
+### F75 — make handed every `go` recipe a stale `GOROOT`, so `make -s lint` was red on a machine that was fine
+
+**Status: Closed**, by WP93 (wave 37), `7106893`, PR #13, merged `d070728`.
+
+Filed here rather than absorbed into [F66](#f66--f62-s-premise-was-pre-1-26-encoding-json-go-mod-s-floor-already-validates-before-it-fills),
+whose footnote first recorded the host quirk, because F66 is `Recorded` — its job is to stop the next
+reader re-deriving F62 against a decoder that cannot produce it, and closing it would say something
+about `encoding/json` that this fix does not change.
+
+The defect: this shell's profile exports `GOROOT=/opt/go` (go1.26.8) while `go.mod:3`'s floor makes
+`GOTOOLCHAIN=auto` re-exec a pinned go1.27. `go` itself copes — it re-derives its root from its own
+binary — but the value travels *down* through make's environment into every recipe that runs `go`,
+directly or through a script that shells out to it. `go-licenses` is where it surfaced: under the
+mismatch it exits 1 with a wall of `does not have module info` errors, its CSV is dropped, and
+`licenses-check` grades 2 of 3 expected files. WP87 made that a loud FAIL rather than a silent shrink,
+which fixed the reporting and left the host wrong — so from WP87 onward, a machine with a stale profile
+variable fails a gate it should pass, and every package worked around it by typing `env -u GOROOT`
+instead of fixing the Makefile. Three packages named the fix independently — WP87 in its merge
+footnote, WP91, and WP92, the last of them correct that the one-line change sat outside its ownership
+at the time it was written.
+
+WP93's fix is one line plus its justification: `unexport GOROOT` after `MODULE :=`. `unexport` governs
+variables that arrived from the *environment*, not only ones the makefile sets, so one line covers all
+eight go-invoking recipes — including the two Python ones, which inherit the value and pass it into
+`go-licenses` in their own subprocess environments. The alternative, prefixing all eight with
+`env -u GOROOT`, works and is what everyone had been typing by hand; it is eight places to maintain and
+eight for the next recipe to forget. The mechanism was probed rather than inferred from a green lint: a
+bare `make -f probe.mk probe` prints `GOROOT=[/opt/go]` to its recipe shell and `GOROOT=[]` once the
+`unexport` sits above it. CI sets no `GOROOT` at all, which makes the change a no-op there — the
+property that makes it safe to land rather than a host-specific hack CI cannot see.
+
+Verified by the orchestrator independently of the report, and the verification is the point: the bug is
+invisible to anyone already typing `env -u GOROOT`, so the gate had to be the bare invocation. Base
+`6ade4a6` bare `make -s lint` exits **2** at `Makefile:213: licenses-check`; branch bare exits **0**;
+branch under `env -u GOROOT` exits **0**. The healthy path provably did not move — `diff` of the
+branch's bare log against its `env -u GOROOT` log is one line, the test-suite timing. `make render-check`
+exits 0 and the tree stays clean.
+
+### F76 — the `## licenses:` docblock says the target "needs no toolchain", which the `go-licenses` path contradicted first
+
+**Status: Open**, found by WP93 (wave 37) while making the change, and reported rather than fixed
+because it is not WP93's edit to make.
+
+`Makefile:206`'s doc-comment for the `licenses:` target claims it needs no toolchain on the grounds that
+both inputs are committed files. `scripts/gen-licenses.py` has always shelled out to `go-licenses` for
+the Go half — that is the whole reason F70's sub-defect and F75's mismatch were visible through it at
+all — so the claim was inaccurate before WP93 existed and remains inaccurate after it. WP93 left it
+alone correctly: its own change did not make the sentence wrong, and editing it would put an unrelated
+fix inside a package whose diff was one `unexport`. Filed so the next `Makefile` package folds it in
+rather than re-filing it as an oversight.
 
 ### F70 — `docs/licenses/` is a committed generated artefact no Go-deps PR can ship
 

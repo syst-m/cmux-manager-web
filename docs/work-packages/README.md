@@ -1590,6 +1590,23 @@ invocation nobody has been running: a bare `make -s lint` with no prefix, which 
 fails today, plus the same command under `env -u GOROOT` on base and branch to prove the healthy path
 did not move.
 
+It merged as `d070728` from PR #13 (head `7106893`) and closes [F75](../FOLLOW-UPS.md), with the
+`env -u GOROOT` workaround F66's footnote prescribed now performed by the build itself. The diff is
+`Makefile` alone, +25/−0 — one `unexport GOROOT` and its 24-line justification — and the brief's
+preferred shape held: the alternative of prefixing all eight go-invoking recipes works and is what
+everyone had been typing by hand, but it is eight places to maintain and eight for the next recipe to
+forget. The agent probed the mechanism instead of inferring it from a green lint (`make -f probe.mk
+probe` prints `GOROOT=[/opt/go]` to its recipe shell, `GOROOT=[]` with the `unexport` above it), which
+is the evidence the brief asked for and not a restating of its own conclusion.
+
+Two things worth carrying. The acceptance test was the invocation nobody had been running: base bare
+`make -s lint` exits **2**, branch bare exits **0**, branch under `env -u GOROOT` exits **0**, and
+`diff` of the branch's two logs is one line — the test-suite timing. A package that had merely
+re-run the prefixed command would have reported green without proving anything, because the prefix is
+what masked the defect for three waves. And the agent reported a second defect it found but correctly
+did not fix — the `## licenses:` docblock claims the target "needs no toolchain", which the
+`go-licenses` path contradicted first — filed as F76 rather than folded into a one-line diff.
+
 
 ## Decision log
 
