@@ -8,9 +8,10 @@
  *   The two suites must never pick up each other's files — a vitest `*.test.tsx` is not a Playwright
  *   spec and vice versa, and the file-name patterns already keep them apart (`*.spec.ts` vs
  *   `*.test.tsx`).
- * - **Two webServer entries, two profiles — WP50's topology decision.** The config used to start one
- *   `server.sh` on one `E2E_PORT`; it now starts two: the local-profile server on `E2E_PORT` and
- *   the off-profile server (`E2E_AUTH=off`) on `E2E_PORT + 1`. The decision and its rejected
+ * - **Three webServer entries, three profiles — WP50's topology decision, extended by WP78.** The
+ *   config used to start one `server.sh` on one `E2E_PORT`; it now starts three: the local-profile
+ *   server on `E2E_PORT`, the off-profile server (`E2E_AUTH=off`) on `E2E_PORT + 1`, and the
+ *   oidc-profile server (`E2E_AUTH=oidc`) on `E2E_PORT + 2`. The decision and its rejected
  *   alternative live at the `webServer` block below, which is where the trade was written down.
  * - **One worker, no parallelism — and WP23 kept it that way on purpose.** The reasons stack, and the
  *   config comment now carries them because "we've always done it this way" is not one of them:
@@ -44,8 +45,10 @@
  *   no sudo — see e2e/README.md), and Firefox would double the CI install time to re-test CSS. Mobile
  *   coverage comes from the **viewport**, not the engine: lib/screenshots.ts captures at
  *   `docs/design.md`'s 390px as well as its 1440px, and 11-attention asserts the mobile tab bar at
- *   390px. Adding a project later is a one-line change to `projects`, which is why it is a decision
- *   recorded here rather than a framework change.
+ *   390px. Adding a project later is a one-line change to `projects` — which is exactly what WP78
+ *   did: the second project, `chromium-oidc`, is the same engine on a different `baseURL`, and it
+ *   is a *profile* project, not an engine project, so the engine argument above still holds for
+ *   both. Firefox and WebKit remain unpurchased.
  *
  * Nothing here can pass vacuously: if @playwright/test is not installed, `require` fails; if the
  * chromium binary is missing, launch errors with the path it looked for; if the server does not
@@ -57,12 +60,13 @@ import { defineConfig, devices } from '@playwright/test';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { BASE_URL, OFF_BASE_URL, OFF_PORT } from './lib/topology';
+import { BASE_URL, OFF_BASE_URL, OFF_PORT, OIDC_BASE_URL, OIDC_PORT } from './lib/topology';
 
-// PORT, BASE_URL, OFF_PORT and OFF_BASE_URL live in lib/topology.ts: the derivation (`E2E_PORT`,
-// the off port defaulting to it + 1) stayed single-source, but moved out of this file so the specs
-// read the exact same values the webServer entries below are started with. The config used to own
-// the derivation inline; WP50 moved it so there is exactly one place that computes it.
+// PORT, BASE_URL, OFF_PORT, OFF_BASE_URL, OIDC_PORT and OIDC_BASE_URL live in lib/topology.ts: the
+// derivation (`E2E_PORT`, the off port defaulting to it + 1, the oidc port to + 2 since WP78)
+// stayed single-source, but moved out of this file so the specs read the exact same values the
+// webServer entries below are started with. The config used to own the derivation inline; WP50
+// moved it so there is exactly one place that computes it.
 
 // Chromium's shared libraries and fonts, for the case where the system has neither.
 //
@@ -131,7 +135,30 @@ export default defineConfig({
     launchOptions: { args: ['--no-sandbox', '--disable-dev-shm-usage'], env: launchEnv },
   },
 
-  projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
+  // Two projects since WP78, and the split is by auth profile, not by engine. `chromium` keeps the
+  // fifteen original legs on the local server (the top-level `use.baseURL` still points at it) and
+  // testIgnore keeps the oidc spec out of it; `chromium-oidc` is the same device profile with a
+  // `baseURL` of its own, plus `ignoreHTTPSErrors` — the pages it grades are the ones that stop at
+  // the issuer mid-flow, and the issuer's certificate is signed by the freeidp CA this browser's
+  // profile does not trust. `ignoreHTTPSErrors` on the chromium project would be a quieter version
+  // of disabling TLS verification for every leg; scoped to the project that actually visits the
+  // issuer, it covers exactly the legs that navigate there.
+  projects: [
+    {
+      name: 'chromium',
+      use: { ...devices['Desktop Chrome'] },
+      testIgnore: '**/16-oidc-login.spec.ts',
+    },
+    {
+      name: 'chromium-oidc',
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: OIDC_BASE_URL,
+        ignoreHTTPSErrors: true,
+      },
+      testMatch: '**/16-oidc-login.spec.ts',
+    },
+  ],
 
   // ——— The topology decision (WP50) —————————————————————————————————————————————
   //
@@ -146,15 +173,17 @@ export default defineConfig({
   // **Both up, second port** was chosen instead. Costs, stated plainly:
   //   - a second process pair (fake-kube-api + cmxweb) and its own scratch dir, per run; the run is
   //     ~24s of tests plus two server startups, so the added cost is seconds, not minutes;
-  //   - a second port to keep free: `make e2e`'s preflight probe now checks both E2E_PORT and
-  //     E2E_OFF_PORT and names the busy one before Playwright starts;
-  //   - E2E_KILL_LEAKED=0 on the off entry, because its §0 leftover check runs *while the local
-  //     server is live by design* and the reaper's argv-token match cannot tell the two instances
-  //     apart — it must not reap the sibling it is about to be joined by;
-  //   - a crash-restart of either entry mid-run (server.sh dying under Playwright's restart loop)
-  //     re-runs §0 with E2E_KILL_LEAKED unset — on the off entry's restart the sibling gets
-  //     reaped. Rare, and the failure is loud rather than silent: the orphaned profile's next
-  //     request hangs, and the run goes red.
+  //   - a second port to keep free — and since WP78 a third: `make e2e`'s preflight probe now
+  //     checks E2E_PORT, E2E_OFF_PORT and E2E_OIDC_PORT and names the busy one before Playwright
+  //     starts;
+  //   - E2E_KILL_LEAKED=0 on the off entry (and, since WP78, the oidc entry too), because their §0
+  //     leftover checks run *while the earlier servers are live by design* and the reaper's
+  //     argv-token match cannot tell the instances apart — none of them may reap a sibling it is
+  //     about to be joined by;
+  //   - a crash-restart of any entry mid-run (server.sh dying under Playwright's restart loop)
+  //     re-runs §0 with E2E_KILL_LEAKED unset — on such a restart the siblings get reaped. Rare,
+  //     and the failure is loud rather than silent: the orphaned profile's next request hangs, and
+  //     the run goes red.
   //
   // What the switch would have bought: half the startup time and one fewer port. What both-up buys:
   // the eleven legs stay untouched — they keep talking to BASE_URL through `use.baseURL` — and the
@@ -199,6 +228,27 @@ export default defineConfig({
       env: {
         E2E_AUTH: 'off',
         E2E_PORT: OFF_PORT,
+        E2E_KILL_LEAKED: '0',
+      },
+      timeout: 180_000,
+      reuseExistingServer: (process.env.E2E_REUSE ?? (process.env.CI ? '0' : '1')) === '1',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    },
+    {
+      // The oidc profile (WP78): the same script and fixtures again, E2E_AUTH=oidc and a port of
+      // its own — server.sh writes the extra auth.oidc keys (redirect_base, ca_file,
+      // client_secret_file) for this entry only. Its §0 check runs while *both* earlier siblings
+      // are live by design, hence E2E_KILL_LEAKED=0 exactly as above. Unlike the off server it
+      // needs the issuer reachable to serve a *successful* login (server startup does not: the
+      // app does no discovery at boot and fetches JWKS lazily), but the entry still always starts
+      // — the spec's own reachability probe is what turns an outage into a skip, see 16-oidc-login.
+      command: 'bash server.sh',
+      cwd: __dirname,
+      url: OIDC_BASE_URL,
+      env: {
+        E2E_AUTH: 'oidc',
+        E2E_PORT: OIDC_PORT,
         E2E_KILL_LEAKED: '0',
       },
       timeout: 180_000,
