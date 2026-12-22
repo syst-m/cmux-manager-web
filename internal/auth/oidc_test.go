@@ -1028,6 +1028,78 @@ func TestOIDCRPExchangeRejection(t *testing.T) {
 	}
 }
 
+// TestOIDCRPExchangeBodyCap is F52's guard: the 200 path's body read is bounded at
+// maxTokenSuccessBodyBytes, and the three rows pin the boundary itself.
+//
+// The body is `{"access_token":"at-1","extra":"<N bytes of A>"}` — valid JSON only if read
+// whole. That is what makes the test prove the cap rather than decorate it: the obvious guard
+// (serve a big body, assert the exchange fails) passes on unbounded code too, because an
+// unbounded Decode of a big body *succeeds*. Here, with the cap in place, the over-cap row is
+// cut mid-string-value by the LimitReader, json.Unmarshal dies on the truncated bytes, and the
+// exchange returns the decode error — the very error an unbounded read could never produce.
+// Remove the cap and the cap+1 row decodes cleanly and fails here; drop the cap to 1 and the
+// cap−1 row stops fitting. Either mutation dies in a named row.
+//
+// The three rows straddle the boundary — cap−1, cap, cap+1 — so an off-by-one in the LimitReader
+// argument is caught from both sides. cap−1 and cap must both *succeed*: the body fits, and a
+// full token response must never be failed by the cap. The cap−1 row is the assertion that stops
+// a future author from "fixing" F52 by lowering the cap towards zero — the failure mode the
+// maxTokenSuccessBodyBytes docblock argues about.
+func TestOIDCRPExchangeBodyCap(t *testing.T) {
+	// The three targets below are maxTokenSuccessBodyBytes minus/plus one as of when the test
+	// was written, deliberately written as literals rather than computed from the constant. A
+	// test that derived its targets from the cap would follow the cap under a mutation — cap→1
+	// would make the cap−1 target zero bytes — and a cap change is exactly the deliberate act a
+	// re-pin should be visible for. The literals die in a named row in either direction: raise
+	// the cap past 1048576 and the over-cap row decodes cleanly and fails there; lower it below
+	// 1048575 and the under-cap row stops fitting and fails there.
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	// The bytes of the body that are not padding: the envelope plus an empty extra value.
+	overhead := len(`{"access_token":"at-1","extra":""}`)
+	for _, tc := range []struct {
+		name   string
+		total  int  // the full body's size in bytes
+		wantOK bool // the body fits under the cap and must decode
+	}{
+		{"one byte under the cap", 1048575, true},
+		{"exactly the cap", 1048576, true},
+		{"one byte over the cap", 1048577, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := `{"access_token":"at-1","extra":"` + strings.Repeat("A", tc.total-overhead) + `"}`
+			if len(body) != tc.total {
+				t.Fatalf("body is %d bytes, want %d — the row's arithmetic drifted from the cap", len(body), tc.total)
+			}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(body))
+			}))
+			defer srv.Close()
+			c := cfg
+			c.TokenURL = srv.URL
+			tr, err := mustRP(t, c).Exchange(context.Background(), "code", "verifier")
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("Exchange = %v, want nil: a %d-byte body fits under maxTokenSuccessBodyBytes (%d) and must decode",
+						err, tc.total, maxTokenSuccessBodyBytes)
+				}
+				if tr.AccessToken != "at-1" {
+					t.Errorf("AccessToken = %q, want %q", tr.AccessToken, "at-1")
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal(`Exchange of a cap+1 body returned nil error — the success read is unbounded: ` +
+					`this body is valid JSON only when read whole, so decoding it whole means nothing capped the read`)
+			}
+			if want := "auth: oidc: token exchange: decode: unexpected end of JSON input"; err.Error() != want {
+				t.Errorf("error = %q, want exactly %q — a capped-truncated body must read as a decode failure", err, want)
+			}
+		})
+	}
+}
+
 // jwtFor encodes a payload as a compact JWS the way the issuer would: header naming RS256 and the kid
 // of the fixture RSA key, then a signature over the literal "header.payload" bytes.
 //
