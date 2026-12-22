@@ -1,9 +1,11 @@
 /**
  * Drawer — the side sheet. The accessibility contract of ux.md §5 is the whole
  * test plan: focus moves into the panel on open and returns to the invoking
- * element on close; scrim and Escape close it; and a closed drawer renders
- * *nothing* — its content must be unreachable DOM, not a hidden overlay, so a
- * page cannot accidentally tab into it.
+ * element on close; scrim and Escape close it; the scrim is `.scrim` (z-index
+ * 40, under the panel's 41) and a *sibling* of the panel, never a container of
+ * it — F74; and a closed drawer renders *nothing* — its content must be
+ * unreachable DOM, not a hidden overlay, so a page cannot accidentally tab
+ * into it.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -75,6 +77,28 @@ describe('Drawer', () => {
       </Drawer>,
     );
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    r.unmount();
+  });
+
+  it('the scrim sits beside the panel, not over it — and still closes the sheet', () => {
+    // F74: the drawer's scrim used to be `.dialog-scrim` — ConfirmDialog's class, which carries
+    // z-index 50. ConfirmDialog nests its panel *inside* that scrim; the drawer renders its panel
+    // as a sibling, so z-index 50 put the scrim over the sheet itself, Close button included.
+    // The sheet's scrim is `.scrim` (z-index 40, below the panel's 41): a sibling of `.drawer`,
+    // never a container of it, and never the dialog's class. The z-index half is the browser's
+    // to enforce — 09-audit.spec.ts pins it by clicking the ✕ — but the structure is the
+    // component's own contract and is asserted here.
+    const { r, onClose } = openOnClose();
+    const drawer = r.container.querySelector('.drawer') as HTMLElement;
+    const scrim = r.container.querySelector('.scrim') as HTMLElement;
+    expect(scrim, 'the sheet has a scrim').not.toBeNull();
+    expect(scrim.parentElement, 'the scrim is a sibling of the panel').toBe(drawer.parentElement);
+    expect(scrim.contains(drawer), 'the scrim does not contain the panel').toBe(false);
+    expect(r.container.querySelector('.dialog-scrim'), 'the drawer does not borrow the dialog scrim').toBeNull();
+    // And the scrim is still a close path, not merely a backdrop — the F74 pairing is `.scrim`
+    // *under* `.drawer`, which only holds if the scrim still takes the click.
+    click(scrim);
     expect(onClose).toHaveBeenCalledTimes(1);
     r.unmount();
   });

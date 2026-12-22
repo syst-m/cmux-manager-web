@@ -137,7 +137,7 @@ test.describe('09-audit', () => {
   // trail was complete; the sheet over the table had never been opened by any leg. EntryRow's
   // toggle is the row's half of the page-level `open` state, and the sheet is the drawer of
   // ux.md §5: same card-head as every page, body of `.diff` / `.ctx` lines.
-  test('opening a row opens the audit drawer, and the sheet closes', async ({ page }) => {
+  test('opening a row opens the audit drawer, and each close path closes it', async ({ page }) => {
     await open(page, '/audit');
 
     // The trail this harness always carries: every spec's own login lands in it. The page
@@ -171,14 +171,32 @@ test.describe('09-audit', () => {
       await expect(drawer.locator('.add').first(), 'the entry\'s after-values render as additions').toBeVisible();
     }
 
-    // Close: the scrim. The sheet's own ✕ button is unreachable by pointer — Drawer renders the
-    // scrim as a *sibling* of the panel (Drawer.tsx:41-42), and `.dialog-scrim` stacks at
-    // z-index 50 while `.drawer` sits at 41 (app.css:344, 329), so the scrim sits over the whole
-    // sheet, Close button included. (ConfirmDialog nests its `.dialog` inside the scrim and so is
-    // immune; the drawer never was — F74.) The scrim click is one of the sheet's two documented
-    // close paths, and it is the honest one to assert until the button starts taking clicks.
-    // Click the scrim's corner: the drawer covers the sheet's half of the screen.
-    await page.locator('.dialog-scrim').click({ position: { x: 8, y: 8 } });
+    // The sheet's three documented close paths — all three asserted, because F74's lesson is that
+    // an unasserted close path is an untested one. The drawer's scrim is `.scrim` (z-index 40, one
+    // below `.drawer`'s 41 — app.css:326/340). It used to be `.dialog-scrim` (z-index 50): the
+    // class ConfirmDialog pairs with a panel it nests *inside* the scrim, and the drawer borrowed
+    // the class without the nesting, so the scrim sat over the whole sheet — the ✕ took no clicks
+    // and this leg closed the sheet through the scrim's corner "until the button starts taking
+    // clicks" (F74, filed by WP90's 60-second timeout). ConfirmDialog's own scrim click
+    // (13-confirm-dialog.spec.ts:188) is a different element under a different spec.
+    //
+    // Close 1: the ✕ button — the assertion F74's fix restores.
+    await drawer.getByRole('button', { name: 'Close' }).click();
+    await expect(drawer).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Close 2: the scrim. Click its corner — the sheet covers the drawer's half of the screen.
+    await toggle.click();
+    await expect(drawer).toHaveCount(1);
+    await page.locator('.scrim').click({ position: { x: 8, y: 8 } });
+    await expect(drawer).toHaveCount(0);
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Close 3: Escape (Drawer.tsx:26-31) — the keyboard-only path a z-index bug survives
+    // unnoticed through, which is the kind of path F74 was.
+    await toggle.click();
+    await expect(drawer).toHaveCount(1);
+    await page.keyboard.press('Escape');
     await expect(drawer).toHaveCount(0);
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
