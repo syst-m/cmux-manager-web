@@ -22,6 +22,29 @@ binary reports it.
 
 ### Fixed
 
+- `.github/workflows/ci.yml` — **F69** (WP86, merged `a36cbd5`): the `image` job's main-push step
+  assumed a cluster-adjacent runner that has never existed (`runs-on: ubuntu-latest`, zero
+  self-hosted runners registered), so the push half had never published anything in the repo's
+  history and failed with `dial tcp 10.10.111.134:5000: i/o timeout` the first time it ran. A
+  registry-reachability probe now runs in front of the push and skips it with a named job-summary
+  line — `main — push skipped (registry unreachable)` — so the job is green and honest instead of
+  red on an infrastructure fact. Proven on the run for `928a643`, the first main push with the
+  probe: `registry probe: 10.10.111.134:5000 → reachable=no, scheme=none`.
+- `scripts/gen-licenses.py` — **F70**'s sub-defect (WP87, merged `8efc58d`): `--check` compared the
+  files it *managed to produce*, so a failed `go-licenses` step dropped the CSV and the gate still
+  printed `ok: docs/licenses matches the manifests (2 files)` where a healthy tree grades 3. The
+  expected output set is now named in `EXPECTED_OUTPUTS`, both modes iterate it, and an ungraded
+  artefact is a FAIL finding naming the file and go-licenses' own fatal line. The structural half
+  of F70 — a dependabot PR cannot ship the audit its own gate demands — stays open.
+- `Makefile`, `Dockerfile`, `.github/workflows/ci.yml`, `.github/workflows/release.yml` — **F71**
+  (the orchestrator, `928a643`): four places name the Go version independently of `go.mod`, and
+  dependabot's k8s 0.38 bump moved `go.mod` to `go 1.27.0` without them. Merging the bump alone
+  breaks the image build (`GOTOOLCHAIN=local` refuses a 1.27 go.mod in a 1.26 build stage) and
+  `make -s lint` (a golangci-lint built under go1.26 refuses a go.mod targeting 1.27.0). All four
+  moved to 1.27.0 and the `Dockerfile` build-stage digest re-resolved to the verified
+  multi-platform OCI index for `golang:1.27-alpine`; `make -s lint` now passes with no
+  `GO_VERSION=` override, which is the closure proof.
+
 - `internal/auth` — **F62** (WP82, `c36bb79`): a §5.2 error body cut on the wire no longer
   reports a code as though the envelope were whole. `tokenRejectedError` now distinguishes four
   outcomes instead of three, and a cut body that did yield a complete `error` member reports the
@@ -34,6 +57,14 @@ binary reports it.
   the template comment now states the real rule and carries the live proof.
 
 ### Added
+
+- `docs/work-packages/wave32-ci-red-jobs.md`, `wave33-dependabot-queue.md`,
+  `wave33-image-job-push.md`, `wave34-licenses-fail-loud.md`, `wave34-release-yml-push.md` — the
+  wave 32–34 briefs.
+- **F72** (filed and closed): a fetched `refs/pull/N/head` branch carries its own base's tree, so
+  WP85's gates graded wave 21's `playwright.config.ts` (51 `[chromium]`, no `chromium-oidc`
+  project) while the merged tree reports 58. Written up as a working rule in
+  `docs/work-packages/README.md`.
 
 - `web/src/api/client.test-d.ts`, `web/src/test/harness.tsx` — **F26** (`a18dbe9`): the two files
   WP62's own type and route tripwires compile against, which its package ownership list had
