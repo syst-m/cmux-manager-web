@@ -1429,12 +1429,7 @@ files in this repo that nothing else is currently waiting on.
 | [WP87 — the licence generator's silent shrink](wave34-licenses-fail-loud.md) | none (closes F70's sub-defect) | `scripts/gen-licenses.py` | `928a643` |
 | [WP88 — `release.yml`'s push and the release backfill](wave34-release-yml-push.md) | may create **F73** | `.github/workflows/release.yml` | `928a643` |
 
-**WP87** is the half of F70 that is code rather than process: `gen-licenses.py --check` compares the set
-of files it *managed to produce*, so when the `go-licenses` step fails the CSV is dropped and the gate
-still prints `ok` — measured on this shell as `(2 files)` with `GOROOT=/opt/go` and `(3 files)` with
-`env -u GOROOT`, on the same tree at the same commit. The brief requires the expected output set to be
-named explicitly, a missing artefact to be a failure rather than a smaller denominator, and the
-healthy-case bytes to stay identical in both GOROOT modes.
+**WP87** is the half of F70 that is code rather than process, and it merged first — branch tip `330f113`, PR #8, merged `8efc58d`, gates green on the merged tree (`go test ./... -count=1` 12 packages ok, `make -s lint` `0 issues.` + `ok: docs/licenses matches the manifests (3 files)`, `make render-check` ok, `make e2e E2E_PORT=8199` **58 passed**). Its brief's Makefile citations were stale by one — `licenses:` is `:208` and `licenses-check:` is `:212`, not `:209`/`:211` — which it reported rather than working around, and the brief and F70's entry are corrected here. F70 stays **Open**: this closes the generator half, and the commit-back that closes the structural half still needs `ci.yml`.
 
 **WP88** takes F69's named residue (c) — the `v0.1.0`–`v0.1.4` GitHub Release backfill — and the one
 thing WP86 explicitly left out of scope: `release.yml` has the same unreachable-registry push that

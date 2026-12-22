@@ -10,7 +10,7 @@ orchestrator-owned. Put anything you find beyond that in your report.
 
 ## What this is
 
-`Makefile:211` is `licenses-check:` → `python3 scripts/gen-licenses.py --check`. It regenerates
+`Makefile:212` is `licenses-check:` → `python3 scripts/gen-licenses.py --check`. It regenerates
 `docs/licenses/` from the two committed inputs (`go.mod`, `web/package-lock.json`) and exits non-zero if
 the committed copy differs. That gate is the reason WP85 existed: dependabot's PR #2 moved `go.mod`
 without refreshing the audit and went red on `lint` alone.
@@ -57,7 +57,7 @@ job's missing secret. Argue your choice.
 
 - **The generated content.** See point 3 above. Prove it with `git status --porcelain -- docs/licenses`
   empty after a non-`--check` run, in both `GOROOT=/opt/go` and `env -u GOROOT` modes.
-- **`Makefile:209` (`licenses:`) and `:211` (`licenses-check:`)** — not yours. They invoke the script
+- **`Makefile:208` (`licenses:`) and `:212` (`licenses-check:`)** — not yours. They invoke the script
   with no arguments beyond `--check`; your change must not require a Makefile edit. If it does, name the
   lines in your report instead of editing.
 - **`.github/workflows/**`** — WP88 owns `release.yml` in this wave and `ci.yml` is settled. The

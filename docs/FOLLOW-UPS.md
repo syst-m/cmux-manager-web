@@ -1517,7 +1517,7 @@ and the rule is now in [`work-packages/README.md`](work-packages/README.md).
 
 ### F71 — four places name the Go version independently of `go.mod`, and `go.mod` moved to 1.27.0
 
-Filed by WP85 (wave 33) as its finding (e); **closed by the orchestrator** in `928a643`.
+**Status: Closed**, by the orchestrator in `928a643`; filed by WP85 (wave 33) as its finding (e).
 
 Origin: `docs/work-packages/wave33-dependabot-queue.md:87` — *"**`go.mod` / `go.sum` must end up
 byte-identical to `de8c4b5`'s.** You are not allowed to tidy, re-resolve, or bump anything else while
@@ -1571,13 +1571,16 @@ including that the local toolchain here is still go1.26.8.
 
 Filed by WP85 (wave 33) from PR #2. **Open** — the bump landed and the mechanism did not change.
 
-The entry's origin is a gate and a permission. `Makefile:211` is `licenses-check:` →
+The entry's origin is a gate and a permission. `Makefile:212` is `licenses-check:` →
+(`Makefile:208` is `licenses:`; WP87 found the `:211` this entry originally cited was stale by
+one and reported it rather than working around it — make itself names `:213`, the recipe line
+the failure fires on, which is the number the quoted output below carries.)
 `python3 scripts/gen-licenses.py --check`, which regenerates `docs/licenses/` from `go.mod` and
 `web/package-lock.json` and fails if the committed copy differs. PR #2 moved `go.mod` and shipped no
 audit refresh, so its `lint` job said:
 
 ```
-make: *** [Makefile:211: licenses-check] Error 1
+make: *** [Makefile:213: licenses-check] Error 1
 ```
 
 and `gh pr view 2` reports `maintainerCanModify: false`, so no maintainer can add the missing commit to
@@ -1590,7 +1593,7 @@ next one is red for the same reason and unfixable in the same way.
 WP85 took a position among the four its package offered — land this one by hand (done, `928a643` via
 PR #6) and make the artefact self-maintaining by committing `docs/licenses/` back **from inside the
 PR's own CI run onto the PR head branch** on `pull_request` events, the way `ci.yml:190` commits
-`web/dist` back. That keeps `Makefile:211` as a real gate *and* makes dependabot PRs self-heal, which
+`web/dist` back. That keeps `Makefile:212` as a real gate *and* makes dependabot PRs self-heal, which
 is the strict improvement over the package's option (c) as written (commit-back after the merge, which
 leaves the PR red until after it merges) and over (d) (stop committing the audit — `release.yml`
 attaching it at release time does not substitute for a PR-time check, so the next stale audit is silent
@@ -1602,9 +1605,26 @@ mode. Measured on this shell: `python3 -I scripts/gen-licenses.py --check` print
 `ok: docs/licenses matches the manifests (2 files)` while `env -u GOROOT python3 -I scripts/gen-licenses.py --check`
 prints `(3 files)` — so on any machine whose `GOROOT` env mismatches the toolchain `GOTOOLCHAIN=auto`
 re-execs (here `/opt/go` is go1.26.8), the CSV is not graded at all and the gate still says `ok`. The
-generator should fail loud rather than shrink. The generator half is packaged as **WP87** (wave 34),
-which owns `scripts/gen-licenses.py`; the commit-back that closes the structural half needs
-`.github/workflows/ci.yml` and is not yet written.
+generator should fail loud rather than shrink.
+
+**The generator half is closed** by WP87 (wave 34, merged `8efc58d` from PR #8, branch tip
+`330f113`). `scripts/gen-licenses.py` now names its output set in `EXPECTED_OUTPUTS` and both
+modes iterate it, so `--check` cannot grade fewer files than it claims; `run_go_licenses()`
+returns `(csv, reason)` and the reason is go-licenses' fatal `F1222` line rather than a bare
+`None`; and an ungraded artefact prints beside the `stale:` findings under one FAIL block that
+exits 1. Measured on the merged tree: `GOROOT=/opt/go python3 scripts/gen-licenses.py --check`
+now prints the FAIL block and exits 1 where it previously printed `ok ... (2 files)` and exited
+0, and `env -u GOROOT` still prints `ok ... (3 files)`. The healthy-case bytes are unchanged in
+both modes (`git status --porcelain -- docs/licenses` empty after a write-mode run in each).
+WP87's own mutation killed the exit-code half (`return 1` → `return 0`); the orchestrator's
+killed the condition half (`if stale or ungraded:` → `if stale:`), which reproduces the old
+`ok (3 files)`-while-broken shape inside the new code — two independent mutants dying on the
+same property.
+
+**The structural half stays open.** The commit-back that makes a dependabot PR ship its own
+audit needs `.github/workflows/ci.yml` and is not yet written; WP87's brief scoped it out on
+purpose, since `ci.yml` was WP86's file. WP87 also notes that `EXPECTED_OUTPUTS` has no test
+harness — the property currently lives only in this package's proof and its two mutants.
 
 **Status: Open** — the bump is on `main` (`928a643`); the mechanism that makes the next Go-deps PR
 shipable is not.
