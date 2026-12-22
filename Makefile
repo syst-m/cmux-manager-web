@@ -14,6 +14,31 @@
 SHELL := /bin/bash
 MODULE := github.com/syst-m/cmux-manager-web
 
+# A stale host GOROOT, unexported once for every recipe (WP93 — F66's class).
+#
+# This shell exports GOROOT=/opt/go, which is go1.26.8, while go.mod's `go 1.27.0`
+# makes GOTOOLCHAIN=auto re-exec a pinned go1.27 toolchain. `go` itself copes — it
+# re-derives GOROOT from where its own binary lives and switches — but the mismatch
+# travels *down* through make's environment into every recipe that runs go, directly
+# or through a script that shells out to it: build, vet, test, cover, tidy-check,
+# lint-go, and the two Python ones (licenses, licenses-check) whose subprocess
+# environment carries it into go-licenses, plus scripts-test, which spawns the
+# generator. go-licenses is the one that showed it: under a mismatched GOROOT it
+# exits 1 with a wall of `does not have module info` errors and its CSV is dropped,
+# so `licenses-check` graded 2 of 3 expected files and `make lint` was red on a
+# machine that was otherwise fine. Named independently by WP87 (whose merge carried
+# the `env -u GOROOT` footnote), WP91 and WP92 — the last of them right that the
+# one-line fix was outside its ownership at the time.
+#
+# `unexport` is GNU make's, and it applies to a variable that arrived in make's
+# *environment*, not only to one this file sets, so one line here is the whole fix:
+# no recipe inherits the value. `env -u GOROOT` prefixed on each recipe would work
+# too, but it is eight places to maintain and eight places for the next recipe to
+# forget. Nothing is left homeless by the removal: go derives its GOROOT from the
+# binary's own location. CI sets no GOROOT at all, which makes this a no-op there —
+# the property that makes it safe to land rather than a host-specific hack.
+unexport GOROOT
+
 # The ldflags pair. These two values feed the binary, the Dockerfile's OCI labels,
 # /api/v1/version and cmxweb_build_info — the same values the kaniko Job injects via the
 # VERSION/COMMIT build args (deployment.md §3). Wave 2's cmd/cmxweb/main.go and
