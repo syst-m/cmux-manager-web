@@ -16,8 +16,8 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | components found | 44 |
 | interactive (incl. both) | 28 |
 | data-presenting (incl. both) | 44 |
-| asserted by e2e | 40 |
-| asserted by vitest only | 4 |
+| asserted by e2e | 44 |
+| asserted by vitest only | 0 |
 | asserted by nothing | 0 |
 
 ## The matrix
@@ -28,12 +28,12 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | Sidebar | `web/src/App.tsx` | both | e2e+vitest | `01-login.spec.ts` — .avatar; `11-attention.spec.ts` — .count; `12-command-palette.spec.ts` — .ico; `14-login-form.spec.ts` — .avatar; `15-logout.spec.ts` — “cmxweb”; `16-oidc-login.spec.ts` — “cmxweb” |
 | Topbar | `web/src/App.tsx` | both | e2e+vitest | `01-login.spec.ts` — .avatar; `12-command-palette.spec.ts` — .crumbs; `14-login-form.spec.ts` — .avatar; `15-logout.spec.ts` — “Sign out”; `16-oidc-login.spec.ts` — .avatar |
 | Tabbar | `web/src/App.tsx` | both | e2e+vitest | `12-command-palette.spec.ts` — .ico |
-| Card | `web/src/components/Card.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .card; `04-machine-detail.spec.ts` — .card; `07-config-keys.spec.ts` — .card; `08-secrets.spec.ts` — .card; `10-settings.spec.ts` — .card; `11-attention.spec.ts` — .card; `13-confirm-dialog.spec.ts` — .card |
-| CardHead | `web/src/components/Card.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .card-head; `04-machine-detail.spec.ts` — .card-head; `07-config-keys.spec.ts` — .card-head; `08-secrets.spec.ts` — .card-head; `10-settings.spec.ts` — .card-head; `11-attention.spec.ts` — .card-head; `13-confirm-dialog.spec.ts` — .card-head |
+| Card | `web/src/components/Card.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .card; `04-machine-detail.spec.ts` — .card; `07-config-keys.spec.ts` — .card; `08-secrets.spec.ts` — .card; `09-audit.spec.ts` — .card; `10-settings.spec.ts` — .card; `11-attention.spec.ts` — .card; `13-confirm-dialog.spec.ts` — .card |
+| CardHead | `web/src/components/Card.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .card-head; `04-machine-detail.spec.ts` — .card-head; `07-config-keys.spec.ts` — .card-head; `08-secrets.spec.ts` — .card-head; `09-audit.spec.ts` — .card-head; `10-settings.spec.ts` — .card-head; `11-attention.spec.ts` — .card-head; `13-confirm-dialog.spec.ts` — .card-head |
 | Chip | `web/src/components/Chip.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .chip |
 | CommandPalette | `web/src/components/CommandPalette.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “No matches — the machine may still be starting.”; `11-attention.spec.ts` — “Search machines and pages”; `12-command-palette.spec.ts` — .ico |
 | ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog |
-| Drawer | `web/src/components/Drawer.tsx` | both | vitest-only | Vitest only (`Drawer.test.tsx`) |
+| Drawer | `web/src/components/Drawer.tsx` | both | e2e+vitest | `09-audit.spec.ts` — .card-head |
 | DegradedPanel | `web/src/components/EmptyState.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .degraded-panel; `10-settings.spec.ts` — .degraded-panel |
 | ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “This panel failed to render.”; `05-logs.spec.ts` — .error-panel; `07-config-keys.spec.ts` — .error-panel; `10-settings.spec.ts` — .code; `11-attention.spec.ts` — “This panel failed to render.” |
 | Fingerprint | `web/src/components/Fingerprint.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .fp; `07-config-keys.spec.ts` — .fp; `08-secrets.spec.ts` — .fp |
@@ -47,13 +47,13 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | Sparkline | `web/src/components/Sparkline.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — “Trend” |
 | StatTile | `web/src/components/StatTile.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .label |
 | StatusDot | `web/src/components/StatusDot.tsx` | data-presenting | e2e+vitest | `03-machines.spec.ts` — .txt; `04-machine-detail.spec.ts` — .dot; `11-attention.spec.ts` — .dot; `13-confirm-dialog.spec.ts` — .dot |
-| Tabs | `web/src/components/Tabs.tsx` | both | vitest-only | Vitest only (`Tabs.test.tsx`) |
+| Tabs | `web/src/components/Tabs.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — .tabs |
 | Terminal | `web/src/components/Terminal.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — .term |
 | Toasts | `web/src/components/Toasts.tsx` | both | e2e+vitest | `08-secrets.spec.ts` — .toasts; `13-confirm-dialog.spec.ts` — .toast |
-| TypeToConfirm | `web/src/components/TypeToConfirm.tsx` | both | vitest-only | Vitest only (`TypeToConfirm.test.tsx`) |
+| TypeToConfirm | `web/src/components/TypeToConfirm.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “to confirm” |
 | Attention | `web/src/pages/Attention.tsx` | both | e2e+vitest | `11-attention.spec.ts` — “Attention”; `12-command-palette.spec.ts` — “Attention” |
 | Audit | `web/src/pages/Audit.tsx` | both | e2e+vitest | `09-audit.spec.ts` — “Audit ·” |
-| EntryDetail | `web/src/pages/Audit.tsx` | data-presenting | vitest-only | Vitest only (`Audit.test.tsx`) |
+| EntryDetail | `web/src/pages/Audit.tsx` | data-presenting | e2e+vitest | `09-audit.spec.ts` — .add |
 | ConfigAndKeys | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Config & Keys” |
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Environment” |
 | FilesTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Files added here land in the configmap mounted into every machine.” |

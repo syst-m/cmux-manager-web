@@ -149,4 +149,63 @@ test.describe('07-config-keys', () => {
     const regenButton = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Machine SSH keys' }) }).locator('button.btn', { hasText: /Regenerate/i }).first();
     await expect(regenButton).toBeDisabled();
   });
+
+  // WP90: the tab bar was vitest-only on the coverage matrix's first run — nothing ever named its
+  // `.tabs` container. The role and the moving selection are what the page's `{tab === …}` panes are
+  // keyed on, so the tablist is the page's router and asserts like one.
+  test('the tab bar is the tablist it claims — one selection, moving on click', async ({ page }) => {
+    await open(page, '/config');
+
+    const tabs = page.locator('.tabs');
+    await expect(tabs).toHaveAttribute('role', 'tablist');
+    await expect(tabs.getByRole('tab')).toHaveCount(3);
+
+    const env = tabs.getByRole('tab', { name: 'Environment' });
+    const files = tabs.getByRole('tab', { name: 'Files' });
+    await expect(env).toHaveAttribute('aria-selected', 'true');
+    await expect(files).toHaveAttribute('aria-selected', 'false');
+
+    await files.click();
+    await expect(files).toHaveAttribute('aria-selected', 'true');
+    await expect(env).toHaveAttribute('aria-selected', 'false');
+    await expect(tabs.getByRole('tab', { name: 'Machine keys' })).toHaveAttribute('aria-selected', 'false');
+  });
+
+  // WP90: the other vitest-only holdout. TypeToConfirm guards the page's two destructive writes —
+  // the file editor and the host-key regeneration — and the gate is only visible through the copy
+  // it renders: "Type … to confirm".
+  test("the confirm-word guard holds the page's two destructive writes", async ({ page }) => {
+    await open(page, '/config');
+
+    // The file editor's gate: the input carries the file's own name as its placeholder.
+    await page.getByRole('tab', { name: 'Files' }).click();
+    const first = configFiles[0];
+    const guard = page.getByPlaceholder(first.name);
+    await expect(guard).toHaveValue('');
+    await expect(page.getByText('to confirm')).toBeVisible();
+
+    const editor = page.locator('.card', { has: page.locator('.card-head h3', { hasText: first.name }) });
+    const textarea = editor.locator('textarea');
+    const save = editor.locator('button', { hasText: /^Save / });
+
+    await expect(save).toBeDisabled();                 // neither half holds yet
+    await textarea.fill(`${first.content} `);          // the draft now differs from the file…
+    await expect(save).toBeDisabled();                 // …but the word is still missing
+    await guard.fill(first.name);
+    await expect(save).toBeEnabled();                  // …and the gate lifts only when both hold
+
+    // The keys tab's gate: same component, word "regenerate" — one letter short of it.
+    await page.getByRole('tab', { name: 'Machine keys' }).click();
+    const regen = page.getByPlaceholder('regenerate');
+    await expect(regen).toHaveValue('');
+    await expect(page.getByText('to confirm')).toBeVisible();
+    const regenButton = page
+      .locator('.card', { has: page.locator('.card-head h3', { hasText: 'Machine SSH keys' }) })
+      .locator('button', { hasText: /^Regenerate host key$/ });
+    await expect(regenButton).toBeDisabled();
+    await regen.fill('regenera');
+    await expect(regenButton).toBeDisabled();
+    await regen.fill('regenerate');
+    await expect(regenButton).toBeEnabled();
+  });
 });
