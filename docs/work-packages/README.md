@@ -1256,6 +1256,57 @@ dangles. Both went to the register; neither was edited into the packages' own di
 Branches deleted with tips `f420d80` and `ea065f1` recorded. The register stands at **58 headings, 58
 statuses, 45 Closed / 9 Open / 4 Recorded**.
 
+## Wave 30 packages
+
+One package. Wave 28 and 29 between them left exactly one entry that was live code work — F62 — and the
+rest of the Open set was blocked (F64 needs a second fixture user on a shared issuer), deferred (F61's
+CSP quoting source), or declined scope (F3). A single-package wave is the honest size when the
+disjoint-leaf count is one; there was no second package to run beside it without creating a seam.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP82 — the truncated §5.2 envelope](wave30-token-reject-truncation.md) | **F62** (and filed **F66**, **F67**) | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | `2e4625c` |
+
+**The brief forced a three-way decision F62 left open, and the agent took the third door and argued the
+other two shut.** The brief's options were: let the truncation note replace the code, keep the code and
+append the note, or name something narrower. WP82 took the narrower rule — claim the code only when the
+`error` member itself completed, claim the description only when it completed, and let the note ride the
+claim as a parenthetical — and rejected option A because the walk knows from the bytes that the member
+arrived, so A discards information the body legitimately delivered and collapses the two cut shapes
+exactly where they differ. Unconditional B was rejected because a body that *did* decode would wear a
+note it had not earned.
+
+**The more useful half of the report was a finding the brief never asked for.** F62's premise — that
+`encoding/json` leaves members before a truncation populated — describes pre-1.26 behaviour. go.mod's
+floor `go 1.26.0` runs `checkValid` before it fills, so a cut body leaves the struct entirely zero and
+the silent claim F62 predicted could never have fired on any toolchain this repo can build with. WP82
+verified this across all three cached toolchains plus `/opt/go` by md5 rather than by assertion, and the
+orchestrator re-checked the `decode.go:107` line, the `go.mod:3` floor, the `Dockerfile:22` pin and the
+four-way md5 agreement independently before filing it as **F66** (Recorded). The fix was still required:
+the rows fail without it on go1.26 *by restoring* the partial fill by hand, not because the old code
+emitted a claim.
+
+**Two mutants, deliberately different.** The author neutered the salvage (`return "", ""` at the top of
+`salvagedErrorEnvelope`) and reported rows h/j/k dying. The orchestrator instead flipped the claim-note
+gate (`decodeErr != nil` → `decodeErr == nil`), grep-confirmed it at `:627`, and got the same three rows
+— plus the anti-collapse check at `oidc_test.go:1362` firing twice with *"F56's collapse is back"*, which
+the report had not claimed. Two independent mutants dying the same way is corroboration; the extra
+anti-collapse failure is the reason to prefer a mutant that touches the assertion's logic over one that
+only touches the value it returns.
+
+**The orchestrator found a defect in the merged code and filed it as F67 rather than fixing it under the
+author.** The new walk's docblock claims nested members are skipped by a depth count; in fact a nested
+object holding a non-string value ends the walk early, so
+`{"meta":{"b":1},"error":"invalid_grant",…` salvages nothing while the string-valued and array nestings
+both recover the code. Confirmed by running the helper over four bodies in a throwaway test file, then
+deleting it. Narrow (RFC 6749 §5.2 bodies have two members) and left Open rather than patched, because
+editing a package's file after its author's commit but before the merge produces a merge neither of you
+understand.
+
+Gate on merged `c36bb79`: `go test ./...` exit 0 (14 packages), `make -s lint` `0 issues.`,
+`make render-check` ok, `make e2e E2E_PORT=8170` **58 passed (32.2s)**.
+
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

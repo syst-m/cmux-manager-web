@@ -563,7 +563,86 @@ test's comment now names this entry as the reason. The fix is one clause with th
 branch F56 added: capture the Unmarshal error and prefer the truncation note whenever the read shape
 says the body was cut.
 
-**Status: Open**, filed by WP79 (wave 28) while closing F56.
+**Status: Closed**, by WP82 (wave 30), `d6b35a9`, merged `c36bb79`. The precedence the branch adopted is the
+brief's third door: a code is claimed only when the `error` member itself completed, a description
+only when it completed, and on a cut body the truncation note rides the claim as a parenthetical — so
+the non-200 path now distinguishes four outcomes (complete-with-code, complete-without, cut-with-code,
+cut-without) where F56 had shipped the last two as one shape. Option A (note replaces code) was
+rejected because the walk knows from the bytes that the member arrived, so it discards information the
+body legitimately delivered and collapses the two cut shapes exactly where they differ; unconditional
+option B was rejected because a body that *did* decode would wear a note it did not earn, and on
+go1.26 the description would be empty rather than partial, making the cut-after-`error` row
+indistinguishable from a whole body. The mechanism is a new `salvagedErrorEnvelope` — a
+`json.Decoder.Token()` walk over the cut bytes — and it exists only because of what WP82 found while
+writing the test, filed as [F66](#f66--f62s-premise-was-pre-1-26-encoding-json-gomod-s-floor-already-validates-before-it-fills): **the
+behaviour this entry describes is pre-1.26 `encoding/json`, and go.mod's floor validates before it
+fills**, so the silent claim F62 predicted could never have fired on any toolchain this repo builds
+with. An entry can therefore be both correctly-filed and never-manifested, and the fix is still
+required: it makes the source correct on decoders that do fill partially.
+
+Original filing: filed by WP79 (wave 28) while closing F56.
+
+### F66 — F62's premise was pre-1.26 `encoding/json`: go.mod's floor already validates before it fills
+
+Filed by WP82 (wave 30) while closing [F62](#f62--a-truncated-52-envelope-still-claims-a-code-tokenrejectederror-parses-with-an-ignored-error-and-gos-unmarshal-is-partial).
+
+F62's entry and WP79's fixture comment in `oidc_test.go` both assert that `encoding/json` "decodes a
+struct member by member and stops at the first error, so members that arrived *before* a truncation stay
+populated." That was true — until go1.26.0. `Unmarshal` now runs `checkValid` before it fills:
+`/opt/go/src/encoding/json/decode.go:107`, whose own comment reads *"Avoids filling out half a data
+structure before discovering a JSON syntax error."* A syntax error leaves the struct **entirely zero**.
+So on any toolchain this repo builds with, a cut body arrives with `ter.Error == ""`,
+`isOAuthErrorCode("")` says no, and the pre-F62 code always took the fallback — the silent claim F62
+described could never fire. `go.mod:3` pins `go 1.26.0` and `Dockerfile:22` pins
+`golang:1.26-alpine@sha256:ecb67f98…`, and `decode.go` is byte-identical (`md5 eefe8dbc…`) across all
+three cached toolchains (go1.26.0, go1.26.9, go1.26.12) and `/opt/go`, so this holds for the whole
+supported range rather than one build.
+
+The register caught a **semantics drift, not a live bug** — and the fix was still required, because
+WP82's rows fail without it on go1.26 *by restoring* the partial fill by hand rather than because the
+old code emitted a claim. Two footnotes for whoever inherits it: the go1.26.0 toolchain binary refuses
+to run when `GOROOT=/opt/go` overrides its own root (`compile: version "go1.26.8" does not match go
+tool version "go1.26.0"`), so cross-toolchain verification has to lean on the byte-identical source
+instead of running both compilers.
+
+**Status: Recorded**, by WP82 (wave 30) in its report and filed here on merge `c36bb79`. Recorded rather
+than Open because there is nothing left to do: the behaviour is a property of the toolchain, the fix is
+in, and the entry's job is to stop the next reader re-deriving F62 against a decoder that cannot
+produce it. Verified by the orchestrator independently of the report — the `checkValid` line, the
+`go.mod` floor, the Dockerfile pin and the four-way md5 agreement were each re-checked before filing.
+
+### F67 — `salvagedErrorEnvelope` ends its walk early on a nested object holding a non-string value
+
+Found by the orchestrator while reviewing WP82 (`d6b35a9`), after the merge — so it is a finding about
+merged code, not a review note that could have been fixed in the branch.
+
+The helper's docblock says *"Nested members are skipped by a depth count, so an `error` inside a nested
+object is not the top-level member."* The depth count is right for **identifying** nesting, but the
+top-level key/value state machine is also applied *inside* nested values, so a nested member is not
+skipped — it can end the walk. At `depth > 1` a non-string scalar reached in key position hits
+`if !isStr { return code, desc }`, which returns before the walk reaches any later top-level member:
+
+| body (cut inside `error_description`) | salvaged `code` |
+|---|---|
+| `{"error":"invalid_grant","error_description":"AA` | `invalid_grant` |
+| `{"meta":{"b":"x"},"error":"invalid_grant","error_description":"AA` | `invalid_grant` |
+| `{"meta":[1],"error":"invalid_grant","error_description":"AA` | `invalid_grant` |
+| `{"meta":{"b":1},"error":"invalid_grant","error_description":"AA` | **empty** |
+
+The last row is the defect: `meta`'s value is an object containing a number, so `1` is read in key
+position, fails the `isStr` test, and returns — discarding an `error` member that had completed. Every
+other nesting shape recovers it. The string-valued case works because the nested value is consumed *as a
+key*, which flips `wantKey` back and lets the walk reach `}` and resume normally.
+
+Scope: narrow and not merge-blocking. RFC 6749 §5.2 error bodies carry exactly two members, so no
+conformant issuer puts an object-typed member before `error`; the shape needs a non-standard body **and**
+a cut. The fix is one clause — at `depth > 1`, consume tokens until the matching close delimiter instead
+of running the depth-1 state machine — plus a row for the fourth body above, which no current test
+covers.
+
+**Status: Open**, filed by the orchestrator on merge `c36bb79`. Found by reading the walk against its own
+docblock and confirmed by running `salvagedErrorEnvelope` over the four bodies above in a throwaway test
+file, which was then removed (`git status` clean before the merge).
 
 ### F63 — an OIDC session has no username: the mapping reads `email`, freeidp sends `preferred_username`, and the SPA renders a blank name
 
