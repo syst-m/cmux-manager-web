@@ -65,6 +65,8 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp77-es256-raw-signature` | `5e5b3b7` | `d2b4216` |
 | `wp79-oidc-read-error-shape` | `101ba82` | `4416373` |
 | `wp78-e2e-oidc-leg` | `e076efc` | `d5cf32b` |
+| `wp80-oidc-username-mapping` | `f420d80` | `1214288` |
+| `wp81-e2e-trace-secret` | `ea065f1` | `88a562b` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

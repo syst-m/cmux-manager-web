@@ -1213,6 +1213,40 @@ describing the target being changed) and `docs/licenses/web-dependencies.txt` wa
 `licenses-check` correctly went stale on the new dependency. The entry's own file list is now the second
 tsconfig the repo has; the residue is **F57**.
 
+### F65 — the e2e trace keeps a secret in every artefact the harness writes for a failing run
+
+WP81 closed F61's secret half and found the surface was bigger than the three options it was given.
+The brief asked for one of: `trace: 'off'` for the `chromium-oidc` project, dropping the redundant
+password `.fill()`, or both. It measured each. Dropping the fill alone leaves the credential in the
+trace through a second carrier — the `page.request.post` call params — and the object form
+`{ mode: 'retain-on-failure', snapshots: false }` kills the snapshotter and the HAR tracer but not
+those params, because `Tracing.onBeforeCall` writes action entries that no key in the object form
+gates. The orchestrator reproduced this independently rather than taking it: the same forced-red OIDC
+run, once with the project's trace `'off'` and once with `'retain-on-failure'`, gives **0 occurrences
+across 0 trace.zips** and **12 occurrences across 4 trace.zips** (3 per zip) with everything else on
+that branch identical. One copy is the same leak as nine, so the setting that closes every surface at
+once is the string.
+
+**Status: Recorded**, by WP81 (wave 29), `ea065f1`; the fix is shipped and what is left is the two
+things the fix cannot itself fix. (i) `trace: 'off'` is now load-bearing and *quietly* revertible — if
+anyone re-scopes that project back to the object form "to get a trace back", the leak returns at one
+copy per API call that carries a secret, and no gate notices, because the count of a project's trace
+files is not asserted anywhere. The durable version is the same one F57 asks for on the README: derive
+the artifact's shape from the config instead of trusting it. (ii) The trace.zip entry split is
+page-context vs APIRequestContext — `0-trace.trace` is the API context, `1-trace.trace` the page — and
+nothing documents which is which, which is why a pre-fix table showed two `.trace` files with different
+hit counts and read like a double-count.
+
+Two more from the same measurement, both about gates rather than the fix. The `--list` invocation the
+brief specified, `npx playwright test --list` from the repo root, reports **`Total: 0 tests`**, and
+with `--config ./e2e/playwright.config.ts` added it fails with *"Playwright Test did not expect
+test.describe() to be called here"* because the root `node_modules` and the `web/` copy of
+`@playwright/test` both load. The working form is the Makefile's — `cd web && npx playwright test
+--config ../e2e/playwright.config.ts --list` — and any future package that writes the bare root-level
+gate will red-herring itself on a fresh worktree until someone finds this. And a fresh worktree needs
+`cd web && npm ci` before `make e2e` will run at all: the tracked `e2e/node_modules` is a symlink to
+`../web/node_modules`, which is gitignored, so it dangles in every new worktree.
+
 ### F64 — the e2e OIDC leg cannot tell `preferred_username` from `sub`, so it grades "non-empty" and nothing more
 
 The fixture user is `cmxweb-e2e`, and for that user `preferred_username` and `sub` carry the **same
@@ -1264,7 +1298,11 @@ uploads the contents of a 0600 file, which project rule 6 would rather were name
 **Status: Open**, filed by WP78 (wave 28) in its report. The entry is the artefact — the harness
 already works around it — and the open question it leaves is which CSP is the quoting source (the
 issuer's own `form-action` versus any future app-side one), which WP78 isolated as not separable
-from the origin-flip finding and deferred.
+from the origin-flip finding and deferred. **The trace-secret half of it is Closed**, by WP81
+(wave 29), `ea065f1`, and is now tracked as its own entry — see
+[F65](#f65--the-e2e-trace-keeps-a-secret-in-every-artefact-the-harness-writes-for-a-failing-run)
+for what the fix measured; this entry stays Open because the CSP quoting source is still not
+answered and the harness workaround is still the only thing making a browser walk possible.
 
 ### F57 — `e2e/README.md:51` advertises a run count three suites out of date
 
