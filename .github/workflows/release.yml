@@ -11,8 +11,9 @@
 # GitHub Release, so the manifest the release shipped can be inspected without checking
 # the tree out.
 #
-# The registry speaks plain HTTP on the cluster net; the runner is assumed cluster-
-# adjacent (same arrangement ci.yml's image job documents).
+# The registry speaks plain HTTP on the cluster net. Every image this repo has
+# shipped reached it by kaniko from inside the cluster (`make push-local`,
+# Makefile:140) — never from a GitHub-hosted runner. See fact 3.
 #
 # WP84, 2026-12-22 — two measured facts about this file:
 #
@@ -29,12 +30,39 @@
 #
 # 2. The runner assumption. A probe dispatch proved the registry 10.10.111.134
 #    is unreachable from a GitHub-hosted runner (`dial tcp ...: i/o timeout`),
-#    and the repo has zero self-hosted runners — so the "cluster-adjacent"
-#    header above was never true, and this workflow could never complete its
+#    and the repo has zero self-hosted runners — so the arrangement this file
+#    assumed above was never true, and the workflow could never complete its
 #    push half as written. runs-on stays ubuntu-latest until a self-hosted
 #    runner is registered on the cluster net; then this line and ci.yml's image
 #    job both point at it. (ci.yml's image job has the same latent assumption:
 #    it has simply never run on main — it sat behind the always-red e2e job.)
+#
+# 3. WP88, 2026-12-22 — F69's residue (a), closed on the release path.
+#    ci.yml's image job took the probe in WP86 (`a36cbd5`); release.yml's
+#    identical `push: true` did not, so the release path carried the defect
+#    unaddressed and v0.1.5 was blocked on it. The two files make different
+#    promises, so the probe is not a straight port — and the position taken
+#    here is: **a release may go green without publishing.**
+#
+#    Not because a green tag with no image behind it is harmless, but because
+#    the alternative is worse in this file specifically. In ci.yml the push
+#    step is the job's last act; here it is the *first* of three — the audit
+#    is regenerated, packaged and attached after it. A hard failure on an
+#    unreachable registry therefore does not merely mark the run red, it
+#    suppresses the other two thirds of the release: no audit, no Release
+#    object, and the exact zero-releases state this package is backfilling.
+#    The tag exists either way — no red job can un-tag v0.1.5 any more than a
+#    green one can — so the only thing the two positions differ about is
+#    whether the release's remaining artefacts survive the outage.
+#
+#    And the failure class this repo has actually been charged with is not
+#    "green", it is *undisclosed* green: c8f5554 bumped the pins and built the
+#    image and cut no tag; the five silent tags produced no runs and left no
+#    Release object; the probe's skip is named in the step name, the job
+#    summary, and — the disclosure ci.yml does not make — in the Release
+#    body itself. Silence is what a green job becomes when nothing says
+#    otherwise. A build failure still goes red: the probe gates the push, not
+#    the tree.
 
 name: Release
 
@@ -98,9 +126,52 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
-      # The same build ci.yml's image job runs, pinned to the tag's commit: the image a
-      # release ships is the tree the tag names, not whatever main looked like later.
+      # WP88 / F69 residue (a) — the probe ci.yml's image job took at WP86
+      # (`d89e314`), same shape: `GET /v2/` over http then https, 5s, any HTTP
+      # answer means alive (200 unauthenticated or 401 — it is a reachability
+      # probe, not an auth check), `000` means not. The registry needs no
+      # credential, so neither does the probe.
+      #
+      # `IMAGE_REPO` is the workflow-level `env:` above, so it reaches these
+      # `run:` blocks as an ordinary shell variable (F69's orchestrator checked
+      # exactly this for ci.yml; the mechanism is the same workflow-level env).
+      - name: Probe the registry before the push
+        id: registry
+        run: |
+          host_port="${IMAGE_REPO%%/*}"          # never name the repo's users
+          host="${host_port%%:*}"
+          port="${host_port#*:}"
+          if [ "$port" = "$host_port" ]; then port=80; fi
+          reachable=no
+          scheme=none
+          for s in http https; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+                      "${s}://${host}:${port}/v2/" || true)"
+            if [ -n "$code" ] && [ "$code" != "000" ]; then
+              reachable=yes
+              scheme="$s (HTTP ${code})"
+              break
+            fi
+          done
+          # The output is named `reachable`, not `value`. ci.yml's copy of this
+          # probe writes `value=` and its two `if:` lines read
+          # `steps.registry.outputs.reachable` — a name nothing ever writes —
+          # so on main today the gate is permanently closed: the push step is
+          # skipped and the summary is written whether or not the registry
+          # answers. F69's prose names `steps.registry.outputs.reachable` as
+          # the contract, so the writer is the side that gets the name here and
+          # ci.yml:402 is the side that owes the same one-word correction.
+          echo "reachable=${reachable}" >> "$GITHUB_OUTPUT"
+          echo "registry probe: ${host_port} → reachable=${reachable}, scheme=${scheme}"
+
+      # The same build ci.yml's image job runs, pinned to the tag's commit: the
+      # image a release ships is the tree the tag names, not whatever main
+      # looked like later. Gated on the probe: when the cluster net is not
+      # routable from the runner the push is skipped by design, and the rest of
+      # the job — audit, Release — still runs. A release may go green without
+      # publishing; see fact 3 in the header.
       - name: build and push
+        if: steps.registry.outputs.reachable == 'yes'
         uses: docker/build-push-action@v7
         with:
           platforms: linux/amd64,linux/arm64
@@ -112,10 +183,35 @@ jobs:
             ${{ env.IMAGE_REPO }}:${{ steps.tag.outputs.tag }}
             ${{ env.IMAGE_REPO }}:latest
 
+      # Reached only when the probe found nothing: this is the step that makes
+      # the green job honest. The skip is named in the job summary here, and in
+      # the Release body by the step below — so the missing artefact is legible
+      # from both the run page and the release page.
+      - name: push skipped (registry unreachable)
+        if: steps.registry.outputs.reachable != 'yes'
+        run: |
+          host_port="${IMAGE_REPO%%/*}"
+          {
+            echo "### Release push — skipped"
+            echo ""
+            echo "- registry: \`${host_port}\` (IMAGE_REPO)"
+            echo "- probe: \`GET /v2/\`, http then https, 5s timeout, from a GitHub-hosted ubuntu-latest runner"
+            echo "- status: SKIPPED — no image was published. The probe found no answer within 5s: the registry is down and/or the cluster net is not routable from a GitHub-hosted runner."
+            echo "- consequence: \`${IMAGE_REPO}:${{ steps.tag.outputs.tag }}\` and \`${IMAGE_REPO}:latest\` are absent from the registry. The Release object and the attached audit are still produced; the run is green because the push is skipped by design, not because it published."
+            echo "- remedy: the kaniko route (\`make push-local TAG=...\`) is unaffected and is the path every release in this repo's history used; from CI the push becomes real the day a self-hosted runner is registered on the cluster net and the \`runs-on\` line of both workflows points at it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # The missing `echo` was latent: this line is `"/path/bin" >> $GITHUB_PATH`,
+      # which bash reads as a *command* named /home/runner/go/bin. Under the
+      # default `bash -e` for a `run:` step it aborts the script — "Is a
+      # directory", exit 126 — and it has never once executed, because the push
+      # step above killed the job first every time. The probe unmasks it: the
+      # day the registry is reachable from the runner this step is reached for
+      # the first time and fails. ci.yml:115 carries the correct form.
       - name: regenerate the license audit
         run: |
           go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
-          "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
           python3 scripts/gen-licenses.py
 
       - name: package the audit
@@ -128,8 +224,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ steps.tag.outputs.tag }}"
+          # The push status travels in the Release body, not only in the run's
+          # job summary. The Release page is the artefact a reader opens; a
+          # release whose notes claim an image is the place to say whether the
+          # push actually happened. Written only when this workflow creates the
+          # Release — the `view || create` guard leaves a pre-existing body
+          # (e.g. one backfilled from CHANGELOG.md) untouched.
+          if [ "${{ steps.registry.outputs.reachable }}" = "yes" ]; then
+            push_note="image ${IMAGE_REPO}:${tag} (linux/amd64, linux/arm64) — published by this workflow."
+          else
+            push_note="image ${IMAGE_REPO}:${tag} (linux/amd64, linux/arm64) — NOT published by CI: the registry probe found no answer on /v2/, so the push half was skipped. The image behind this release is the kaniko build of the tagged tree."
+          fi
           gh release view "$tag" >/dev/null 2>&1 \
             || gh release create "$tag" \
                  --title "$tag" \
-                 --notes "cmxweb ${tag} — image ${IMAGE_REPO}:${tag} (linux/amd64, linux/arm64)"
+                 --notes "cmxweb ${tag} — ${push_note}"
           gh release upload "$tag" cmxweb-licenses.tar.gz --clobber
