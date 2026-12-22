@@ -1557,6 +1557,19 @@ while read -r d; do
 done < /tmp/digests.txt
 ```
 
+**Why `ACCEPT` names two media types in one header, measured 2026-12-22.** Asking for *one* at a
+time is the trap. `HEAD /v2/<repo>/manifests/v0.1.4` with
+`Accept: application/vnd.docker.distribution.manifest.v2+json` alone returns **404** on an image
+that is there, because kaniko pushes a single-arch *OCI image manifest*, not a Docker one and not
+an index; the registry's 404 body says so plainly —
+`{"errors":[{"code":"MANIFEST_UNKNOWN","message":"OCI manifest found, but accept header does not
+support OCI manifests"}]}` — but a script that only reads the status code records "no such tag".
+`application/vnd.oci.image.index.v1+json` alone 404s for the same reason (there is no index), and
+so does `*/*`, which is the surprising one: this registry will not negotiate a wildcard. Only the
+exact OCI manifest type resolves, which is why the command above sends both types together instead
+of picking one. The same session hit this four times on a healthy tag before reading the body, and
+the second time it was mistaken for a failed push.
+
 No `crane`, `skopeo` or `oras` in the pod, so the manifest comes from `curl` (step 1) or from
 whatever the kaniko Job left in the workspace. A full `GET` returning `0` bytes while `HEAD` claims
 a size **is** the lying-cache signature: delete the registry pod per §9.3, let it come back clean,
