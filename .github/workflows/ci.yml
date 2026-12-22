@@ -399,7 +399,7 @@ jobs:
               break
             fi
           done
-          echo "value=${reachable}" >> "$GITHUB_OUTPUT"
+          echo "reachable=${reachable}" >> "$GITHUB_OUTPUT"
           echo "registry probe: ${host_port} → reachable=${reachable}, scheme=${scheme}"
 
       - name: main — build and push
