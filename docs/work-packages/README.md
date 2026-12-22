@@ -992,6 +992,59 @@ once on the merged tree rather than three times on the branches. WP71's work arr
 to be committed on its branch before it could be merged — see its merge message and the
 [merged-branch record](merged-branches.md) for what that cost and what it proved.
 
+## Wave 26 packages
+
+Three packages, and the queue is the register's whole actionable remainder — which is worth stating
+plainly, because four of the seven Open entries are not code and the distinction is the wave's step 0.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP74 — the drift fingerprint cache](wave26-drift-fingerprint-cache.md) | **F37** | `internal/api/sessions.go`, `internal/api/ws.go`, `internal/kube/cache.go` + their tests | `a6d24a5` |
+| [WP75 — bounding the token exchange's success read](wave26-oidc-success-bound.md) | **F52** | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | `a6d24a5` |
+| [WP76 — type-checking `e2e/**`](wave26-e2e-typecheck.md) | **F53** | `e2e/tsconfig.json`, `web/package.json`, `web/package-lock.json`, `Makefile`, `e2e/**` | `a6d24a5` |
+
+**Four of the seven Open entries are terminal, and calling them packages would be the wave's main
+error.** F3 (the TOML grammar) closes by never adding a parser; F26 and F27 are this session's own
+process findings, whose text is the artefact; and **F40** — a process entry in the class of F27 — says
+so in its own body: *"no file owes a fix, and the only repair is to the register's own habit."* A brief
+written against F40 would have produced an agent editing prose to satisfy a rule about prose. That
+leaves F52, F37 and F53, and those three are the wave.
+
+**The three ownership sets are disjoint with no seam left over.** `internal/auth` (WP75), `internal/api`
++ `internal/kube` (WP74), and `web/` + `Makefile` + `e2e/` (WP76) share no path. `docs/FOLLOW-UPS.md`
+stays orchestrator-owned, so all three briefs put their register text in their reports — the pattern
+that removed wave 23's four-way register conflict and has held for two waves since. The `Makefile` goes
+to WP76 alone, which is why WP75's brief tells it to run `make typecheck`/`make e2e` only as a signal
+rather than as a deliverable: it may run them, it may not edit them.
+
+**WP76's risk was measured rather than assumed, and the measurement is in the brief.** F53's fix widens
+a type-check gate, and the obvious objection is that widening a gate ships whatever it newly grades.
+Running `tsc --noEmit` over `e2e/**` at `a6d24a5` returns **46 errors in 8 of the 20 files**, of which
+**42 are the missing `@types/node`** (`process`, `Buffer`, `__dirname`, `node:fs`/`crypto`/`os`/`path`)
+and **four are real** — three `noUnusedLocals` and one unused type alias, in four named specs. Four
+deletions is the whole pre-existing surface. The brief carries the table so the agent's own run either
+confirms it or becomes the finding.
+
+**WP75's brief refuses to hand the agent WP71's number.** F52's fix shape is precedent-bound
+(`io.ReadAll(io.LimitReader(...))`, as `jwks.go:353` does), so the only real decision is the cap, and
+copying `maxTokenErrorBodyBytes`'s 64 KiB — sized for a two-field error envelope — onto a success body
+that carries two or three JWTs is how an unexamined number turns a group-heavy `id_token` into a login
+failure. The brief forces a defended number and a test whose body is *valid JSON only if read whole*,
+so the test cannot pass on code that forgot the cap.
+
+**Ports: three pairs.** WP74 → `E2E_PORT=8192` (claims 8193), WP75 → 8194 (8195), WP76 → 8196 (8197);
+`Makefile:311` derives the off-profile server's port as `E2E_PORT + 1`, so each allocation claims two.
+All three run `make e2e`: WP74 changes the kube read the drift projection runs on, WP75 changes the
+exchange the login journey drives, WP76 edits five spec files and must show the suite still reports
+**53 tests across 15 legs**.
+
+**F37's brief is the one that argues with the register.** The register offers two fixes and the brief
+demonstrates the first is unavailable — re-adding a Secrets informer needs a namespace-wide LIST, which
+is the RBAC regression `00-rbac.yaml.tmpl:84-86` records as **F-11** — and then declines to pick the
+second silently either, laying out three designs and recommending the one the register never named
+(a fingerprint cache in `internal/kube`, serving five call sites instead of one). Full text in
+[the brief](wave26-drift-fingerprint-cache.md).
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
