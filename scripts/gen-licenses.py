@@ -21,13 +21,19 @@ Sources, both committed, so the generator needs no toolchain and no network:
                          instead of shelling out to `go list -m all`.
   web/package-lock.json  npm's lockfile — see above.
 
-go-licenses: when the binary is on PATH, `go-licenses report ./...` runs and its
-output is written to docs/licenses/go-licenses-report.csv. When it is not, the Go
-manifest says so in its header — the gap is reported instead of the audit silently
-looking complete. Note the asymmetry: CI installs the tool (pinned at
-GO_LICENSES_VERSION), so the committed files are generated *with* it, and a local
-run without it reproduces the pending-form header and fails --check until the
-tool is installed. Same shape as lint-go's skip note.
+go-licenses: when the binary is on PATH and the toolchain it loads agrees with
+the one GOTOOLCHAIN=auto re-execs, `go-licenses report ./...` runs and its output
+is written to docs/licenses/go-licenses-report.csv. When it cannot run — not on
+PATH, or a GOROOT env that mismatches the toolchain (the F66/F70 class: 103
+`does not have module info` errors and a fatal `F1222`, exit 1, no stdout) — the
+Go manifest says so in its header, and the script *names the artefact it could not
+produce* and the reason: in write mode as a note, in --check as a FAIL finding.
+A missing expected artefact is a failure, never a shrunk denominator: --check
+before WP87 silently dropped the CSV from the comparison set and printed
+`ok: ... (2 files)` while the healthy tree graded 3 (F70's sub-defect).
+EXPECTED_OUTPUTS below is the set the gate grades. CI installs the tool (pinned at
+GO_LICENSES_VERSION), so the committed files are generated *with* it; a local run
+on a broken toolchain fails --check until the mismatch is fixed.
 
 Cross-package inputs: go.mod is the apicontract package's (WP4) and
 web/package-lock.json is the web-app package's (WP5) this wave. A missing input
@@ -55,6 +61,15 @@ OUT_DIR = os.path.join(ROOT, "docs", "licenses")
 GO_MOD = os.path.join(ROOT, "go.mod")
 LOCK = os.path.join(ROOT, "web", "package-lock.json")
 GO_LICENSES = shutil.which("go-licenses")
+
+# The full expected output set. Both modes iterate this list, so --check can never
+# grade fewer files than the script claims to produce: an artefact it cannot write
+# is a finding naming the file and the reason, not a dropped row.
+EXPECTED_OUTPUTS = (
+    "go-dependencies.txt",
+    "go-licenses-report.csv",
+    "web-dependencies.txt",
+)
 
 MODULE_LICENSE = "Apache-2.0"  # the project's own; a decision, not a parsed fact
 
@@ -171,10 +186,13 @@ def render_web_manifest(lock_path: str, go_module_count: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def run_go_licenses() -> "str | None":
-    """Return the go-licenses report CSV, or None if it cannot be produced."""
+def run_go_licenses() -> tuple["str | None", "str | None"]:
+    """Return (report CSV, None) on success, or (None, reason) when the step
+    cannot produce the CSV. The reason is what --check and the write-mode note
+    name beside the missing artefact — F70: the failure must be loud in the
+    output, not only in a shrunk file count."""
     if not GO_LICENSES:
-        return None
+        return None, "go-licenses is not on PATH — install it (CI pins v1.6.0)"
     try:
         proc = subprocess.run(
             [GO_LICENSES, "report", "./..."],
@@ -184,11 +202,13 @@ def run_go_licenses() -> "str | None":
             timeout=600,
             check=True,
         )
-    except (subprocess.SubprocessError, OSError):
-        return None
+    except subprocess.CalledProcessError as exc:
+        return None, "go-licenses exited {}: {}".format(exc.returncode, _fatal_line(exc))
+    except (subprocess.SubprocessError, OSError) as exc:
+        return None, "go-licenses could not run: {}".format(exc)
     rows = [r for r in csv.reader(proc.stdout.splitlines()) if any(c.strip() for c in r)]
     if not rows:
-        return None
+        return None, "go-licenses exited 0 but produced no rows"
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
     writer.writerow(["package", "license_url", "license"])
@@ -198,7 +218,20 @@ def run_go_licenses() -> "str | None":
         if override and row[1] in ("", "Unknown"):
             row[1], row[2] = override
         writer.writerow(row)
-    return buf.getvalue()
+    return buf.getvalue(), None
+
+
+def _fatal_line(exc: subprocess.CalledProcessError) -> str:
+    """The one line of go-licenses output that explains the exit. The tool logs
+    each load failure as an `E<date>` line and ends with a fatal `F<date>` line;
+    the fatal line is the reason, the 150 error lines before it are the noise."""
+    for line in (exc.stderr or "").splitlines():
+        if line.startswith("F") and line[1:5].isdigit():
+            return line.split("] ", 1)[-1].strip() or line
+    for line in (exc.stderr or "").splitlines():
+        if line.strip():
+            return line.strip()
+    return f"exit {exc.returncode} with no output"
 
 
 def require_inputs() -> None:
@@ -228,13 +261,21 @@ def main(argv: list[str]) -> int:
         "go-dependencies.txt": render_go_manifest(module, requires),
         "web-dependencies.txt": render_web_manifest(LOCK, len(requires)),
     }
-    report = run_go_licenses()
+    report, reason = run_go_licenses()
     if report is not None:
         files["go-licenses-report.csv"] = report
 
     if check:
-        stale = []
-        for name, body in files.items():
+        # Iterate EXPECTED_OUTPUTS, not files: a missing expected artefact is a
+        # finding beside the stale ones, so --check can never grade a smaller
+        # set than it claims and still print ok (F70's sub-defect).
+        stale: list[str] = []
+        ungraded: list[tuple[str, str]] = []
+        for name in EXPECTED_OUTPUTS:
+            body = files.get(name)
+            if body is None:
+                ungraded.append((name, reason or "generator step failed"))
+                continue
             target = os.path.join(OUT_DIR, name)
             current = ""
             if os.path.exists(target):
@@ -242,21 +283,31 @@ def main(argv: list[str]) -> int:
                     current = fh.read()
             if current != body:
                 stale.append(name)
-        if stale:
+        if stale or ungraded:
             print(
-                "FAIL: docs/licenses is stale — run 'make licenses' and commit:\n  "
-                + "\n  ".join(stale),
+                "FAIL: docs/licenses does not match the manifests — run 'make licenses'\n"
+                "      and commit:",
                 file=sys.stderr,
             )
-            if GO_LICENSES is None:
+            for name in stale:
+                print(f"  stale:    {name}", file=sys.stderr)
+            for name, why in ungraded:
+                print(f"  ungraded: {name} — {why}", file=sys.stderr)
+            if ungraded:
                 print(
-                    "cause: go-licenses is not on PATH, so go-licenses-report.csv cannot\n"
-                    "       be regenerated and go-dependencies.txt's license-names header\n"
-                    "       reverts to its pending form. Install it (CI pins v1.6.0).",
+                    "\n       An ungraded artefact is a failure, not a shrunk denominator: this\n"
+                    f"       run graded {len(EXPECTED_OUTPUTS) - len(ungraded)} of "
+                    f"{len(EXPECTED_OUTPUTS)} expected files."
+                    + (
+                        "\n       A GOROOT env that mismatches the GOTOOLCHAIN=auto toolchain is the\n"
+                        "       usual cause; `env -u GOROOT` is the usual fix."
+                        if reason and "exited" in reason
+                        else ""
+                    ),
                     file=sys.stderr,
                 )
             return 1
-        print(f"ok: docs/licenses matches the manifests ({len(files)} files)")
+        print(f"ok: docs/licenses matches the manifests ({len(EXPECTED_OUTPUTS)} files)")
         return 0
 
     os.makedirs(OUT_DIR, exist_ok=True)
@@ -267,10 +318,17 @@ def main(argv: list[str]) -> int:
             fh.write(body)
         os.replace(tmp, target)
         print(f"generated docs/licenses/{name}")
-    if report is None:
+    if reason is not None:
+        missing = ", ".join(n for n in EXPECTED_OUTPUTS if n not in files)
         print(
-            "note: go-licenses not on PATH; license names for Go deps pending "
-            "(CI installs it; the module list is complete either way)"
+            f"note: {missing} was NOT generated — {reason}\n"
+            "      The file(s) above were written; the missing one was left as committed."
+            + (
+                "\n      go-dependencies.txt's license-names header reverted to its pending\n"
+                "      form, so --check will fail on it as well until the tool is installed."
+                if GO_LICENSES is None
+                else ""
+            )
         )
     return 0
 
