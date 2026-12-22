@@ -1435,7 +1435,17 @@ files in this repo that nothing else is currently waiting on.
 thing WP86 explicitly left out of scope: `release.yml` has the same unreachable-registry push that
 `ci.yml` had, and the same fix cannot be ported unchanged because a release that goes green without
 publishing is a different promise than a main push that does. The brief makes the agent argue that
-difference instead of inheriting WP86's answer.
+difference instead of inheriting WP86's answer. It merged as `cda75ff` from PR #7 (branch tip `19fd7b2`,
+`.github/workflows/release.yml` alone, +115 −8) and filed **F73**, which is now closed. Its position —
+*a release may go green without publishing, provided the skip is disclosed* — differs from WP86's for the
+reason the brief asked for: in `release.yml` the push is the first of three steps, so failing it also
+suppresses the audit and the Release object. It also produced the one finding the orchestrator fixed by
+hand rather than inheriting (`ci.yml:402` writes `value=` where its two readers want `reachable=`, fixed
+in `11d0761`), and it corrected two premises of its own brief: the five older releases existed all along
+as drafts, and a Release object needs the API rather than the runner. Its gates ran green on the merged
+tree (`go build`/`go vet` ok, `make -s lint` exit 0 with `ok: docs/licenses matches the manifests (3
+files)`, `make render-check` ok); the release path itself was proven separately by
+`gh workflow run release.yml --ref wp88-release-push -f tag=v0.1.4` → run `51012239584`, `success`.
 
 
 ## Decision log

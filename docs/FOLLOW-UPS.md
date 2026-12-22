@@ -1475,6 +1475,70 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F73 — `release.yml`'s push half carried F69's defect unaddressed, and the probe that closed it unmasked a second one
+
+Filed by WP88 (wave 34) against base `928a643`; it is the residue F69 named as (a), plus the two defects
+the branch found on the way. Merged as `cda75ff` (PR #7, branch tip `19fd7b2`).
+
+F69 closed `ci.yml`'s unreachable-registry push in `d89e314` → merged `a36cbd5` and named three
+residues. (a) was `release.yml`'s **identical** `push: true`, on the same `IMAGE_REPO`, from the same
+`ubuntu-latest` runner. It carried the defect unaddressed, and the release path's history proves it never
+worked: every `release.yml` run the repo has is `completed/failure`, and `50981400301`
+(`v0.0.5-wp84apiprobe`) shows `✗ build and push` with `regenerate the license audit`, `package the
+audit` and `create the GitHub Release and attach the audit` all `-`.
+
+The probe is not a straight port, and the position it took is **a release may go green without
+publishing**. In `ci.yml` the push is the job's last act; in `release.yml` it is the first of three, so a
+hard failure suppresses the audit and the Release object too — the exact zero-releases state F69(c) was
+backfilling. The tag exists either way, and the charged failure class was never *green* but *undisclosed*
+green. The skip is therefore named three times: the step name, the job summary, and the Release body —
+the third being one `ci.yml` does not make. A build failure still goes red; the probe gates the push, not
+the tree.
+
+**Two defects it turned up.** `ci.yml:402` writes `value=${reachable}` while `:406` and `:423` read
+`steps.registry.outputs.reachable` — a name nothing writes, copied from the `short_sha` step at
+`:336-337`. On a down registry the bug is invisible by accident (`"" != 'yes'` opens the skip step, `"" ==
+'yes'` closes the push); on an up registry the push is skipped and the job prints "push skipped (registry
+unreachable)" over a registry that answered. F69 could not see it because F69 verified the probe by running
+the script standalone, which reads back whatever the writer wrote and so puts a writer/reader name
+disagreement out of frame. Fixed separately in `11d0761`, because `ci.yml` was not WP88's file.
+
+And `release.yml:199` was `"$(go env GOPATH)/bin" >> "$GITHUB_PATH"` — missing `echo`, so bash reads it
+as a command and `bash -e` aborts with 126. It had never executed, because the push step killed the job
+first every time. The probe unmasks it: the day the registry is reachable, that step is reached for the
+first time and fails. `ci.yml:115` carries the correct form. Fixed in the branch as `19fd7b2`.
+
+**Status: Closed**, by WP88 (wave 34), `1e08cee` + `19fd7b2`, PR #7, merged `cda75ff`. F69(a) by the
+probe; F73's own second defect by the `echo`. Checkable as: `git diff --name-only 928a643..19fd7b2` is
+`.github/workflows/release.yml` alone (+115 −8); PR #7's run `51008860746` is `success` on all seven jobs
+with the image job's three registry steps `-` (the PR guard at `ci.yml:381`); and `gh workflow run
+release.yml --ref wp88-release-push -f tag=v0.1.4` → run `51012239584`, `success` in 1m30s, with `push
+skipped` ✓, the audit step ✓ for the first time in the repo's history, and `cmxweb-licenses.tar.gz`
+(3883 B) attached to v0.1.4 while its backfilled body stayed byte-identical. Three one-line mutants grade
+the change: rename the writer (`value=`) against a live registry, drop `http` from the loop against a live
+HTTP listener, and delete the skip step's `if:` against a live registry — each fails a different way. The
+orchestrator's own mutant was the fourth: point the `build and push` gate at
+`steps.registry.outputs.reachable != 'yes'`, which publishes exactly when the registry is down and skips
+when it is up.
+
+**What F69 (and this entry's own brief) got wrong about the backfill.** Residue (c) said the
+`v0.1.0`–`v0.1.4` Releases *"need the runner first"*. They did not: they are Release objects, they need
+only the API. And they were never absent — all five existed as **drafts**, `created_at
+2026-12-22T05:17:12Z`, invisible to `gh release list` and to `--paginate --jq length` unless `--draft` is
+passed; `gh release create` over an existing draft PATCHes and publishes it in place, preserving ids
+`492459773`–`492459810` and setting `published_at 08:12:57–59Z`. The old draft bodies were overwritten.
+A query without `--draft` reports "no releases" for a repository whose releases are all drafts.
+
+**Unresolved, and named rather than diagnosed:** `GET http://10.10.111.134:5000/v2/` answers **200** from
+a host on the cluster net while every `manifests/<tag>` in the catalog returns **404 `MANIFEST_UNKNOWN`**
+— for `cmux-manager-web` (all six of `v0.1.0`–`v0.1.4` plus a `v0.1.5` that no git tag names) and for
+`ade-sandbox/cmux`, `freeidp` and `apikey-mgr` alike. So `/v2/` reachability is necessary but not
+sufficient, and a future green run owes a manifest check before it can claim a publish. (The orchestrator
+measured the same shape a day earlier from this workspace: `Accept:
+application/vnd.oci.image.manifest.v1+json` → 200, while `<none>`, the docker v2 manifest type and the
+docker manifest-list type all → 404 with `OCI manifest found, but accept header does not support OCI
+manifests`. A probe that reads only the status code records "no such tag" for an image that is there.)
+
 ### F72 — a `refs/pull/N/head` branch carries its own base's tree, so WP85's gates graded wave 21, not `main`
 
 Filed and closed by the orchestrator, from WP85's report plus a re-run in the worktree.
@@ -1691,7 +1755,9 @@ unreachable-registry defect and should take the same probe or the same runner re
 cluster-adjacent self-hosted runner is registered, `runs-on` is repointed in both workflows, one line
 each, after which the probe passes on every push and the gate degrades into a no-op that needs no
 deleting; (c) the `v0.1.0`–`v0.1.4` GitHub Releases still need backfilling, which needs the runner first
-(F68's residue, unchanged).
+(F68's residue, unchanged). **Both halves of that sentence are false**, and [F73](#f73--releaseymls-push-half-carried-f69s-defect-unaddressed-and-the-probe-that-closed-it-unmasked-a-second-one)records why: the releases existed all along as five *drafts*, invisible to `gh release list` without
+`--draft`, and a Release object needs only the API, not a runner. WP88 published them in place from
+`gh release create`, which PATCHes a draft rather than duplicating it.
 
 ### F68 — CI could never go green on `main`: three defects in `.github/workflows/`, two of them claims about artefacts that do not exist
 
