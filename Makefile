@@ -39,7 +39,7 @@ TAG         ?= dev
 NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce and only attached there
 KANIKO_JOB  := cmxweb-kaniko-$(TAG)
 
-GO_VERSION            ?= 1.26.0
+GO_VERSION            ?= 1.27.0
 # The pin is a contract with .golangci.yml's schema, not a free version number. That file
 # opens with `version: "2"`, which a v1 binary refuses outright — "you are using a
 # configuration file for golangci-lint v2 with golangci-lint v1" — so this line and

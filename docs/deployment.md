@@ -171,10 +171,10 @@ loop.
 # digest would resolve on one target and 404 on the other.
 #
 #   syntax frontend   1.7                       shared with pgsql-insights
-#   build stage       golang:1.26-alpine        shared — same Go 1.26 pin
+#   build stage       golang:1.27-alpine        shared — same Go 1.27 pin
 #   runtime           distroless/static:nonroot shared — same base
 
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:ecb67f987aa1a57794c91d19ade7ae0209f2f0f5496aaef9e6ae85ddf92d02ab AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
@@ -295,7 +295,7 @@ which is the only reason it is worth carrying at all.
 ### 5.1 `.github/workflows/ci.yml`
 
 Triggers: `push: [main]`, `pull_request: [main]`, `workflow_dispatch`. Pinned env block:
-`GO_VERSION: "1.26.0"`, `GOLANGCI_LINT_VERSION: "v2.16.0"`, `GO_LICENSES_VERSION`,
+`GO_VERSION: "1.27.0"`, `GOLANGCI_LINT_VERSION: "v2.16.0"`, `GO_LICENSES_VERSION`,
 `IMAGE_REPO: 10.10.111.134:5000/ade-sandbox/cmux-manager-web`.
 
 | Job | Runs | Depends on |
@@ -337,7 +337,7 @@ Those two facts are one design, and the web job is the half that keeps them true
 Read forward: the job rebuilds `web/dist`, commits it if it changed, and the `image` job then
 builds from whatever is committed — so the shipped bundle is provably the bundle this commit's
 `web/src` produces. Read backward: the Dockerfile needs no Node toolchain, no `npm ci` layer, and
-no `.node-version` file, which is why `golang:1.26-alpine` → `distroless/static` is the whole
+no `.node-version` file, which is why `golang:1.27-alpine` → `distroless/static` is the whole
 build graph.
 
 The cost of committing the bundle is that it must be reviewable, which is why `vite.config.ts`

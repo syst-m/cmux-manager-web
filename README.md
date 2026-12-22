@@ -1,7 +1,7 @@
 # cmux-manager-web
 
 **A web console for the remote cmux sandboxes** — the dev machines set up by
-ade-sandbox-containers. One Go binary (`cmxweb`, Go 1.26) serves an embedded React SPA and a
+ade-sandbox-containers. One Go binary (`cmxweb`, Go 1.27) serves an embedded React SPA and a
 REST/WebSocket API on a single port, authenticated against the cluster's own freeidp and reading
 its metrics from the Prometheus that is already there.
 
@@ -21,7 +21,7 @@ This project is that backend.
 
 ## Build and run
 
-Requires Go 1.26 and make. The web bundle is committed, so a normal build needs **no Node
+Requires Go 1.27 and make. The web bundle is committed, so a normal build needs **no Node
 toolchain**:
 
 ```sh

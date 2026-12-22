@@ -14,7 +14,7 @@ Status: **draft for review** · Last updated: 2026-12-17 · Related: [plan](plan
                          └───────────────────┬──────────────────────┘
                                              │  same origin, same port
                          ┌───────────────────▼──────────────────────┐
-                         │  cmxweb  (single Go binary, Go 1.26)     │
+                         │  cmxweb  (single Go binary, Go 1.27)     │
                          │                                          │
                          │  /            SPA                        │
                          │  /api/v1/*    REST + WebSocket           │
@@ -62,7 +62,7 @@ plain-yaml deploy.
 
 | Layer | Choice | Why |
 |---|---|---|
-| Language | **Go 1.26** | Every sibling is Go. The local toolchain is `go1.26.8` and `go.mod` in both modern siblings says `go 1.26.0`. Go's `client-go` is the only first-class Kubernetes client, and `go:embed` is what makes single-image SPA+API deployment trivial. |
+| Language | **Go 1.27** | Every sibling is Go. The local toolchain is `go1.26.8` and this repo's `go.mod` pins `go 1.27.0` — the floor moved off 1.26.0 with dependabot's k8s 0.38 bump (F71), so a build here resolves the 1.27 toolchain through `GOTOOLCHAIN`. Go's `client-go` is the only first-class Kubernetes client, and `go:embed` is what makes single-image SPA+API deployment trivial. |
 | Module | **`github.com/syst-m/cmux-manager-web`** | Org prefix from `github.com/syst-m/pgsql-insights`. |
 | Binary | **`cmxweb`** | Sibling convention is a short binary (`pgsi` for `pgsql-insights`). `cmuxd` is taken by the upstream daemon, so `cmxweb` is the unambiguous short form. |
 | HTTP | **stdlib `net/http` with Go 1.22 method+path patterns** | `pgsql-insights` uses the stdlib mux; a router library is unnecessary once Go has method patterns, and it keeps the dependency surface small. |

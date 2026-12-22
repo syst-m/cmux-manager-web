@@ -1151,8 +1151,8 @@ func cutBodyServer(t *testing.T, status int, full string, keep int) *httptest.Se
 // The wire fixtures cut inside a long string value. WP79 wrote that the error-path fixture must
 // cut before the `error` member's value completes, because a cut landing after `invalid_grant`
 // had completed "would let the partial decode claim the code and swallow the note." F62 (WP82) is
-// about that avoided case — and about the premise underneath it. Go 1.26.0, the floor go.mod
-// admits, validates before it fills: json.Unmarshal on a syntax error leaves the struct entirely
+// about that avoided case — and about the premise underneath it. Go 1.26.0 — the floor go.mod
+// carried before F71 moved it to 1.27.0 — validates before it fills: json.Unmarshal on a syntax error leaves the struct entirely
 // zero, so the swallowing decode F62 was filed against never manifested on this toolchain at all —
 // the premise both WP79's comment and F62's entry state ("members that arrived before the
 // truncation stay populated") describes pre-1.26 encoding/json. tokenRejectedError now recovers

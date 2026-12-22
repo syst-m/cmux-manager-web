@@ -599,8 +599,9 @@ func tokenRejectedError(status int, body io.Reader) error {
 	code, desc := ter.Error, ter.ErrorDescription
 	if decodeErr != nil {
 		// F62: the envelope failed as JSON. Pre-1.26 encoding/json would have left the completed
-		// members populated; Go 1.26.0 — the floor go.mod admits — validates before it fills and
-		// leaves the struct zero, so the salvage walk recovers the fill the decoder skipped.
+		// members populated; every Go at or above 1.26.0 — go.mod's floor is 1.27.0 — validates
+		// before it fills and leaves the struct zero, so the salvage walk recovers the fill the
+		// decoder skipped.
 		code, desc = salvagedErrorEnvelope(raw)
 	}
 	// The note's wording is F56's and identical on both branches; readBodyCapped's contract owns
@@ -631,8 +632,8 @@ func tokenRejectedError(status int, body io.Reader) error {
 }
 
 // salvagedErrorEnvelope recovers RFC 6749 §5.2's two members from a body that failed to decode.
-// tokenRejectedError calls it on a failed Unmarshal: Go 1.26.0 — go.mod's floor — validates
-// before it fills, so a cut body leaves tokenErrorResponse entirely zero and the very members F62
+// tokenRejectedError calls it on a failed Unmarshal: Go 1.26.0, and every later release up to
+// go.mod's current 1.27.0 floor, validates before it fills, so a cut body leaves tokenErrorResponse entirely zero and the very members F62
 // is about ("members that arrived before the truncation stay populated") can never arrive through
 // the decode. The Token walk gives the package the fill semantics F62 was written against, read
 // out of the raw bytes: json.Decoder.Token streams — completed members arrive as tokens and the

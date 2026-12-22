@@ -19,7 +19,7 @@
   ],
   "packageRules": [
     {
-      "description": "The golang:1.26-alpine build stage may float within 1.x — a 2.x bump is a Go toolchain decision, not a digest refresh",
+      "description": "The golang:1.27-alpine build stage may float within 1.x — a 2.x bump is a Go toolchain decision, not a digest refresh",
       "matchManagers": ["dockerfile"],
       "matchPackageNames": ["golang"],
       "allowedVersions": "<2.0"

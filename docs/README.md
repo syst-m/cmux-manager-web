@@ -53,7 +53,7 @@ If you only read two, read **plan** and **ux**.
 
 ## The one-minute version
 
-- **One binary, one image, one port.** `cmxweb` (Go 1.26) embeds the built SPA via `go:embed`, so
+- **One binary, one image, one port.** `cmxweb` (Go 1.27) embeds the built SPA via `go:embed`, so
   the SPA and the API share an origin and need exactly one LoadBalancer IP.
 - **v1 is stateless.** Everything on screen comes from Kubernetes informers and the Prometheus
   HTTP API. Postgres (via CloudNativePG, already on the cluster) arrives in v1.1 and holds only
