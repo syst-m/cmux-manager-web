@@ -1307,6 +1307,33 @@ Gate on merged `c36bb79`: `go test ./...` exit 0 (14 packages), `make -s lint` `
 `make render-check` ok, `make e2e E2E_PORT=8170` **58 passed (32.2s)**.
 
 
+## Wave 31 packages
+
+One package, and the last one the Open set offered as code work.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP83 — the salvage walk's early return](wave31-salvage-nested-walk.md) | **F67** | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | `ccf9c7f` |
+
+**The finding being closed was the orchestrator's own, filed the wave before against code it had just
+merged — and the agent widened it.** F67 named *a number inside `meta`*; WP83 established the class is
+**any non-string inside any nested value** (booleans, nulls, and a two-element numeric array, since one
+number flips `wantKey` back and a second does not), so the closure carries seven dead rows where the entry
+described one. The brief had pre-emptively ruled out the two symptomatic fixes — special-casing "number in
+key position", and widening `isOAuthErrorCode` (F62's contract) — and the branch took neither, making the
+invariant structural instead: `if depth > 1 { continue }`, `wantKey = depth == 1`.
+
+**Three mutants across two authors, and the third is the one that generalises.** The author ran the full
+revert and the narrowed `depth > 2`, both killing six rows. The orchestrator over-broadened the skip to
+`depth > 0`, killing 13 of 14 — only `a_body_that_was_never_an_object` survives, correctly, because it
+expects an empty salvage. Together the three show the *threshold* is load-bearing, not merely the clause's
+presence. The orchestrator also reproduced the report's pre-fix claim directly — branch test file against
+base-commit code in a throwaway worktree, 6 FAIL / 8 PASS exactly as reported — instead of accepting it.
+
+Gate on merged `8e6d0ee`: `go test ./...` exit 0 (14 packages), `make -s lint` `0 issues.`,
+`make render-check` ok, `make e2e E2E_PORT=8190` **58 passed (32.2s)**.
+
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

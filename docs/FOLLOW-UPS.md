@@ -640,7 +640,30 @@ a cut. The fix is one clause — at `depth > 1`, consume tokens until the matchi
 of running the depth-1 state machine — plus a row for the fourth body above, which no current test
 covers.
 
-**Status: Open**, filed by the orchestrator on merge `c36bb79`. Found by reading the walk against its own
+**Status: Closed**, by WP83 (wave 31), `677ab49`, merged `8e6d0ee`. The fix makes the invariant structural
+rather than patching the one literal this entry named: `if depth > 1 { continue }` before the state machine,
+and `wantKey = depth == 1` in the close-delimiter branch, so a token is interpreted as a member name only
+when it is a direct member of the top-level object. The brief had ruled out the two symptomatic fixes —
+special-casing "number in key position", which leaves booleans, nulls and array elements as the same defect
+wearing different literals, and widening `isOAuthErrorCode`, which belongs to F62's settled contract — and
+the branch took neither.
+
+**The entry understated its own class, and WP83 corrected it rather than implementing past it.** This entry
+named *a number inside `meta`*; the actual class is **any non-string inside any nested value** — booleans,
+nulls (which `Token()` hands over as `nil`), and a two-element numeric array `[1,2]` all died under the
+pre-fix code too, because one number flips `wantKey` back and a second does not. The closure therefore
+carries seven dead rows where this entry described one, and the test table names every value class so a
+partial fix dies loudly instead of hiding.
+
+**Verification the report earned by being checkable.** Its pre-fix claim was reproduced directly rather than
+trusted: the branch's `oidc_test.go` was run against the base commit's `oidc.go` in a throwaway worktree and
+exactly the six rows it named failed while the other eight passed — 6 FAIL / 8 PASS across all 14 sub-tests.
+The author's two mutants removed the skip and narrowed it to `depth > 2` (6 rows die either way); the
+orchestrator's over-broadened it to `depth > 0`, killing 13 of 14 — only `a_body_that_was_never_an_object`
+survives, correctly, since it expects an empty salvage. Presence, narrowing and broadening each change the
+outcome, which is what a structural fix looks like under mutation.
+
+Original filing: filed by the orchestrator on merge `c36bb79`. Found by reading the walk against its own
 docblock and confirmed by running `salvagedErrorEnvelope` over the four bodies above in a throwaway test
 file, which was then removed (`git status` clean before the merge).
 
