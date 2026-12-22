@@ -401,7 +401,28 @@ success decode.
 > `json.NewDecoder(resp.Body).Decode(&tr)` pair, which WP71 left deliberately untouched because
 > bounding it is a separate change from bounding the error path.
 
-**Status: Open**, filed by WP71 (wave 25) while bounding the F51 error-path read.
+**Status: Closed**, by WP75 (wave 26). The 200 path reads through `io.ReadAll(io.LimitReader(...))`
+capped at `maxTokenSuccessBodyBytes` (1 MiB) and `json.Unmarshal`s the bytes — `jwks.go`'s shape, not
+`json.Decoder`'s. The number is deliberately not the error cap's: a success body carries up to three
+JWTs whose sizes grow with the `groups` claim set this app consumes, and the two failure modes are
+asymmetric — a cap too low turns a legitimate large `id_token` into a login failure, breaking the honest
+case to defend against the dishonest one, while a cap too generous costs one megabyte per login. That
+asymmetry, not the neighbouring constant, is what decides the size, and the docblock carries the argument
+rather than the value alone.
+
+Both response paths now call one `readBodyCapped` helper with the cap as a parameter, which closes the
+two-idiom split that let this be filed beside F51 at all: F51 bounded one half in one style and the other
+half stayed `json.Decoder` in another. `jwks.go:353` was not converted — not WP75's file this wave, and
+its contract surfaces the read error where the helper swallows it.
+
+`TestOIDCRPExchangeBodyCap` pins the boundary from both sides with bodies of 1048575 / 1048576 / 1048577
+bytes: the two under-cap rows must decode and the over-cap row must die with the exact
+`decode: unexpected end of JSON input`. The body is valid JSON **only if read whole**, so the test cannot
+pass on code that forgot the cap — and the targets are literals rather than derived from the constant,
+because deriving them made the cap→1 mutation die with `panic: negative Repeat count` instead of a named
+failure, which is a test that follows the code under mutation and proves nothing. Three mutants were run
+between author and orchestrator and each died differently: restore `Decode` (the over-cap row), cap→1
+(both under-cap rows), cap→512 KiB (both under-cap rows naming `524288`). The residue is **F56**.
 
 ### F12 — the metrics example named a metric the allowlist does not serve
 
@@ -482,6 +503,24 @@ sentence would have left the source describing a state it had just ended.
 **Status: Closed**, by WP38. Re-checked: `internal/api/sessions.go:1441` now reads *"web/src/api/
 client.ts sends it (WP38): the confirmed half of a gated write replays under the …"* — the sentence
 was edited, which is exactly what the deviation clause allowed.
+
+### F56 — a body cut by the cap and a body cut on the wire produce the same decode error
+
+WP75 closed F52 by capping the token exchange's success read at 1 MiB, and the entry it closed had
+predicted this precisely: *"If you want the two distinguishable, that is a second finding, not
+something to fold in silently."* It was not folded in. `readBodyCapped` swallows the read error and
+returns the bytes it got, so a 3 MiB response from a lying peer and a 200 whose TCP connection died at
+600 KiB both yield `auth: oidc: token exchange: decode: unexpected end of JSON input`. The exchange
+behaves correctly in both cases — neither body is accepted — but the operator cannot tell "the IdP sent
+something absurd" from "the network cut off mid-answer", and those want different runbooks.
+
+**Status: Open**, filed by WP75 (wave 26) while closing F52. The fix is not to widen the error string:
+`readBodyCapped` discards the error `io.ReadAll` returns, and the two cases differ only in whether that
+error is non-nil and whether the byte count equals the cap. Carrying either into the message is a
+decision about how much of the internal read shape `Exchange`'s error contract should expose, which is
+why it is an entry and not a one-line change. `jwks.go:353` has the same property and its contract is
+the counter-example — it returns the read error, so it cannot be silently aligned with a helper that
+swallows it.
 
 ## 4 · WebSocket
 
@@ -574,8 +613,32 @@ report.
 > reference — the same reads the per-session REST route makes, multiplied by connections. Acceptable
 > at the fixture's scale; the FOLLOW-UPS note carries what it costs at a larger one."*
 
-**Status: Open.** Recorded when the entry was added; the comparison's cost shape is F19's closure's
-side effect, not a regression.
+**Status: Closed**, by WP74 (wave 26). The drift comparison's one-API-read-per-secret-reference is
+now served by three field-selector-scoped Secret informers in `internal/kube` — one per name the Role
+grants — consulted by `GetSecret` when the name is watched and synced; any other name still answers
+from the by-name GET. One drift report went from **3 by-name Secret GETs to 1** (the reference outside
+the watched set), counted by `internal/api/drift_secret_reads_test.go` over wire actions rather than
+asserted from the report, and `ws.go:1054-1057` now records that per-connection multiplication multiplies
+informer reads, not API requests.
+
+The entry's own prescription — *"fingerprint secrets once per resync"* — turned out to rest on a false
+premise, and the correction is **F55**: the informer option was never RBAC-foreclosed. The register
+recorded the Role's list/watch verbs as harmless decoration and WP32 deleted the Secrets informer
+because a collection LIST carries an empty resource name; that is true of an *unscoped* LIST and false
+of a *name-scoped* one, which the apiserver's request-info parser authorises as the named resource. The
+branch verified it against the live cluster as well as the source: with the app's own ServiceAccount
+token, a LIST with `fieldSelector=metadata.name=cmux-ssh-key` answers 200 while the unscoped LIST
+answers 403 and a GET of a Secret outside the resourceNames set answers 403 — so the scoped watch is
+allowed and F-11's scoping is intact. No `deploy/` edit was needed; the verbs filed as decoration are
+the mechanism.
+
+Of the designs the entry and WP74's brief laid out (an API-layer fingerprint cache, whole-`driftReport`
+memoisation, a by-name fingerprint cache beside `GetSecret`), the watch beats all three because it
+removes the questions they exist to answer: there is no TTL to defend, because invalidation is the watch,
+and the §12.3 retention debate dissolves, because retention is bounded by the RBAC template's three names
+rather than by a policy chosen in the API layer. `:reveal` answers with the key as of the last watch
+event, and both surfaces read the same view, so REST and the ws projection cannot disagree about a
+fingerprint.
 
 ### F38 — the `drift` projection carries an `id` key the REST DTO does not
 
@@ -781,6 +844,34 @@ does not define — and the `cfg.Host == ""` guard beside them was re-measured o
 (`server` absent, null, or proxy-only, in both the cleared and the fake-pod environment) and still
 never yields an empty `Host`. That guard is F21's entry, not a third finding.)*
 
+### F55 — the register's RBAC ruling on the resourceNames rules was wrong, and it cost the Secret informer
+
+`deploy/templates/00-rbac.yaml.tmpl` calls the list/watch verbs on the three `resourceNames`-scoped
+Secret rules *"authorise nothing and are harmless decoration: a request that carries a name matches the
+rule, but a collection LIST carries an empty resource name and matches none of them."* `internal/kube/
+cache.go` repeats it. That ruling is why WP32 deleted the Secrets informer, why F-11's fix was scoped
+rather than watched, and why F37's own prescription — *"fingerprint secrets once per resync"* — looked
+like the only option, since a resync needs a watch and a watch was supposed to be unauthorisable.
+
+It is true of an **unscoped** LIST and false of a **name-scoped** one.
+`apiserver/pkg/endpoints/request/requestinfo.go` (v0.31.0, `:247-251`) sets `requestInfo.Name` from the
+parsed field selector whenever `RequiresExactMatch("metadata.name")` succeeds on a nameless list/watch
+request; the block sits inside the `len(Name) == 0 && Verb == "get"` branch and is **not** behind the
+`AuthorizeWithSelectors` feature gate. So a LIST with `fieldSelector=metadata.name=cmux-ssh-key` is
+authorised as a get of `cmux-ssh-key`, and the verbs filed as decoration authorise exactly the scoped
+watch WP32 gave up on. WP74 verified it against the live `ade-sandbox` API with the app's own
+ServiceAccount token: scoped LIST → 200, unscoped LIST → 403, GET `cmux-ssh-key` → 200, GET a Secret
+outside the resourceNames set → 403. The namespace-wide LIST the register feared is still denied; F-11's
+scoping is intact.
+
+**Status: Open**, filed by WP74 (wave 26) alongside the F37 closure it came from. The entry is the
+register's own reasoning, not a code site, and the register should carry it as such: the file that
+recorded the ruling is `deploy/templates/00-rbac.yaml.tmpl` (the comment above the three `resourceNames`
+rules) and `internal/kube/cache.go`, and both still say the informer option is unavailable while the
+code now implements it. The fix is prose in both files pointing at WP74's proof, and the general rule is
+worth stating in `docs/rbac.md`: **a resourceNames rule is not decoration if the request can name the
+resource, and a field selector naming `metadata.name` does name it.**
+
 ## 6 · Web SPA
 
 ### F25 — the spec-grading rows for `/logout` need a `noCsrf` flag the EXPECT table only offered one other write
@@ -924,9 +1015,47 @@ them grades.
 > `Makefile:257`, whose own header names the blind spot: *"## typecheck: tsc --noEmit over web/src and
 > vite.config.ts"*.
 
-**Status: Open**, filed by WP72 (wave 25). Fix is a tsconfig for `e2e/` (or widening the existing one)
-plus `@types/node`, added to `typecheck` — but `e2e/**` and the `Makefile` are not this package's to
-own, so it is reported rather than done.
+**Status: Closed**, by WP76 (wave 26). The entry offered two shapes and WP76 took the first: a new
+`e2e/tsconfig.json` rather than a wider `include` in `web/tsconfig.json`, wired into `make typecheck` —
+which `ci.yml:159` already runs, so CI gained the check with no workflow edit. The new config matches
+`web`'s on every strictness flag (`strict`, `noUnusedLocals`, `noUnusedParameters`,
+`noFallthroughCasesInSwitch`, `isolatedModules`, `verbatimModuleSyntax`) and differs only where the spec
+tree demands: `lib: ["ES2022"]` with no DOM lib and no `jsx`, because the specs run under node and render
+nothing, and `types: ["node"]` stated rather than implied. An `e2e` config that set
+`noUnusedLocals: false` would have closed this entry by deleting the question, and the brief foreclosed
+it; the four errors below are `noUnusedLocals` errors and they are why.
+
+The risk of widening a gate is what it newly grades, so it was measured before briefing and confirmed
+after: **46 errors across `e2e/**`**, 42 of them the missing `@types/node` (`process`, `Buffer`,
+`__dirname`, `node:fs`/`crypto`/`os`/`path`) and **four real** — three unused locals and one unused type
+alias, in `01-login`, `04-machine-detail`, `08-secrets` and `10-settings`. Four deletions is the whole
+cost, and the suite still reports 53 tests across 15 legs, so none of the four was used through a path
+the compiler could not see. `@types/node` is pinned `^22.20.8` — the lowest Node the repo grades against
+(CI's `node-version: 22`), not the latest, so the types do not describe globals Node 22 lacks.
+
+The gate was proven on the case that found it: re-introducing the missing `await` at
+`05-logs.spec.ts:103` fails `make typecheck` with `TS2322 … Type 'Promise<string | null>' is not
+assignable to type 'string'`. The orchestrator's own mutation broke the **web** half instead, which is
+what tests the recipe's `;`→`&&` fix — a failing web check behind a passing e2e check used to exit 0.
+Two files outside the package's ownership moved with it (`docs/deployment.md`, `README.md`, one line each
+describing the target being changed) and `docs/licenses/web-dependencies.txt` was regenerated because
+`licenses-check` correctly went stale on the new dependency. The entry's own file list is now the second
+tsconfig the repo has; the residue is **F57**.
+
+### F57 — `e2e/README.md:51` advertises a run count three suites out of date
+
+The e2e README's own header line still says *"38 tests, 12.0s warm / ~24s cold"*. The suite is **53
+tests across 15 legs** — the count WP76 re-measured while closing F53, on the tree that added the second
+tsconfig and deleted four unused locals without changing a single assertion. The README is the file a
+reader trusts for what the suite covers, and it has been wrong since the suite grew past 38; it is the
+e2e directory's instance of the defect class F40 names for the register itself, a count nobody
+re-measures.
+
+**Status: Open**, filed by WP76 (wave 26). WP76 owned `e2e/**` and could have fixed it, and did not:
+F53's closure is a tsconfig and four deletions, and folding an unrelated stale number into it would have
+made the number unfindable in the diff. The fix is one line, and the durable fix is the same one F40
+asks for — every count in a doc should be derivable from the artefact it describes, so that
+`e2e/README.md`'s test count can be regenerated from `npx playwright test --list` rather than typed.
 
 ## 7 · The docs/rendered-artefact pair
 

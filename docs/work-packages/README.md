@@ -1045,6 +1045,40 @@ second silently either, laying out three designs and recommending the one the re
 (a fingerprint cache in `internal/kube`, serving five call sites instead of one). Full text in
 [the brief](wave26-drift-fingerprint-cache.md).
 
+**Gated at `f93acb5`.** WP76 merged at `75a0c17` (tip `abf73a9`), WP75 at `9bef042` (tip `1964473`),
+WP74 at `f93acb5` (tip `6a40c72`), in that order, and the register went in with all three packages'
+report-only text — **50 entries, 40 Closed, 7 Open, 3 Recorded**, re-derived from the headings and
+reconciling with wave 25's 47 / 37 / 7 / 3: three closures (F37, F52, F53) and three filings (F55, F56,
+F57), which is why the Open set is the same size as last wave's and a different seven. Each branch was
+scope-checked against its own merge-base (`b0a564d`) before merging. The full gate was then run once on
+the three-way merged tree rather than three times on the branches:
+
+| Command | Result |
+|---|---|
+| `go build ./...`, `go vet ./...` | 0, 0 |
+| `go test ./... -count=1` | 0 — 12 packages ok |
+| `make -s lint`, `make typecheck`, `make dist-check` | 0, 0, 0 |
+| `cd web && npx vitest run` | 0 — 293 passed / 38 files |
+| `make e2e E2E_PORT=8090` | 0 — 53 passed (30.4s) |
+
+**Three orchestrator mutations, each aimed at a property its author's mutation did not test.** WP76
+required breaking an e2e spec (re-introducing the missing `await`), so the orchestrator broke the **web**
+half instead — `const __mut: number = "s";` in `web/src/main.tsx`, TS2322, exit 2 — which is the only
+mutation that tests the recipe's `;`→`&&` fix. WP75's two mutants *removed* the cap; the orchestrator
+*narrowed* it (`1 << 20` → `1 << 19`), which only the pinned literals can catch, and both under-cap rows
+failed naming `524288`. WP74's mutants gave counts of 3 (always-miss) and 0 (wrong name); dropping one
+name from `watchedSecretNames` gave **2**, the predicted intermediate. All three were grep-confirmed
+before the result was believed and reverted with a clean `git status` afterwards.
+
+**Two things the wave found that are not in any diff.** WP74's headline premise contradicts a ruling the
+register records as its own — see [F55](../FOLLOW-UPS.md), which is the register's RBAC reasoning rather
+than a code site, verified against the apiserver source and the live cluster before it was accepted. And
+WP74 found that the fake clientset's `ObjectTracker` ignores `ListOptions.FieldSelector`, so all three
+informers' stores hold every seeded Secret: the literal "key the map on the constant" mutation made every
+read return *correct* data and only the count died. The mutation was reshaped to produce six named
+wrong-fingerprint failures, and the finding generalises — **any future watch-based test must count wire
+actions, never trust the fake to filter.**
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
