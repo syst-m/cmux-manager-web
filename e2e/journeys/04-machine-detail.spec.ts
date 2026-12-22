@@ -115,7 +115,7 @@ function card(page: Page, title: RegExp | string) {
 /** Every section of one machine's page, checked against the fixture's projection of the same pod. */
 async function assertMachinePage(page: Page, m: MachineExpectation): Promise<void> {
   const body = await readPage(page, m.id);
-  const { detail, drift, events: eventsBody } = body;
+  const { drift, events: eventsBody } = body;
 
   await expect(page.locator('.page-head h1')).toHaveText(m.id);
   await expect(page.locator('.page-head .dot')).toHaveCount(1);

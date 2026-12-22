@@ -256,7 +256,7 @@ is not yet pinned, so wiring it into CI is a separate step from landing the fram
 | build | `push-local` | publish to `10.10.111.134:5000` **from inside the sandbox**, via the kaniko Job (§9) |
 | build | `kaniko-job` | render + submit just the kaniko Job object; `push-local` calls it |
 | web | `web` | `npm ci` + `tsc --noEmit` + `vite build` into `web/dist` |
-| web | `typecheck` | `tsc --noEmit` over `web/src` and `vite.config.ts` |
+| web | `typecheck` | `tsc --noEmit` over `web/src` and `vite.config.ts`, then over `e2e/**` under its own `e2e/tsconfig.json` |
 | web | `dist-check` | rebuild the SPA and fail if `web/dist` changed — the golden test on the bundle |
 | web | `palette-check` | validate the chart palettes in `web/src/styles/tokens.css`, light and dark |
 | web | `first-paint-check` | assert the built bundle's first-paint byte budget |

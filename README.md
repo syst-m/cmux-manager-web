@@ -40,7 +40,7 @@ CI never runs a command the Makefile lacks; every red CI run reproduces locally:
 |---|---|---|
 | Go lint | `make lint` | gofmt, vet, the pinned golangci-lint v2.16.0, openapi, sha, licenses |
 | Tests | `make test` / `make cover` | `go test ./...` against a 70% coverage floor |
-| SPA types | `make typecheck` | `tsc --noEmit` over `web/` |
+| SPA types | `make typecheck` | `tsc --noEmit` over `web/` and `e2e/**` |
 | Bundle freshness | `make dist-check` | rebuild `web/dist`, fail on drift |
 | First paint | `make first-paint-check` | gzipped first-paint bytes under budget |
 | Palette | `make palette-check` | six checks on the chart tokens, both modes |
