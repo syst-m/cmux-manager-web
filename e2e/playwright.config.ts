@@ -155,6 +155,40 @@ export default defineConfig({
         ...devices['Desktop Chrome'],
         baseURL: OIDC_BASE_URL,
         ignoreHTTPSErrors: true,
+        // ——— WP81: the trace's secret half of F61 ————————————————————————————————
+        //
+        // The top-level `trace: 'retain-on-failure'` is right for the fifteen legs that log in
+        // with the checked-in fixture password — a secret in the repo's own fixture files, in
+        // every trace they ever wrote. This project's leg reads its password from the 0600 file
+        // outside the repo and posts it through `page.request`, and Playwright traced *that*: a
+        // red OIDC run's trace.zip carried the value nine times in plaintext — the fill call's
+        // entries, the post-fill DOM snapshots, the POST's serialized params, the network record
+        // and the request-body resource. Gitignored or not, the artifact's job is to be handed
+        // to whoever debugs the failure, so the 0600 mode protected the file on disk and
+        // nothing else.
+        //
+        // The measurement chose the setting. `use.trace` accepts, in 1.66.1, either a mode
+        // string or the object `{ mode, snapshots, screenshots, sources, attachments }` — and
+        // the object form was tried first: `snapshots: false` switches off both the snapshotter
+        // and the HAR tracer (the server's `Tracing.start` guards both under `snapshotDom`), and
+        // measured against the fixture value read from the 0600 file at runtime, it took this
+        // leg's trace.zip from nine plaintext occurrences to one. The survivor was the POST's
+        // own call-entry: `Tracing.onBeforeCall` records action params that no key in the object
+        // form gates. One copy of the secret is the same leak as nine — so the setting that
+        // closes every surface at once is the string:
+        //
+        //   trace: 'off'   // this leg writes no trace on failure
+        //
+        // **What the leg loses, said on purpose:** no trace.zip on a red OIDC run. The debugging
+        // artifact F58's ES256 defect and F63's empty username both surfaced through is gone for
+        // exactly the leg that has produced the repo's two best findings — the brief says the
+        // report is where the next reader learns that, and this is where the config learns it too.
+        // error-context.md and the failure screenshot still land (top-level `use` settings), and
+        // the video survives — and with the spec side of the fix (the redundant password
+        // `.fill()`, dropped as an F61-era vestige) the on-screen form the video shows never
+        // carries the value either. The fifteen local legs keep their traces untouched; the
+        // scoping is project-level because the secret is project-level.
+        trace: 'off',
       },
       testMatch: '**/16-oidc-login.spec.ts',
     },

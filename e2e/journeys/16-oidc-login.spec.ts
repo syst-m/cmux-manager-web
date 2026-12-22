@@ -1,6 +1,14 @@
 /**
  * 16-oidc-login — the leg the suite never had, and the reason F58 shipped green (WP78).
  *
+ * WP81 note, up top because it changes what the run *writes*: the failing runs of this leg used to
+ * carry the 0600 fixture password inside their own artifacts — nine plaintext copies across the
+ * trace.zip's five surfaces (F61's secret half). Two changes close it: the redundant password
+ * `.fill()` is gone (see the note above `signInThroughIssuer`), and the `chromium-oidc` project
+ * scopes its trace so the artifacts stop carrying the secret (playwright.config.ts — the block
+ * there records what that scope is and what the measurement decided). The assertion set is
+ * untouched; only how the run is recorded changed.
+ *
  * The numbered-legs file is 16, not the 11 the package brief guessed: 11-attention.spec.ts took the
  * slot in wave 13, and the set ran to 15 by wave 27. The brief said "confirm the numbering" — this
  * is the confirmation.
@@ -170,9 +178,9 @@ function cutterLineFor(requestId: string): string | null {
 
 /** Walk the flow the way the deployed app walks it: open `/login` on the app under test, follow
  *  the 302 to the issuer's sign-in form — asserted as the issuer's own document, its two hidden
- *  fields read from the DOM — fill the fixture credentials, and drive the sign-in through
- *  `page.request` (see the docblock's walk entry: the click path dies under Chromium's deferred
- *  form-action check). The redirect chain is followed in the API context; the app's own
+ *  fields read from the DOM — fill the fixture *username* (the password is never filled; the
+ *  request below carries it — WP81), and drive the sign-in through `page.request` (see the
+ *  docblock's walk entry: the click path dies under Chromium's deferred form-action check). The redirect chain is followed in the API context; the app's own
  *  `/login/callback` response then commits as the document, once. Success 302s to `/` and the
  *  shell renders. Pre-WP77 the exchange fails at signature verification, the 500 envelope commits,
  *  and the throw below names the cutter line recovered from the app log — the F58 proof. */
@@ -188,8 +196,20 @@ async function signInThroughIssuer(page: Page): Promise<URL> {
   expect(authRequest, 'the sign-in form carries its auth_request').not.toBe('');
 
   const password = fixturePassword();
+
+  // The username goes into the form's box; the *password deliberately does not* (WP81). The fill
+  // on the password input was a vestige of the F61-era walk that typed the form and clicked
+  // submit — the walk today sends through `page.request`, and the request carries the credential
+  // in its `form` param, so nothing ever reads the input's value. Every copy the fill left was a
+  // copy the failure artifacts kept: the red run's trace.zip carried the 0600 fixture password
+  // nine times (F61's secret half) — the fill's own call entries, the post-fill DOM snapshots,
+  // the POST's serialized params, the network record and the request-body resource. Dropping the
+  // fill removed those surfaces' copies; the config's scoping removed the rest. The scoped form
+  // (`{ snapshots: false }`) was measured first and left exactly one — the POST's own params
+  // entry, written by `Tracing.onBeforeCall`, which no object-form key gates — so the project's
+  // trace settled at `'off'` (playwright.config.ts records the measurement). The fill stays
+  // dropped on its own merits either way: it was the vestige all nine copies began from.
   await page.locator('input[name="username"]').fill(USERNAME);
-  await page.locator('input[name="password"]').fill(password);
 
   // The issuer hop, through the context's APIRequestContext: the jar it carries (the freeidp_csrf
   // cookie) is the page's own jar in both directions, and the session Set-Cookie the POST rotates
