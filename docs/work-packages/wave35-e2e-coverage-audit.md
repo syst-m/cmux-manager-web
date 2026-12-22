@@ -1,6 +1,6 @@
 # WP90 — the e2e suite has 16 journeys and 65 React components, and nobody has checked which components the journeys actually assert
 
-**Owner:** deep-coder · **Wave:** 35 · **Base:** `main` @ `8f422a0`
+**Owner:** deep-coder · **Wave:** 35 · **Base:** `main` @ `d8a0b8e`
 **Worktree:** `/home/cmux/workspace/git/wp90-e2e-coverage-audit` — `cd` to it on **every** command. The
 primary checkout at `/home/cmux/workspace/git/cmux-manager-web` is off-limits while you run; it is on
 `main` and other work lands there.

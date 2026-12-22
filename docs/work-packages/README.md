@@ -1457,8 +1457,8 @@ rather than new scope.
 
 | Package | Register | Owns | Base |
 |---|---|---|---|
-| [WP89 — the audit commit-back](wave35-ci-audit-commitback.md) | closes **F70**'s structural half | `.github/workflows/ci.yml` | `8f422a0` |
-| [WP90 — the e2e coverage audit](wave35-e2e-coverage-audit.md) | may create **F74** | `e2e/**` | `8f422a0` |
+| [WP89 — the audit commit-back](wave35-ci-audit-commitback.md) | closes **F70** | `.github/workflows/ci.yml` | `d8a0b8e` |
+| [WP90 — the e2e coverage audit](wave35-e2e-coverage-audit.md) | may create **F74** | `e2e/**` | `d8a0b8e` |
 
 **WP89** is the half of F70 that WP87 explicitly left undone. WP87 made `--check` honest; it did not make
 the audit *shippable*, which is what F70's title is actually about — a dependabot PR cannot commit its own
@@ -1466,6 +1466,12 @@ regenerated audit because nobody can push to dependabot's head branch. The packa
 "commit back on `pull_request`", "commit back on `push` to `main`" (the `web/dist` precedent at
 `ci.yml:173-180`), and "stop grading the audit on the PR path at all", and requires the argument against
 the other two in the file, not just in the report.
+
+It merged as `47d4d41` from PR #9 (branch tip `84513c5`, `.github/workflows/ci.yml` alone, +117 −8) and
+**closes F70** — both halves now, with two named residues that are the edges the close leaves unglued
+rather than the defect re-appearing. Its brief's two citations were stale (the base SHA and the
+`ci.yml:173-180` range, now `:191-210`) and it reported both rather than working around them; the brief is
+corrected alongside the merge.
 
 **WP90** answers a question the repo has never answered and the user's instruction demands: which
 components do the 16 journey specs actually assert on, out of the 65 `.tsx` files in `web/src`? It ships a

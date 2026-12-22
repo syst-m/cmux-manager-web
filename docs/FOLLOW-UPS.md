@@ -1633,7 +1633,8 @@ including that the local toolchain here is still go1.26.8.
 
 ### F70 — `docs/licenses/` is a committed generated artefact no Go-deps PR can ship
 
-Filed by WP85 (wave 33) from PR #2. **Open** — the bump landed and the mechanism did not change.
+Filed by WP85 (wave 33) from PR #2. **Closed** by WP89 (wave 35), merged `47d4d41` from PR #9 — the bump landed in
+`928a643` and the mechanism changed in two packages: WP87 made the check honest, WP89 made the audit shippable.
 
 The entry's origin is a gate and a permission. `Makefile:212` is `licenses-check:` →
 (`Makefile:208` is `licenses:`; WP87 found the `:211` this entry originally cited was stale by
@@ -1690,8 +1691,40 @@ audit needs `.github/workflows/ci.yml` and is not yet written; WP87's brief scop
 purpose, since `ci.yml` was WP86's file. WP87 also notes that `EXPECTED_OUTPUTS` has no test
 harness — the property currently lives only in this package's proof and its two mutants.
 
-**Status: Open** — the bump is on `main` (`928a643`); the mechanism that makes the next Go-deps PR
-shipable is not.
+**Status: Closed**, by WP89 (wave 35), `c3ecb17` (+ its mutation `7c57e59` and restore `84513c5`), PR #9,
+merged `47d4d41`; the generator half was closed earlier by WP87 (wave 34), `330f113`, merged `8efc58d`.
+
+The structural half is now in `ci.yml`: the `lint` job's licences step is last in the job, grades on
+`pull_request` and commits the audit back on `push` to main under the web job's
+fetch/checkout/regenerate/`--force-with-lease` loop, on a disjoint branch `ci/licenses-back`, with the
+lint job granted `contents: write`. Of the three positions the brief offered it took **2** and argues the
+other two in the file's own comment: 3 fails because scoping a check to where it can be fixed only counts
+if the *where* repairs, and without a commit-back main goes red on the same stale audit and a human fixes
+it there by hand — 3 is 2 minus the only half that fixes anything; 1 fails twice, on the fork token (a
+fork PR's run carries a read-only token even under `contents: write`) and independently on timing (a
+token-pushed commit does not retrigger a `pull_request` workflow, so the run that writes the repair stays
+red and the run that would go green is suppressed). The agent corrected its own brief's premise here
+rather than leaning on it: PR #2 was same-repo (`isCrossRepository: false`), so the fork-token case is the
+general case, not the filed one.
+
+Checkable as: `git diff --name-only d8a0b8e..84513c5` is `.github/workflows/ci.yml` alone (+117 −7);
+three `pull_request` runs (`51022029342`, `51023443843`, `51024876695`) are `success` on all seven jobs
+and their disclosure lines were read, not their exit codes; and the push path was proven against a real
+git origin in a harness — a `chore(licenses): regenerate the audit for …` commit authored by
+`cmxweb-ci` landing on a bare origin's `main`. The orchestrator's mutation was its own rather than the
+author's: the author inverted the trigger guard and showed the mutant is invisible to the exit code (a PR
+run under the inverted guard takes the push path, finds main current, never pushes, stays green, and dies
+only in the disclosure); the orchestrator replaced the PR path's `if make licenses-check; then` with
+`if true; then`, which keeps the routing and removes only the grading, and confirmed by grep before
+running it — the real file prints `STALE on the PR head …` and exits 1 against a stale audit, the mutant
+prints `current on the PR head — graded and unchanged` and exits 0.
+
+**Named residue, two items, neither of them the defect re-appearing.** (a) *The PR-head half is closed by
+design, not fixed.* A Go-deps PR still cannot ship its own audit — position 2 accepts that deliberately:
+`docs/licenses/` is correct on main and correct on the PR head only until the run that merges it, so the
+state F70 called a defect survives as a *disclosed, scheduled* one. A future package that wants PR-head
+correctness must reopen the position-1 argument. (b) *`EXPECTED_OUTPUTS` still has no test harness* —
+WP87's own note, unremedied; the generator half's property lives only in WP87's proof and its two mutants.
 
 ### F69 — `image`'s push assumed a cluster-adjacent runner that has never existed
 
