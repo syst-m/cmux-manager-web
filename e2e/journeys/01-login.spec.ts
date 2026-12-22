@@ -18,7 +18,7 @@
 
 import { expect, test } from '@playwright/test';
 import { credentials, initials, sessionRole } from '../lib/fixtures';
-import { SESSION_COOKIE, apiBody, callApi, logIn, logInViaApi, sessionCookie, type MeBody } from '../lib/session';
+import { SESSION_COOKIE, apiBody, callApi, logInViaApi, sessionCookie, type MeBody } from '../lib/session';
 
 // server.sh's config block sets auth.oidc.issuer and client_id to the manifest's values
 // (deploy/plain-yaml/10-config.yaml), which makes the SSO redirect's target predictable. They live

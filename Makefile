@@ -254,10 +254,19 @@ web:
 		cd web && npm ci --no-audit --no-fund && npm run build; \
 	fi
 
-## typecheck: tsc --noEmit over web/src and vite.config.ts
+## typecheck: tsc --noEmit over web/src + vite.config.ts, then over e2e/** under e2e/tsconfig.json.
+# Two configs on purpose: e2e/ is graded by its own tsconfig rather than a wider `include` in
+# web/tsconfig.json, because the specs render nothing (no jsx, no DOM lib — they run under
+# node) and each config should stay honest about the tree it describes. The strictness flags
+# match web/ — noUnusedLocals and friends included — so this is the gate that catches an
+# un-awaited Playwright promise assigned to a `string | null` field (the WP72 bug F53 filed).
 typecheck:
 	@test -d web || { echo "FAIL: web/ missing — the web-app package (WP5) owns it this wave"; exit 1; }
-	cd web && npm run typecheck
+	@test -d e2e || { echo "FAIL: e2e/ missing — the e2e package (WP12) owns it this wave"; exit 1; }
+	@echo "typecheck: web/ (web/tsconfig.json)" && \
+	cd web && npm run typecheck && \
+	echo "typecheck: e2e/ (e2e/tsconfig.json)" && \
+	cd "$(CURDIR)/e2e" && npx tsc -p tsconfig.json
 
 ## dist-check: rebuild the SPA and fail if web/dist changed — the golden test on the bundle.
 # Runs *before* the CI commit-back step (§5.2): a PR that edited web/src without

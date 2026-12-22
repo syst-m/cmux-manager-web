@@ -20,7 +20,7 @@
 
 import type { Locator } from '@playwright/test';
 import { expect, test } from '@playwright/test';
-import { fingerprintLabel, fingerprintText, machineIds, secretLedger } from '../lib/fixtures';
+import { fingerprintText, machineIds, secretLedger } from '../lib/fixtures';
 import { apiBody, callApi, open } from '../lib/session';
 
 interface SessionDetail {

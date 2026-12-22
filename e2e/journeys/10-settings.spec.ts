@@ -22,11 +22,6 @@ interface VersionBody {
   commit: string;
 }
 
-interface QueryBody {
-  result?: unknown[];
-  degraded?: { reason?: string; checkedAt?: string };
-}
-
 test.describe('10-settings', () => {
   test('the You card renders the identity the session endpoint returned', async ({ page }) => {
     await open(page, '/settings');
