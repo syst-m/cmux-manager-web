@@ -1491,6 +1491,40 @@ The Makefile wiring it asked for (`coverage-check` in the lint umbrella, the `.P
 one-line target) was added by the orchestrator in `5f97e3d`, with the fail-not-warn argument inherited
 from WP87 rather than re-litigated.
 
+## Wave 36 packages
+
+Two packages again, and again the partition is the constraint. With wave 35 closed, the only remaining
+code work in the register is **F74** (the Drawer scrim) and **F70's residue (b)** (no test harness for
+`EXPECTED_OUTPUTS`); F3 is declined scope, F64 needs a second freeidp fixture user, and F61's CSP
+quoting-source question was deferred by WP78 as not separable from its origin-flip finding. The two
+packages are disjoint by construction — one owns `web/src/components/Drawer.tsx` + `web/src/styles/app.css`
++ `09-audit.spec.ts` + `e2e/COVERAGE.md`, the other owns `scripts/**` + `Makefile` — and each gets its own
+e2e port (8401 / 8402) so the shared live environment stays a non-contender.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP91 — the Drawer scrim](wave36-drawer-scrim.md) | closes **F74** | `web/src/components/Drawer.tsx`, `web/src/styles/app.css`, `web/src/components/Drawer.test.tsx`, `e2e/journeys/09-audit.spec.ts`, `e2e/COVERAGE.md` | `d476720` |
+| [WP92 — the gen-licenses test harness](wave36-licenses-test-harness.md) | closes **F70's residue (b)** | `scripts/test_gen_licenses.py`, `scripts/gen-licenses.py`, `Makefile` | `d476720` |
+
+**WP91** is the fix F74 names, and the brief carries the orchestrator's own re-derivation of the
+diagnosis rather than only WP90's: `app.css:326/340/349` are z-index 40/41/50, and `app.css` ships a
+`.scrim` at 40 that **no component in the repo uses** — a pairing built for `.drawer` at 41 that
+`Drawer.tsx:43` bypassed by reaching for `.dialog-scrim` (50) instead. The brief makes the blast radius
+explicit (`Drawer` is rendered only by `Audit.tsx`, and `13-confirm-dialog.spec.ts:188`'s
+`.dialog-scrim` click is the *dialog's* and must not move), requires the deferred ✕-button assertion at
+`09-audit.spec.ts:181` be restored rather than left as a comment, and requires the `e2e/COVERAGE.md`
+regeneration ship in the same commit because `make coverage-check` — added in `5f97e3d` — grades the
+matrix by diff.
+
+**WP92** is the half of F70 that WP89's closure text explicitly left named. WP87 proved
+`EXPECTED_OUTPUTS` by hand with two mutants and then deleted the proofs, so the property that a missing
+licence artefact is a failure rather than a shrink is now guarded by nothing reproducible. The package
+writes the stdlib `unittest` suite that replaces them — four cases, including the mutation-proof one (the
+expected set must not be derivable from the found set) and a byte-determinism proof that `gen-licenses.py`
+has never had. Its hard constraint is that `docs/licenses/` is graded by diff downstream, so the brief
+requires a byte-identity proof against `main` for any refactor of the generator.
+
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
