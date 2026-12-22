@@ -463,7 +463,7 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 		return nil, tokenRejectedError(resp.StatusCode, resp.Body)
 	}
 	var tr TokenResponse
-	if err := json.NewDecoder(resp.Body).Decode(&tr); err != nil {
+	if err := json.Unmarshal(readBodyCapped(resp.Body, maxTokenSuccessBodyBytes), &tr); err != nil {
 		return nil, fmt.Errorf("auth: oidc: token exchange: decode: %w", err)
 	}
 	if tr.AccessToken == "" {
@@ -481,6 +481,40 @@ func (rp *OIDCRP) Exchange(ctx context.Context, code, codeVerifier string) (*Tok
 // for this shape of read (and runs sixteen times larger); the difference is sized by the payload:
 // a JWKS legitimately grows with rotation history, a §5.2 error envelope is two fields.
 const maxTokenErrorBodyBytes = 1 << 16 // 64 KiB
+
+// maxTokenSuccessBodyBytes bounds the read of the token endpoint's 200 body (F52). The reasoning is
+// jwks.go's verbatim: io.ReadAll on an unbounded response is a memory claim the package should not
+// make about a network peer. The number is deliberately not the error cap's, and the difference is
+// the payload. maxTokenErrorBodyBytes is sized for §5.2's two-field envelope; a success body
+// carries access_token, id_token and often refresh_token — two of them JWTs, base64 of a signed
+// payload plus a signature — and an id_token carrying a large groups claim set (which this app
+// consumes: RoleFromGroups reads groups out of it) grows without any ceiling the IdP's own shape
+// imposes. The asymmetry between the two failure modes decides the size: a cap set too low turns a
+// legitimate large token into a login failure — strictly worse than the memory claim F52 is about,
+// because it breaks the honest case to defend against the dishonest one — while a cap set
+// generously costs only memory on bodies that never legitimately reach it. 1 MiB is the
+// package's existing answer for a response of comparable shape (jwksMaxBytes), sits two orders of
+// magnitude above a realistic token response (~1 KiB per token), and prices the generous failure
+// at one megabyte per login. 64 KiB risks the low failure; 1 MiB does not.
+const maxTokenSuccessBodyBytes = 1 << 20 // 1 MiB
+
+// readBodyCapped reads r through a LimitReader of limit bytes. It is the single bounded-read
+// helper for Exchange's two response paths — tokenRejectedError on the non-200 and the success
+// decode on the 200 — and the cap is a parameter because the two caps differ: the shapes differ,
+// a two-field error envelope against up to three JWTs. One helper rather than two call sites
+// because the two paths must not drift into two idioms: that is exactly how F52 got filed — F51
+// bounded the error read in one style and the success read stayed json.Decoder in another, and
+// the unbounded half became a ticket.
+//
+// A read error mid-body is swallowed: the caller receives the truncated bytes and its parse of
+// them fails, which is the correct outcome on both paths — a body past the cap is not an answer —
+// and matches what the error path has always done. The cost is that a capped-truncated body and
+// a wire-truncated body are indistinguishable in the decode message; making the two
+// distinguishable is a separate finding, deliberately not folded in here.
+func readBodyCapped(r io.Reader, limit int64) []byte {
+	body, _ := io.ReadAll(io.LimitReader(r, limit))
+	return body
+}
 
 // maxOAuthErrorDescriptionBytes caps the `error_description` surfaced in the error message. §1.3's
 // rule — an error echoing a rejected body echoes the fingerprint, not the value — is satisfied by
@@ -518,7 +552,7 @@ type tokenErrorResponse struct {
 // The body read is capped at maxTokenErrorBodyBytes; a read error mid-body yields whatever was read,
 // which the parse either understands or discards.
 func tokenRejectedError(status int, body io.Reader) error {
-	raw, _ := io.ReadAll(io.LimitReader(body, maxTokenErrorBodyBytes))
+	raw := readBodyCapped(body, maxTokenErrorBodyBytes)
 	var ter tokenErrorResponse
 	_ = json.Unmarshal(raw, &ter)
 	if !isOAuthErrorCode(ter.Error) {
