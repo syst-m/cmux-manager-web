@@ -1475,6 +1475,38 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F74 — `Drawer` renders its scrim as a *sibling* of the panel, and `.dialog-scrim` (z-index 50) stacks over `.drawer` (z-index 41), so the sheet's own Close button takes no clicks
+
+Filed by WP90 (wave 35) from the e2e suite's own first run of a new leg; merged `031d715` from PR #10.
+
+`Drawer.tsx:41-42` renders `<div className="dialog-scrim" …>` and `<div className="drawer" …>` as
+siblings of a fragment. `ConfirmDialog.tsx:58-59` does it right: `.dialog` is *nested inside* the scrim,
+so the panel rides above it. In the drawer, `app.css:340` puts `.drawer` at `z-index: 41` and `app.css:349`
+puts `.dialog-scrim` at `z-index: 50` — the sheet renders **under its own scrim**, which is
+`position: fixed; inset: 0`. Every control inside the drawer is therefore dead to the pointer, including
+the ✕ Close button, and the failure is quiet in a browser because the scrim's `onClick={onClose}` is the
+same handler the ✕ calls: click the ✕, the sheet closes, everyone believes the ✕ works. The only in-tree
+consumer today (`Audit.tsx:118`, WP45) wraps `EntryDetail`, which is pure presentation — nothing but the
+Close button ever needed a click, so two waves of legless drawer shipped it.
+
+**Status: Open**, filed by WP90 (wave 35), PR #10, merged `031d715` — filed, not fixed: `web/**` was not
+this package's file and the brief's rule is that a component defect found under an audit is filed rather
+than patched under it. Fix: give the drawer a scrim at the `.scrim` level (`app.css:326` is the precedent,
+z-index 40) or nest the panel inside the scrim the way `ConfirmDialog` does — then restore the ✕-button
+close assertion at `e2e/journeys/09-audit.spec.ts:181`, which currently closes via the scrim and says why
+in a comment. Checkable as: the leg's own failure text is the proof — `locator.click … <div
+aria-hidden="true" class="dialog-scrim"></div> intercepts pointer events`, on
+`<button class="icon-btn" aria-label="Close">✕</button>`, 118 retries over 60s.
+
+Two secondary findings came out of the same run and are recorded here rather than given their own numbers.
+`e2e/journeys/09-audit.spec.ts:72-73` carries a header comment — *"EntryRow emits a second `<tr>` only when
+a row is expanded, which it is not at mount"* — that the drawer refactor at `Audit.tsx:177-179` (*"No
+expansion row any more: the detail lives in the page-level `<Drawer>`"*) made stale; the new leg is what
+disproved it. And the lint environment on this host: `GOROOT=/opt/go` is exported in the shell profile and
+mismatches the `GOTOOLCHAIN=auto` go1.27.0 toolchain, so `make -s lint`'s `licenses-check` fails for
+anyone running it in a plain shell — F66's documented quirk, still live, and the fix belongs to the host
+profile rather than the tree.
+
 ### F73 — `release.yml`'s push half carried F69's defect unaddressed, and the probe that closed it unmasked a second one
 
 Filed by WP88 (wave 34) against base `928a643`; it is the residue F69 named as (a), plus the two defects

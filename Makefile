@@ -102,7 +102,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check doc-copies-check web typecheck dist-check palette-check first-paint-check e2e \
+        licenses licenses-check coverage-check doc-copies-check web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
@@ -163,7 +163,7 @@ vet:
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
 ## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
 ## doc-copies-check grades manifests→docs, and lint now runs both halves)
-lint: fmt vet lint-go openapi-check sha-check licenses-check doc-copies-check
+lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -211,6 +211,14 @@ licenses:
 ## licenses-check: the gate half — regenerate and diff against the committed files
 licenses-check:
 	python3 scripts/gen-licenses.py --check
+
+## coverage-check: the e2e coverage matrix is current (WP90).
+## Same doctrine as licenses-check two lines above: a generated artefact that is
+## committed must be graded by diff, not by a report someone runs by hand — a check
+## nobody fails is a check nobody runs, which is exactly how F72's `51 passed` read
+## as unexplained for a day. Deterministic and byte-stable on an unchanged tree.
+coverage-check:
+	python3 e2e/lib/coverage.py --check
 
 ## openapi: regenerate api/openapi.yaml from its inputs.
 # No generator exists in wave 1: WP4 authors the document by hand against docs/api.md,
