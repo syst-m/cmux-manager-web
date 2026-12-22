@@ -9,8 +9,9 @@ client code expects.
 
 ```
 e2e/
-├── playwright.config.ts     the Playwright config (one chromium project, 1 worker, 0 retries — the
-│                            config's header carries why each of those three is a decision, not a default)
+├── playwright.config.ts     the Playwright config (two projects — `chromium` and WP78's
+│                            `chromium-oidc`; 1 worker, 0 retries — the config's header carries why
+│                            each of those is a decision, not a default)
 ├── server.sh                the server harness: build bin/cmxweb, run it on fixtures, wait for /readyz,
 │                            and kill the whole process group on every exit path (see "Leaked servers")
 ├── fake-kube-api.mjs        a minimal Kubernetes API surface, answering LIST from the fixtures
@@ -24,7 +25,8 @@ e2e/
 │                            recorded pid is gone — see "Leaked servers"
 ├── artifacts/*.png          those images, committed (16 routes × 2 viewports)
 ├── node_modules             a symlink → ../web/node_modules, tracked on purpose (see "The symlink")
-└── journeys/01…11.spec.ts   one file per leg of a day in the life
+└── journeys/01…16.spec.ts   one file per leg of a day in the life (16-oidc-login belongs to the
+                             `chromium-oidc` project — the only spec the other project ignores)
 ```
 
 The coverage this buys, surface by surface, is in **`docs/testing/matrix.md`** — every component and
@@ -48,7 +50,7 @@ framework can do is report green having run nothing: `playwright test` with no b
 Useful invocations:
 
 ```sh
-make e2e                          # the whole suite: 38 tests, 12.0s warm / ~24s cold (the Go build dominates)
+make e2e                          # the whole suite: 58 tests across 16 legs, 12.0s warm / ~24s cold (the Go build dominates)
 make e2e-shots                    # the same run, and refresh e2e/artifacts/ (see "The screenshot set")
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed
 npx --prefix web playwright test --config e2e/playwright.config.ts 04-machine-detail
@@ -69,9 +71,15 @@ Environment:
 | Variable | Effect |
 |---|---|
 | `E2E_PORT` | the port the local-profile `server.sh` binds (default 8090). Moves `baseURL` with it — `e2e/lib/topology.ts` derives every URL from this one value |
-| `E2E_AUTH` | the app group's auth mode for a `server.sh` instance: `local` (default — the gated profile the eleven legs log in through the API) or `off` (the G4 profile — the SPA serves unauthenticated and the login form is fillable in a browser). `playwright.config.ts` starts one instance per profile; set it by hand only when running the script alone |
+| `E2E_AUTH` | the app group's auth mode for a `server.sh` instance: `local` (default — the gated profile the eleven legs log in through the API), `off` (the G4 profile — the SPA serves unauthenticated and the login form is fillable in a browser), or `oidc` (WP78 — the gated profile whose users come from the real issuer). `playwright.config.ts` starts one instance per profile; set it by hand only when running the script alone |
 | `E2E_OFF_PORT` | the port the off-profile server binds (default `E2E_PORT` + 1). `make e2e` computes it, probes it free, and exports it — you rarely set it directly |
 | `E2E_OFF_BASE_URL` | point a spec's off-profile assertions at an already-running off server instead of the harness's |
+| `E2E_OIDC_PORT` | the port the oidc-profile server binds (default `E2E_PORT` + 2). Computed, probed and exported by `make e2e` like the off port |
+| `E2E_OIDC_BASE_URL` | point the oidc leg at an already-running oidc server instead of the harness's |
+| `E2E_OIDC_ISSUER` | the issuer the oidc profile authenticates against (default `https://10.10.111.140`). Both `server.sh`'s config block and the spec default it identically |
+| `E2E_OIDC_REDIRECT_BASE` | the redirect base the issuer accepts for the oidc profile (default `https://10.10.111.144` — the LB origin freeidp's client registration admits) |
+| `E2E_OIDC_PASSWORD_FILE` | where the `cmxweb-e2e` fixture user's password file lives (default `~/.secrets-cmux-manager-web-e2e-freeidp-password`, 0600, `password=` / `hash=` lines). Read through this var so the location is configuration; the leg skips, with a printed reason, when it is missing or the issuer is unreachable |
+| `E2E_OIDC_CLIENT_SECRET_FILE` | the freeidp client secret file `server.sh` writes into `auth.oidc.client_secret_file` for the oidc profile (default `~/.secrets-cmux-manager-web-oidc-client-secret`, 0600). Only the path is ever echoed |
 | `E2E_REUSE_BIN=1` | skip `make build` and run the `bin/cmxweb` already on disk. Fast iteration; CI never sets it, so a stale binary can't be what "passed" |
 | `E2E_KEEP_LOGS=1` | keep the scratch dir (server log, fake-API log, generated kubeconfig) instead of `rm -rf`-ing it |
 | `E2E_BASE_URL` | point the specs at an already-running server instead of the harness's (the config still starts one unless `reuseExistingServer` finds it) |
@@ -81,18 +89,20 @@ Environment:
 | `E2E_KILL_LEAKED=1` | kill leaked processes the check finds, instead of only reporting them |
 | `E2E_LD_LIBRARY_PATH`, `E2E_FONTCONFIG_FILE` | see the rootless section |
 
-### Two servers per run
+### Three servers per run
 
-WP50 gave the harness its second auth profile. `make e2e` (and Playwright's `webServer` array) brings
-up two `server.sh` instances: the **local** profile on `E2E_PORT` — what every spec navigates through
-via `baseURL` — and the **off** profile on `E2E_OFF_PORT`, the server whose app group serves the SPA
-unauthenticated and whose login form a browser can actually fill. The off instance starts with
-`E2E_KILL_LEAKED=0` because its pre-start leftover check runs while the local server is live by
-design, and the reaper's argv-token match cannot tell the two apart. All of the URL derivation lives
-in `e2e/lib/topology.ts`, which the config and the specs both import, so the two ends never
-disagree; the Makefile re-exports `E2E_OFF_PORT` explicitly so its preflight probe and the config
-compute the same port. The full trade-off, including the rejected single-server mode-switch
-alternative, is written at the `webServer` block in `playwright.config.ts`.
+WP50 gave the harness its second auth profile; WP78 gave it a third. `make e2e` (and Playwright's
+`webServer` array) brings up three `server.sh` instances: the **local** profile on `E2E_PORT` — what
+every spec navigates through via `baseURL` — the **off** profile on `E2E_OFF_PORT`, the server whose
+app group serves the SPA unauthenticated and whose login form a browser can actually fill, and the
+**oidc** profile on `E2E_OIDC_PORT`, the server whose users come from the real issuer and which
+`16-oidc-login` walks the live authorization-code flow against. The off and oidc instances start
+with `E2E_KILL_LEAKED=0` because their pre-start leftover checks run while the earlier servers are
+live by design, and the reaper's argv-token match cannot tell the instances apart. All of the URL
+derivation lives in `e2e/lib/topology.ts`, which the config and the specs both import, so the two
+ends never disagree; the Makefile re-exports `E2E_OFF_PORT` and `E2E_OIDC_PORT` explicitly so its
+preflight probe and the config compute the same ports. The full trade-off, including the rejected
+single-server mode-switch alternative, is written at the `webServer` block in `playwright.config.ts`.
 
 ## What has to be installed
 
@@ -290,7 +300,8 @@ disagrees with the fixture it came from.
 all three websocket routes, so the pages behind them render their pre-data state and the journeys assert
 that state plus the endpoint contract rather than real content (gaps G1–G3 in the matrix).
 
-**One browser, and that is a decision (WP23).** Only the `chromium` project is configured, and the
+**One engine, and that is a decision (WP23, extended by WP78).** Two projects are configured —
+`chromium` and `chromium-oidc`, split by auth profile, both the same engine — and the
 question of Firefox and WebKit is now answered in writing rather than inherited. The short version: the
 bug class this layer exists for is "the server served the wrong number", which is engine-independent, and
 the app's styling surface is one hand-written stylesheet with no UI kit to have engine-specific bugs in.

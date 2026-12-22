@@ -29,10 +29,30 @@
 #                   group serves the SPA unauthenticated, which is the only mode in which the login
 #                   *form* is fillable in a browser — the SPA's loadSession renders it on a 401 from
 #                   /api/v1/me, and off is the only mode that answers 401 to an anonymous read while
-#                   still serving `/`. Any value api.md §2.1 names (oidc|local|token|both|off|none)
-#                   is accepted; the two the harness is built around are local and off.
-#                   playwright.config.ts starts one instance per profile on its own port, so a run
-#                   has both.
+#                   still serving `/`. `oidc` is the third WP78 added: the app group is gated like
+#                   local, but its users come from the real issuer — this is the profile 16-oidc-login
+#                   walks through the live authorization-code flow. Any value api.md §2.1 names
+#                   (oidc|local|token|both|off|none) is accepted; the three the harness is built
+#                   around are local, off, and oidc. playwright.config.ts starts one instance per
+#                   profile on its own port, so a run has all three.
+#   E2E_OIDC_ISSUER      the issuer the oidc profile authenticates against (default
+#                   `https://10.10.111.140`, the deployment's freeidp). Only read when E2E_AUTH=oidc;
+#                   e2e/lib/topology.ts defaults it identically so the spec grades the same issuer
+#                   the server talks to.
+#   E2E_OIDC_REDIRECT_BASE the redirect base written into auth.oidc.redirect_base for the oidc
+#       profile (default `https://10.10.111.144`). freeidp validates redirect_uri against the
+#       client's registered URIs and the registered pair admits no loopback, so the app is addressed
+#       at the LB origin and the spec rewrites the final hop back to the local port (see the spec).
+#   E2E_OIDC_CLIENT_SECRET_FILE the file holding the client secret for auth.oidc.client_secret_file
+#       (default `$HOME/.secrets-cmux-manager-web-oidc-client-secret`, mode 0600 — the file outranks
+#       the env alternative in cmd/cmxweb/config.go's resolution). Validated readable at startup
+#       when E2E_AUTH=oidc; the secret itself is never echoed — only the path.
+#   E2E_AUTH=oidc also publishes a pointer — `${TMPDIR:-/tmp}/cmxweb-e2e-oidc-scratch`, holding the
+#       scratch dir's path — so any process that knows the profile can find its app log.
+#       16-oidc-login.spec.ts reads cmxweb.log through the pointer and names the F58 cutter line
+#       in the leg's own failure text. Fixed name, one oidc instance per box at a time; best
+#       effort in both directions — a stale pointer degrades the spec's log lookup and nothing
+#       more, and the next oidc start overwrites it.
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
 #   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way). A
 #       kept dir of a live run is spared by the reaper's pid check; of a dead run it is reaped.
@@ -78,6 +98,36 @@ case "$AUTH" in
   *) printf '\ne2e/server: FAIL: E2E_AUTH=%s — want oidc|local|token|both|off|none (api.md §2.1)\n' "$AUTH" >&2
      exit 1 ;;
 esac
+
+# The oidc profile's issuer block (WP78). Defaults mirror e2e/lib/topology.ts's, computed once per
+# end — the harness's standing convention for the port defaults too. The three knobs are read
+# unconditionally and only *used* when E2E_AUTH=oidc, so a stray E2E_OIDC_* on a local run changes
+# nothing.
+OIDC_ISSUER="${E2E_OIDC_ISSUER:-https://10.10.111.140}"
+OIDC_CLIENT_ID="${E2E_OIDC_CLIENT_ID:-cmux-manager-web}"
+OIDC_REDIRECT_BASE="${E2E_OIDC_REDIRECT_BASE:-https://10.10.111.144}"
+OIDC_CLIENT_SECRET_FILE="${E2E_OIDC_CLIENT_SECRET_FILE:-$HOME/.secrets-cmux-manager-web-oidc-client-secret}"
+
+# The extra auth.oidc keys the profile adds: redirect_base (the registered LB origin the issuer
+# accepts, see the Env block), ca_file (the issuer's CA — deploy/freeidp-ca.pem, the same file the
+# manifest embeds, so the harness does not invent a second trust path), and client_secret_file.
+# Checked here, not left to the binary: an unreadable secret file is a startup failure either way
+# (oidcClientSecret reads it lazily and the login dies at the first callback), but a check at the
+# harness names the env var that was wrong before a single test runs — the same reasoning as the
+# E2E_AUTH validation above. Only the path is ever echoed, never the secret behind it.
+OIDC_EXTRA=""
+if [ "$AUTH" = "oidc" ]; then
+  [ -r "$OIDC_CLIENT_SECRET_FILE" ] || {
+    printf '\ne2e/server: FAIL: E2E_AUTH=oidc but E2E_OIDC_CLIENT_SECRET_FILE=%s is not readable —\n' \
+      "$OIDC_CLIENT_SECRET_FILE" >&2
+    printf 'e2e/server: FAIL: the freeidp client secret file must exist and be readable (mode 0600)\n' >&2
+    exit 1
+  }
+  OIDC_EXTRA="    redirect_base:  ${OIDC_REDIRECT_BASE}
+    ca_file:          ${ROOT}/deploy/freeidp-ca.pem
+    client_secret_file: ${OIDC_CLIENT_SECRET_FILE}"
+fi
+
 BIN="$ROOT/bin/cmxweb"
 HOST="127.0.0.1"
 BASE_URL="http://${HOST}:${PORT}"
@@ -129,7 +179,13 @@ fail() {
 # WP50's second profile uses that convention deliberately: playwright.config.ts starts a second
 # instance of this script (E2E_AUTH=off, its own E2E_PORT) and gives it E2E_KILL_LEAKED=0, because
 # a check run while the local-profile server is live *by design* would otherwise reap its sibling —
-# the token match cannot tell the two instances apart, and it should not have to.
+# the token match cannot tell the two instances apart, and it should not have to. WP78's third
+# profile (E2E_AUTH=oidc) joins the same convention: the entries start sequentially, so by the time
+# either the off or the oidc instance runs §0, the servers before it are live siblings, and both
+# run report-only. "Leaked" for this checkout now means *outlived a finished run* — which is
+# exactly what the Makefile's postflight reap judges, and unchanged for the crash-restart case: an
+# entry that dies and is restarted re-runs §0 in kill mode and its siblings are collateral, the
+# same rare loud failure either of the two entries already had.
 if [ ! -f "$ROOT/e2e/lib/reap.sh" ]; then
   log "e2e/lib/reap.sh not found under $ROOT — wrong checkout?"
   exit 1
@@ -176,6 +232,14 @@ SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/cmxweb-e2e.XXXXXX")" || { echo "e2e/server
 # be told about — this record is what the paths it cannot be told about (SIGKILL) leave behind.
 : > "$SCRATCH/server.pid"
 printf '%s\n' "$$" >>"$SCRATCH/server.pid"
+
+# The oidc profile publishes its scratch dir at a fixed pointer (see the Env block above): the spec
+# running against this instance reads cmxweb.log through it and names the F58 cutter line in its
+# own failure text. Best effort — a failed write costs the spec its log lookup and nothing more,
+# so the `|| true` is deliberate.
+if [ "$AUTH" = "oidc" ]; then
+  printf '%s\n' "$SCRATCH" >"${TMPDIR:-/tmp}/cmxweb-e2e-oidc-scratch" 2>/dev/null || true
+fi
 
 kill_job() {
   # Kill one recorded job *and everything under it*. `set -m` gave it a process group whose PGID is
@@ -249,13 +313,17 @@ EOF
 #     empty dashboard while the fixtures sat unread.
 #   listen.https is empty — the manifest mounts a cert pair at /etc/cmxweb/tls and a run outside the
 #     pod has none; leaving it set would make runServers warn and, with http also unset, fail outright.
-#   auth.mode is `$E2E_AUTH` (default local), not the manifest's oidc — the legs log in through the
-#     API, and the credentials come from the cmux-manager-web-auth Secret the fixtures seed (main.go's
-#     WP8 seeding path). WP50 made it a knob because the second profile is auth.mode: off: the app
-#     group serves the SPA unauthenticated and the login *form* becomes fillable in a browser
-#     (matrix G4). Everything else in the block is identical between profiles — same fixtures, same
-#     lease dir shape, same seeded Secret — so the only difference between the two servers a run
-#     brings up is the one line that varies.
+#   auth.mode is `$E2E_AUTH` (default local), and the manifest's oidc stops being the only value —
+#     the legs log in through the API, and the credentials come from the cmux-manager-web-auth
+#     Secret the fixtures seed (main.go's WP8 seeding path). WP50 made it a knob because the second
+#     profile is auth.mode: off: the app group serves the SPA unauthenticated and the login *form*
+#     becomes fillable in a browser (matrix G4). WP78 made the third profile auth.mode: oidc — the
+#     mode the manifest itself names — and then the auth block stops being one line's worth of
+#     difference: the oidc profile additionally writes redirect_base, ca_file, and
+#     client_secret_file below (the `$OIDC_EXTRA` block assembled at the top of the script), and
+#     issuer/client_id become env-parameterised so a run can point the profile at another issuer.
+#     Everything else in the block is identical between profiles — same fixtures, same lease dir
+#     shape, same seeded Secret.
 #   lease.dir is inside the scratch dir — the manifest's /var/lib/cmxweb/leases exists in the image,
 #     not on every host, and a test run should not write outside the directory it was given.
 CONFIG_FILE="$SCRATCH/config.yaml"
@@ -276,8 +344,9 @@ auth:
   local:
     secret_name:  cmux-manager-web-auth
   oidc:
-    issuer:       https://10.10.111.140
-    client_id:    cmux-manager-web
+    issuer:       ${OIDC_ISSUER}
+    client_id:    ${OIDC_CLIENT_ID}
+${OIDC_EXTRA}
 
 prometheus:
   base_url: http://127.0.0.1:9090
