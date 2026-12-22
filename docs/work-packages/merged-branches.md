@@ -51,6 +51,11 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp63-kube-incluster` | `18143aa` | `8af65c3` |
 | `wp64-doc-manifest-sync` | `f89c49f` | `1e327b9` |
 | `wp62-web-logout` | `cd1c06d` | `4b4a576` |
+| `wp65-spec-declarations` | `dd5898b` | `32167f7` |
+| `wp66-ws-cluster` | `027ae51` | `85a2366` |
+| `wp67-kube-redundant-check` | `0654b34` | `f65a1da` |
+| `wp68-doc-copy-gate` | `c6b1a00` | `c8bbed7` |
+| `ci/fix-lint-manifest-steps` | `bae6480` | `f457bbd` — PR #3, merged from GitHub; the branch survived the local sweep |
 | `wp71-auth-error-body` | `cb41bff` | `c0a264c` |
 | `wp72-logrow-stream` | `b5242c3` | `c800f81` |
 | `wp73-config-schema-split` | `4221e99` | `c1c69d4` |
