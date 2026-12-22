@@ -61,7 +61,7 @@ GO_LICENSES_VERSION   ?= v1.6.0
 # committed → re-render → move again). The docs use a release version for the label and a
 # digest for the image, so render inputs take the release version and `make build` keeps
 # the SHA. This separates the two roles wave-1's WP2 had on one variable.
-RELEASE_VERSION ?= v0.1.3
+RELEASE_VERSION ?= v0.1.4
 CMXW_VERSION      ?= $(RELEASE_VERSION)
 # No `:$(RELEASE_VERSION)` here on purpose. render-manifests.py:14-17 documents that when a
 # digest is given the reference is `repo@sha256:…` — the roll-runbook form — and the committed
@@ -75,7 +75,7 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 # default render produced the tag form and render-check failed on it. WP25 had to pass the
 # digest on the command line to prove its own render, which is the same class of defect as
 # the LB IP below — a golden file whose inputs the Makefile does not carry.
-CMXW_IMAGE_DIGEST ?= 33ab7e3a9b6c87f2a23fac6de36fe434700d8adf35d303c223f48b009d4aaef5
+CMXW_IMAGE_DIGEST ?= 4c198d6bacb4b7ddc983055ec5a6c117fedf570c10901e22474264fcb2cd3534
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
