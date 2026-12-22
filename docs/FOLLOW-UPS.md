@@ -522,6 +522,43 @@ why it is an entry and not a one-line change. `jwks.go:353` has the same propert
 the counter-example — it returns the read error, so it cannot be silently aligned with a helper that
 swallows it.
 
+### F58 — ES256 signatures are verified in the encoding RFC 7518 forbids, so no real token has ever verified
+
+`internal/auth/jwks.go:399` verifies an ES256 id_token with `ecdsa.VerifyASN1(ecKey, sum[:], sig)`, where
+`sig` is the base64url-decoded third segment of the JWS. `VerifyASN1` parses **DER**. RFC 7518 §4.1.4
+requires a JWS ES256 signature to be the base64url of the fixed-length `R||S` concatenation — 32 bytes
+each for P-256, 64 total — and says so in as many words; DER is the SSH wire form, not the JWS form. The
+two encodings are not interchangeable, and the branch only ever accepts the one Go's own ASN.1 marshaler
+produces.
+
+Measured against a live freeidp id_token on 2026-12-22 — obtained through the real authorization-code
+flow with a hand-driven PKCE pair, not from a fixture — for the key the token names
+(`alg: ES256`, `kid: aCRH0cdcyk3fK5oV`):
+
+    signature segment: 86 base64url chars -> 64 bytes          <- the raw R||S form
+    re-marshalled to SEQUENCE{r,s}: 71 bytes -> would encode to 95 chars
+    VerifyASN1(raw 64-byte sig)  -> false   <- what the app does today
+    VerifyASN1(DER from R||S)    -> true    <- same key, same signing input, same library
+
+So the token carries the raw form, the app asks for DER, and the answer is `false` for every token the
+issuer signs. The docblock above the `switch` cites **§3.4**, which is RSASSA-PKCS1-v1_5 — the RSA
+section — for a rule that lives in §4.1.4; the RS256 branch is correct, since `rsa.VerifyPKCS1v15`
+consumes exactly what `SignPKCS1v15` emits. Only the ECDSA branch is wrong.
+
+The reason it shipped green is the fixture suite. `jwks_test.go:142`'s `ecSigner` mints its fixture
+signature with `ecdsa.SignASN1` and `jwsSigned` base64url-encodes those DER bytes straight into the JWS,
+so the test's token and the code's verifier share the same wrong encoding and agree with each other.
+Every ES256 fixture in the package is a token no IdP would issue, and `TestOIDCRPVerifySignature`'s
+`"ES256, signed by the published key"` row at `:686` passes on code that cannot log a single user in.
+
+This is the last thing keeping M3 open. `GET /login/callback` with a real code returns 500 —
+`auth: oidc: id_token signature does not verify (ES256, kid "aCRH0cdcyk3fK5oV")` — for every OIDC login,
+so the deployed app serves only `mode: local` users. The fix shape is to decode the segment, require
+exactly 2×32 bytes for a P-256 key, split into `r` and `s`, and verify that — `ecdsa.Verify`, or a
+three-line `asn1.Marshal` back to DER in front of the existing `VerifyASN1` — and then fix `ecSigner` to
+emit the raw form so the fixtures stop test-driving the bug, keeping a DER-signed row to pin which
+encoding the code accepts and why.
+
 ## 4 · WebSocket
 
 ### F17 — keystrokes arrive as text frames and the spec puts them on binary
@@ -1151,6 +1188,24 @@ wordings WP64 reported for files it does not own`: `internal/auth/local.go:21-23
 F8"*. The status line had stayed *Open* past the fix; WP65 flipped it.
 
 ---
+
+### F59 — deployment.md still says browser login "cannot succeed", and names a bootstrap blocker that has ended
+
+`docs/deployment.md:1706` — *"and `freeidp-admin` has never been bootstrapped here. Until that circle is
+broken, login from a browser cannot succeed no matter what this repo's config says."* Both halves are
+false as of 2026-12-22. The live `clients` table carries `freeidp-admin | freeidp operator bootstrap |
+confidential`, created 2026-12-21, which is the bootstrap the paragraph says cannot happen, and the same
+paragraph's dated flip — *"flips to `confidential` + `client_secret_basic` on 2026-12-23"* — is already
+satisfied two days early by the row that also carries `cmux-manager-web | cmux manager web |
+confidential`. And browser login does now reach the app: `/login` → `/authorize` → `/signin` → 303 →
+`/login/callback?code=…`, where the app's own `/token` exchange succeeds and the request then fails at
+F58. That is a bug, not the blocker this paragraph is describing.
+
+F32's class again: a doc sentence asserting a fact about the world, undated, graded by nothing. The
+paragraph's own shape is what let it survive — *"Creating the row is blocked on freeidp's own admin
+path, not on a decision here"* reads as a permanent property when it was always a description of a state
+that would end. Correcting it means dating the claim, not deleting it: the derivation is the value of
+the section, and a reader needs to know which facts were true when.
 
 ## 8 · Stale sites the wave-23 fixes exposed
 

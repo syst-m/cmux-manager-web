@@ -1691,20 +1691,27 @@ kubectl -n freeidp exec freeidp-pg-1 -c postgres -- psql -U postgres -d freeidp 
   -Atc "select id from clients where id ilike '%cmux%' or id ilike '%manager%'"
 ```
 
-Zero rows, out of 27 clients. The `redirect_uris` value this section carried —
-`https://10.10.111.143/oidc/callback` — matches nothing on the freeidp side on either the host or
-the path, and the `invalid_client` the app received at `/authorize` was correct behaviour rather
-than a bad credential: the row did not exist. The row freeidp will create, agreed with the freeidp
-session on 2026-12-20, is `client_type='public'`, `token_endpoint_auth_method='none'`,
+**State as of 2026-12-22:** the row exists — `clients` carries
+`cmux-manager-web | cmux manager web | confidential | client_secret_basic`, created 2026-12-21, and the
+`freeidp-admin | freeidp operator bootstrap | confidential` row that gates the management API was created
+the same day. Browser login reaches the app with a real code; the request then fails at F58, which is a
+bug in this repo, not a freeidp blocker. Everything below this line is the 2026-12-20 derivation, kept
+because the section's value is the derivation and a reader needs to know which facts were true when.
+
+At that point the query above returned zero rows, out of 27 clients. The `redirect_uris` value this
+section carried — `https://10.10.111.143/oidc/callback` — matched nothing on the freeidp side on either
+the host or the path, and the `invalid_client` the app received at `/authorize` was correct behaviour
+rather than a bad credential: the row did not exist. The row freeidp would create, agreed with the
+freeidp session on 2026-12-20, was `client_type='public'`, `token_endpoint_auth_method='none'`,
 `consent_mode='explicit'`, `id_token_signed_response_alg='ES256'`, with `redirect_uris` set to
 `https://10.10.111.144/login/callback` and `https://cmux-manager-web.ade-sandbox.svc/login/callback`.
-It flips to `confidential` + `client_secret_basic` on 2026-12-23, pegged to the deploy of a build
-containing `1476dbc` — which v0.1.2 is, so the peg is already satisfied and the date is the
-binding constraint. Creating the row is blocked on freeidp's own admin path, not on a decision
-here: `/admin` needs a token carrying `freeidp.admin`, minting that token needs a client that
-already holds it, the only holder in this cluster is the public `freeidp-console` (so it cannot do
-a `client_credentials` grant), and `freeidp-admin` has never been bootstrapped here. Until that
-circle is broken, login from a browser cannot succeed no matter what this repo's config says.
+It was to flip to `confidential` + `client_secret_basic` on 2026-12-23, pegged to the deploy of a build
+containing `1476dbc` — which v0.1.2 is, so the peg was already satisfied and the date was the binding
+constraint. Creating it looked blocked on freeidp's own admin path, not on a decision here: `/admin`
+needs a token carrying `freeidp.admin`, minting that token needs a client that already holds it, the only
+holder in this cluster is the public `freeidp-console` (so it cannot do a `client_credentials` grant),
+and `freeidp-admin` had not been bootstrapped yet. That blocker ended on 2026-12-21; the sentence that
+recorded it is filed as F59 rather than deleted.
 
 Two routes, both valid against this freeidp once the row exists:
 
