@@ -565,6 +565,33 @@ says the body was cut.
 
 **Status: Open**, filed by WP79 (wave 28) while closing F56.
 
+### F63 — an OIDC session has no username: the mapping reads `email`, freeidp sends `preferred_username`, and the SPA renders a blank name
+
+`OIDCRP.Subject` at `oidc.go:688` sets `Username: c.Email`. `dto.User.Username` is
+`json:"username,omitempty"` (`dto.go:481`), so an empty email does not merely omit the field — it
+removes the username from the API's answer to "who am I". The id_token freeidp mints for
+`cmxweb-e2e` carries `sub`, `preferred_username`, `name`, `given_name`, `family_name`, `locale`,
+`auth_time` — and **no `email` claim at all**, which the captured fixture at
+`internal/auth/jwks_test.go`'s `realFreeIDPToken` shows directly. So every OIDC login this app has
+ever completed produced a subject with an empty username, and the SPA's sidebar and topbar render
+nothing where a name belongs. The live answer is `{"id":"cmxweb-e2e","source":"oidc",
+"sub":"cmxweb-e2e","role":"read-only"}` — the identity is in `id` and `sub` and nowhere in
+`username`.
+
+`Claims` (`oidc.go:380`) does not parse `preferred_username` at all, so the field the issuer *does*
+send for exactly this purpose is available only in `Claims.Raw`. The fix is the OIDC-standard
+precedence — `email`, then `preferred_username`, then `sub` — not a special case for this issuer:
+`sub` is the only claim RFC 7519 §4.1.2 requires, so the username can never legitimately be empty
+when the subject exists.
+
+**Status: Open**, filed by the orchestrator while verifying WP78's merge, and *predicted* by WP78
+itself as finding (c) in its report — it wrote the `expect(me.username).toBe(USERNAME)` assertion
+knowing it would fail and marked it "unconfirmed (needs the merge)". The merged run confirmed it:
+the leg went from 1 pass / 4 fail on the pre-WP77 base to 5 tests with exactly this one failing,
+`Expected: "cmxweb-e2e" / Received: undefined`. It is the first bug the e2e framework found that the
+Go suite and the pre-existing 53 tests both could not: the unit tests mint their own claims and
+always populate `email`, and the local-profile legs never touch the OIDC mapping.
+
 ### F58 — ES256 signatures are verified in the encoding RFC 7518 forbids, so no real token has ever verified
 
 `internal/auth/jwks.go:399` verifies an ES256 id_token with `ecdsa.VerifyASN1(ecKey, sum[:], sig)`, where
@@ -1158,6 +1185,42 @@ Two files outside the package's ownership moved with it (`docs/deployment.md`, `
 describing the target being changed) and `docs/licenses/web-dependencies.txt` was regenerated because
 `licenses-check` correctly went stale on the new dependency. The entry's own file list is now the second
 tsconfig the repo has; the residue is **F57**.
+
+### F61 — a real Chromium cannot complete a sign-in through this issuer: the deferred form-action check aborts the cross-origin final commit
+
+WP78's leg had to stop driving the login by clicking. `POST /signin` leaves and answers 303 — the
+server side is complete and the session cookie rotates — but the request that would commit the app's
+`/login/callback` response as the document is aborted with `net::ERR_ABORTED` after 1–3 ms and the
+violation fires: *"Sending form data to '…/signin' violates … form-action 'self'. The request has
+been blocked."*
+
+WP78 bisected it on a byte-faithful node mirror of freeidp's own `/signin` document and a real
+410-character `auth_request`, varying only the final 302's `Location`:
+
+| final 302 `Location` | result |
+|---|---|
+| `/callback` (relative, same origin) | commits |
+| `https://10.42.2.73/callback` (absolute, same origin) | commits |
+| `https://127.0.0.1/callback` (absolute, **cross origin**) | abort + violation |
+
+So the trigger is the **origin flip of the final commit**: the compliance check re-anchors `'self'`
+to the origin of the document that is being committed, and the app is not the issuer's origin. It is
+shape-driven rather than Go-specific — the mirror is not Go — and **curl never hits it**, which is
+exactly why the hand-driven curl proof of the chain held for two sessions while every browser walk
+died. The spec drives the issuer hop through the context's `APIRequestContext` (verified to share
+the page's cookie jar in both directions) and commits the app's callback response as the document
+exactly once, because `state` is single-use. That shape must not be "simplified" back to a click.
+
+Two smaller things from the same package ride here rather than getting their own numbers. The leg is
+`16-oidc-login`, not the `11-` its brief proposed — the brief said to confirm the numbering and did
+not expect the set to have grown to fifteen since. And the failed-run `trace.zip` embeds the filled
+password field: `test-results/` is gitignored, but anyone who uploads traces for a failing oidc run
+uploads the contents of a 0600 file, which project rule 6 would rather were named and not shipped.
+
+**Status: Open**, filed by WP78 (wave 28) in its report. The entry is the artefact — the harness
+already works around it — and the open question it leaves is which CSP is the quoting source (the
+issuer's own `form-action` versus any future app-side one), which WP78 isolated as not separable
+from the origin-flip finding and deferred.
 
 ### F57 — `e2e/README.md:51` advertises a run count three suites out of date
 
