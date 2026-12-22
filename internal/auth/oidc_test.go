@@ -30,6 +30,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math/big"
@@ -1036,9 +1037,13 @@ func TestOIDCRPExchangeRejection(t *testing.T) {
 // (serve a big body, assert the exchange fails) passes on unbounded code too, because an
 // unbounded Decode of a big body *succeeds*. Here, with the cap in place, the over-cap row is
 // cut mid-string-value by the LimitReader, json.Unmarshal dies on the truncated bytes, and the
-// exchange returns the decode error — the very error an unbounded read could never produce.
-// Remove the cap and the cap+1 row decodes cleanly and fails here; drop the cap to 1 and the
-// cap−1 row stops fitting. Either mutation dies in a named row.
+// exchange returns the error — the very error an unbounded read could never produce. Remove the
+// cap and the cap+1 row decodes cleanly and fails here; drop the cap to 1 and the cap−1 row stops
+// fitting. Either mutation dies in a named row.
+//
+// The over-cap row's pin was re-worded by F56 (WP79): a body cut by the cap now names the cap
+// instead of surfacing as `decode: unexpected end of JSON input`. This test still pins the cap;
+// TestOIDCRPExchangeTruncation below pins the discrimination between the two truncation sides.
 //
 // The three rows straddle the boundary — cap−1, cap, cap+1 — so an off-by-one in the LimitReader
 // argument is caught from both sides. cap−1 and cap must both *succeed*: the body fits, and a
@@ -1093,10 +1098,187 @@ func TestOIDCRPExchangeBodyCap(t *testing.T) {
 				t.Fatal(`Exchange of a cap+1 body returned nil error — the success read is unbounded: ` +
 					`this body is valid JSON only when read whole, so decoding it whole means nothing capped the read`)
 			}
-			if want := "auth: oidc: token exchange: decode: unexpected end of JSON input"; err.Error() != want {
-				t.Errorf("error = %q, want exactly %q — a capped-truncated body must read as a decode failure", err, want)
+			if want := fmt.Sprintf("auth: oidc: token exchange: the response body was truncated at the %d-byte cap", maxTokenSuccessBodyBytes); err.Error() != want {
+				t.Errorf("error = %q, want exactly %q — a body cut by the cap must name the cap (F56), not collapse into the decode error", err, want)
 			}
 		})
+	}
+}
+
+// cutBodyServer is the wire side of F56's fixture: a token endpoint that hijacks the connection,
+// declares the full body's length in Content-Length, writes only the first keep bytes of it and
+// closes. The stream ends mid-declaration, so the client's body read fails with a transport error
+// instead of a clean EOF — the connection died mid-answer. keep < 0 serves the body whole: the
+// same fixture delivered complete, which is the parseable row.
+//
+// full must be a JSON object closed at the end: it answers only when read whole. A cut at any
+// point leaves invalid JSON behind, so the fixture cannot pass on code that never looks at the
+// read error — a swallowed error would surface the parse failure, not the cut.
+func cutBodyServer(t *testing.T, status int, full string, keep int) *httptest.Server {
+	t.Helper()
+	if keep < 0 {
+		keep = len(full)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Errorf("hijack the connection for the cut-body fixture: %v", err)
+			return
+		}
+		head := fmt.Sprintf("HTTP/1.1 %d Cut\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+			status, len(full))
+		if _, err := io.WriteString(conn, head+full[:keep]); err != nil {
+			t.Errorf("write the cut body (keep %d of %d): %v", keep, len(full), err)
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// TestOIDCRPExchangeTruncation is F56's guard: each of Exchange's two response paths can report
+// three distinguishable outcomes on a malformed body — it answered, it was cut by the cap, or it
+// was cut on the wire — and the two truncation sides must not speak in the same voice. Before
+// F56 they did: both the 3 MiB answer from a lying peer and the 200 whose connection died at
+// 600 KiB surfaced as `decode: unexpected end of JSON input`, and the two want different runbooks.
+//
+// The table carries six rows: three per call site — a body that parses, a body the cap cuts, a
+// body the wire cuts. Each truncation pair is cut from the *same* full body: the cap row serves
+// it whole so the client's own LimitReader does the cutting, the wire row serves it through
+// cutBodyServer, which closes the connection partway through the declared length.
+//
+// The wire fixtures cut inside a long string value, and the error-path one cuts before the
+// `error` member's value completes — that is what keeps the truncation fact visible: a cut that
+// landed after `invalid_grant` had completed would let the partial decode claim the code and
+// swallow the note, which is a different (pre-existing) property of the ignored Unmarshal error,
+// not of this test.
+//
+// The mutation guard: drop either readErr branch and that path's wire row dies — the message
+// falls back to the collapse it was filed under; drop either cap branch and that path's cap row
+// dies on the exact pin; the ok rows die on any mutation that classifies a body that answers.
+func TestOIDCRPExchangeTruncation(t *testing.T) {
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+
+	// The two full fixtures. The success one is the same shape TestOIDCRPExchangeBodyCap builds:
+	// valid JSON only when read whole. The error one is a §5.2 envelope whose `error` member is
+	// cut mid-value, so the truncation leaves no code to claim.
+	successOverhead := len(`{"access_token":"at-1","extra":""}`)
+	successFull := `{"access_token":"at-1","extra":"` + strings.Repeat("A", 1048577-successOverhead) + `"}`
+	errorOverhead := len(`{"error":""}`)
+	errorFull := `{"error":"` + strings.Repeat("A", 70000-errorOverhead) + `"}`
+
+	rows := []struct {
+		name string
+		// path is which call site the row drives: "200" for the success decode, "error" for
+		// tokenRejectedError's non-200 path. It decides which typed contract the note rides.
+		path   string
+		full   string
+		keep   int // bytes the wire delivers before the connection dies; -1 serves it whole
+		status int
+		ok     bool // the body answers: the row asserts success, not a message
+		want   string
+	}{
+		{
+			name: "200 path: a body that parses", path: "200",
+			full: `{"access_token":"at-1","token_type":"Bearer"}`, keep: -1, status: http.StatusOK,
+			ok: true,
+		},
+		{
+			name: "200 path: cut by the cap", path: "200",
+			full: successFull, keep: -1, status: http.StatusOK,
+			want: fmt.Sprintf("auth: oidc: token exchange: the response body was truncated at the %d-byte cap", maxTokenSuccessBodyBytes),
+		},
+		{
+			name: "200 path: cut on the wire", path: "200",
+			full: successFull, keep: 614400, status: http.StatusOK,
+			want: fmt.Sprintf("auth: oidc: token exchange: the response body was cut short after %d bytes: ", 614400),
+		},
+		{
+			name: "error path: a body that parses", path: "error",
+			full: `{"error":"invalid_grant"}`, keep: -1, status: http.StatusBadRequest,
+			want: "auth: oidc: token exchange: the token endpoint rejected the code: invalid_grant",
+		},
+		{
+			name: "error path: cut by the cap", path: "error",
+			full: errorFull, keep: -1, status: http.StatusBadRequest,
+			want: fmt.Sprintf("auth: oidc: token exchange: unexpected status %d: the response body was truncated at the %d-byte cap",
+				http.StatusBadRequest, maxTokenErrorBodyBytes),
+		},
+		{
+			name: "error path: cut on the wire", path: "error",
+			full: errorFull, keep: 30000, status: http.StatusBadRequest,
+			want: fmt.Sprintf("auth: oidc: token exchange: unexpected status %d: the response body was cut short after %d bytes: ",
+				http.StatusBadRequest, 30000),
+		},
+	}
+	msgs := make(map[string]string, len(rows))
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			c := cfg
+			c.TokenURL = cutBodyServer(t, tc.status, tc.full, tc.keep).URL
+			tr, err := mustRP(t, c).Exchange(context.Background(), "code", "verifier")
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Exchange = %v, want nil: the body answers and must not be failed by how it was read", err)
+				}
+				if tr.AccessToken != "at-1" {
+					t.Errorf("AccessToken = %q, want %q", tr.AccessToken, "at-1")
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Exchange of a cut body returned nil error — the fixture answers only when read whole")
+			}
+			msg := err.Error()
+			msgs[tc.name] = msg
+			if strings.HasPrefix(msg, tc.want) && len(msg) > len(tc.want) {
+				// A wire cut: the fixed prefix plus the transport's own error text, which is
+				// why this row asserts a prefix and the cap row asserts equality.
+				if strings.Contains(msg, "truncated at the") {
+					t.Errorf("message = %q, want the wire phrasing — the cap note fired on a body the cap did not cut", msg)
+				}
+			} else if msg != tc.want {
+				t.Errorf("message = %q, want exactly %q", msg, tc.want)
+			}
+			// The note rides the row the path already rode: the 200 path's errors are bare
+			// fmt.Errorf and land on 500/internal; the error path's stay *AuthError and land
+			// on 401/unauthenticated (api.md §1.3).
+			var ae *AuthError
+			switch tc.path {
+			case "200":
+				if errors.As(err, &ae) {
+					t.Errorf("error %v is an *AuthError — the 200 path's truncation must stay a bare error", err)
+				}
+				if got := Status(err); got != http.StatusInternalServerError {
+					t.Errorf("Status = %d, want 500: the 200 path's truncation keeps the row the decode error always rode", got)
+				}
+			case "error":
+				if !errors.As(err, &ae) {
+					t.Fatalf("error %T (%v) is not an *AuthError — the truncation note dropped the typed contract", err, err)
+				}
+				if got := Status(err); got != http.StatusUnauthorized {
+					t.Errorf("Status = %d, want 401", got)
+				}
+				if got := Code(err); got != "unauthenticated" {
+					t.Errorf("Code = %q, want unauthenticated", got)
+				}
+			}
+		})
+	}
+	// The anti-collapse assertion F56 was filed under: within each path, the cap row and the
+	// wire row must produce different messages — the same body cut two ways must not read as
+	// one string.
+	for _, pair := range [][2]string{
+		{"200 path: cut by the cap", "200 path: cut on the wire"},
+		{"error path: cut by the cap", "error path: cut on the wire"},
+	} {
+		if msgs[pair[0]] == "" || msgs[pair[1]] == "" {
+			t.Fatalf("rows %q / %q never recorded a message", pair[0], pair[1])
+		}
+		if msgs[pair[0]] == msgs[pair[1]] {
+			t.Errorf("the two truncation sides produced the same message %q — F56's collapse is back", msgs[pair[0]])
+		}
 	}
 }
 
