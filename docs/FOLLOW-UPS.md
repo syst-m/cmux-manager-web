@@ -580,17 +580,44 @@ nothing where a name belongs. The live answer is `{"id":"cmxweb-e2e","source":"o
 
 `Claims` (`oidc.go:380`) does not parse `preferred_username` at all, so the field the issuer *does*
 send for exactly this purpose is available only in `Claims.Raw`. The fix is the OIDC-standard
-precedence — `email`, then `preferred_username`, then `sub` — not a special case for this issuer:
-`sub` is the only claim RFC 7519 §4.1.2 requires, so the username can never legitimately be empty
-when the subject exists.
+precedence, not a special case for this issuer: `sub` is the only claim RFC 7519 §4.1.2 requires, so
+the username can never legitimately be empty when the subject exists.
 
-**Status: Open**, filed by the orchestrator while verifying WP78's merge, and *predicted* by WP78
-itself as finding (c) in its report — it wrote the `expect(me.username).toBe(USERNAME)` assertion
-knowing it would fail and marked it "unconfirmed (needs the merge)". The merged run confirmed it:
-the leg went from 1 pass / 4 fail on the pre-WP77 base to 5 tests with exactly this one failing,
-`Expected: "cmxweb-e2e" / Received: undefined`. It is the first bug the e2e framework found that the
-Go suite and the pre-existing 53 tests both could not: the unit tests mint their own claims and
-always populate `email`, and the local-profile legs never touch the OIDC mapping.
+**Status: Closed**, by WP80 (wave 29), `f420d80`; filed by the orchestrator while verifying WP78's
+merge, and *predicted* by WP78 itself as finding (c) in its report — it wrote the
+`expect(me.username).toBe(USERNAME)` assertion knowing it would fail and marked it "unconfirmed
+(needs the merge)". The merged run confirmed it: the leg went from 1 pass / 4 fail on the pre-WP77
+base to 5 tests with exactly this one failing, `Expected: "cmxweb-e2e" / Received: undefined`. It is
+the first bug the e2e framework found that the Go suite and the pre-existing tests both could not:
+the unit tests mint their own claims and always populate `email`, and the local-profile legs never
+touch the OIDC mapping.
+
+The precedence the code implements is **`preferred_username` → `email` → `sub`**, and this entry's
+body originally said `email` first — which was the bug's own order restated as the fix. WP80's brief
+forced the ruling rather than leaving it open, and the argument that settled it is the consistency
+one: `local.go:213` sets `Username: user.Username` and keeps `Email: user.Email` separate, and
+`token.go:36` sets `Username: t.Owner`, so `Subject.Username` means *the account's name* in every
+other credential kind and the OIDC branch was the only one putting an address there. Putting `email`
+first would have kept the bug for exactly the users who have both claims and demoted
+`preferred_username` to a rescue for the ones the bug already half-worked for. OIDC Core §5.1 defines
+`preferred_username` as "Username or preferred identifier for the End-User" and `email` as an address;
+the entry had conflated them.
+
+`usernameFromClaims` walks the chain and trims each candidate, so a whitespace-only claim counts as
+absent and the value that ships is never padding. The consequence the brief required be owned: for an
+OIDC subject with both `email` and `preferred_username`, `/api/v1/me`'s `username` now changes value
+from the address to the username, and a test row pins it so it cannot be silently reverted. The
+comment at the old `oidc_test.go:1570` — *"the email is the username: freeidp has no separate username
+claim"* — is where the bug started, and it is corrected in place rather than patched around, because
+the repo's own `realFreeIDPToken` fixture refutes it.
+
+Verified on the merged tree rather than on the branch: `go test ./... -count=1` exit 0 across 12
+packages, `make -s lint` exit 0, and `make e2e E2E_PORT=8090` at **58 passed** — the first package in
+this repo with a green e2e suite as its acceptance criterion, against a 57-passed baseline on the same
+port where `16-oidc-login.spec.ts:268` was the only failure. Three mutants: the author's removed the
+`email` leg (killing exactly the two rows whose answer is an email), and the orchestrator's removed the
+`sub` leg — the one candidate the author listed as untested — killing exactly `sub_alone` and
+`both_human-facing_claims_blank` with six survivors, grep-confirmed before the result was believed.
 
 ### F58 — ES256 signatures are verified in the encoding RFC 7518 forbids, so no real token has ever verified
 
@@ -1185,6 +1212,23 @@ Two files outside the package's ownership moved with it (`docs/deployment.md`, `
 describing the target being changed) and `docs/licenses/web-dependencies.txt` was regenerated because
 `licenses-check` correctly went stale on the new dependency. The entry's own file list is now the second
 tsconfig the repo has; the residue is **F57**.
+
+### F64 — the e2e OIDC leg cannot tell `preferred_username` from `sub`, so it grades "non-empty" and nothing more
+
+The fixture user is `cmxweb-e2e`, and for that user `preferred_username` and `sub` carry the **same
+string** (`realFreeIDPToken`'s payload: `"preferred_username":"cmxweb-e2e","sub":"cmxweb-e2e"`). The
+leg asserts `me.username === USERNAME` — so an implementation that ignored both `preferred_username`
+and `email` and returned `c.Subject` would have produced `58 passed` on the same suite, and the
+precedence the whole of F63 turned on would be invisible to it. The mirror case is the same size:
+freeidp sends no `email` for this user at all, so an `email`-first implementation is equally invisible
+to the e2e run. The live leg proved the key stopped being absent; only `TestOIDCRPUsernamePrecedence`'s
+rows can say *which claim* produced it.
+
+**Status: Open**, filed by WP80 (wave 29) while closing F63. The gap is e2e-owned and closing it needs
+a second issuer-side fixture user whose `preferred_username` differs from its `sub` and which carries
+an `email` — one account would let the leg distinguish all three legs of the chain instead of
+collapsing them. Nothing in it is a regression: WP78 wrote the leg against a bug it had predicted, not
+against a precedence, and it says so in its own report.
 
 ### F61 — a real Chromium cannot complete a sign-in through this issuer: the deferred form-action check aborts the cross-origin final commit
 
