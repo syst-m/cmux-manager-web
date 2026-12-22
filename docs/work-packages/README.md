@@ -1194,6 +1194,68 @@ total, which is the point of re-deriving rather than carrying forward. Branch de
 recorded.
 
 
+## Wave 29 packages
+
+Two packages, sized to the two entries wave 28 left, and disjoint by construction: one owns
+`internal/auth/oidc.go` + its test, the other owns `e2e/playwright.config.ts` + one spec. Neither had
+to wait on the other, and the ports were split (8130 / 8140) so neither e2e run contended.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP80 — the OIDC subject's username](wave29-oidc-username-mapping.md) | **F63** | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | `0d18576` |
+| [WP81 — the trace's secret half](wave29-e2e-trace-secret.md) | **F61** (secret half) | `e2e/playwright.config.ts`, `e2e/journeys/16-oidc-login.spec.ts` | `adec2e3` |
+
+**WP80's brief forced a precedence the register had written down wrong, and the agent caught the
+contradiction rather than implementing past it.** F63's body prescribed `email` → `preferred_username`
+→ `sub`, which is the *bug's own order restated as the fix* — the entry had been written from the
+mapping that caused the defect. The brief ruled the other way (`preferred_username` → `email` → `sub`,
+per OIDC Core §5.1, where `preferred_username` is "Username or preferred identifier for the End-User"
+and `email` is an address) and required the wrong sentence be corrected in place rather than patched
+around. WP80 named the conflict in its report and noted the register is orchestrator-owned, so the
+correction landed with the closure instead of being lost in the diff. The consistency argument that
+settled it: `local.go:213` sets `Username: user.Username` and keeps `Email` separate, and `token.go:36`
+sets `Username: t.Owner` — `Subject.Username` means the account's name in every other credential kind,
+so the OIDC branch was the only one putting an address there.
+
+**The acceptance criterion was the e2e suite, and it went green for the first time in the repo's
+history.** WP80 ran `make e2e E2E_PORT=8130` at **58 passed** against a documented 57-passed baseline
+on the same tree where `16-oidc-login.spec.ts:268` was the only failure. Merged main was re-gated the
+same way at `88a562b`: `go build`/`go vet` exit 0, `go test ./... -count=1` exit 0 across 12 packages,
+`make -s lint` exit 0, `make typecheck` exit 0, `make render-check` ok, `make e2e E2E_PORT=8150` →
+**58 passed (30.4s)**.
+
+**Two mutants, and the second is the one the author listed as untested.** WP80's own mutant removed the
+`email` leg and killed exactly the two rows whose answer is an email. The orchestrator's removed the
+`sub` leg — `c.Subject` → `""` on the candidate list, grep-confirmed before the result was believed —
+killing exactly `sub_alone` and `both_human-facing_claims_blank` with six survivors, as predicted.
+WP81's verification is an A/B rather than a mutation, because a config setting has no branch to break:
+the same forced-red OIDC run (a wrong password via `E2E_OIDC_PASSWORD_FILE`) was driven once with the
+project's trace `'off'` and once with `'retain-on-failure'`, giving **0 occurrences across 0 trace.zips**
+and **12 occurrences across 4 trace.zips** with everything else on the branch identical. That is the
+evidence the brief only asserted — that dropping the `.fill()` alone was half a fix — and it is why
+F65 exists.
+
+**WP81 argued its way out of the brief's preferred option by measuring it.** The brief preferred
+option 3 (drop the fill *and* scope the trace) over option 1 (`trace: 'off'`) *if achievable in the
+installed version*. It implemented 3 first, ran it, and counted: `{ mode: 'retain-on-failure',
+snapshots: false }` collapses nine plaintext copies to one — the `page.request.post` call-entry, written
+by `Tracing.onBeforeCall`, which no key in the object form gates. One copy is the same leak as nine, so
+3 is not achievable in 1.66.1 and the setting tightened to the string. The escalation path was written
+into the config comment *before* the run and the comment now records it. The cost is stated in the
+comment rather than buried: the leg that produced F58 and F63 now writes no trace.zip on failure.
+
+**Both packages filed findings the briefs did not ask for, and both were good ones.** F64 (WP80): the
+fixture user's `preferred_username` and `sub` are the same string, so the e2e leg grades "non-empty" and
+cannot tell the three claims apart — a `Subject()` returning `c.Subject` would have passed 58/58. F65
+(WP81): `trace: 'off'` is now load-bearing and *quietly revertible*, the trace.zip entry split (0-trace
+= API context, 1-trace = page) is undocumented, the bare root-level `npx playwright test --list` reports
+`Total: 0 tests` because the root and `web/` copies of `@playwright/test` double-load, and a fresh
+worktree needs `cd web && npm ci` before `make e2e` because the tracked `e2e/node_modules` symlink
+dangles. Both went to the register; neither was edited into the packages' own diffs.
+
+Branches deleted with tips `f420d80` and `ea065f1` recorded. The register stands at **58 headings, 58
+statuses, 45 Closed / 9 Open / 4 Recorded**.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
