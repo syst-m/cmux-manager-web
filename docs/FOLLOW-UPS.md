@@ -514,13 +514,56 @@ returns the bytes it got, so a 3 MiB response from a lying peer and a 200 whose 
 behaves correctly in both cases — neither body is accepted — but the operator cannot tell "the IdP sent
 something absurd" from "the network cut off mid-answer", and those want different runbooks.
 
-**Status: Open**, filed by WP75 (wave 26) while closing F52. The fix is not to widen the error string:
+**Status: Closed**, by WP79 (wave 28), `101ba82`; filed by WP75 (wave 26) while closing F52. The fix is not to widen the error string:
 `readBodyCapped` discards the error `io.ReadAll` returns, and the two cases differ only in whether that
 error is non-nil and whether the byte count equals the cap. Carrying either into the message is a
 decision about how much of the internal read shape `Exchange`'s error contract should expose, which is
 why it is an entry and not a one-line change. `jwks.go:353` has the same property and its contract is
 the counter-example — it returns the read error, so it cannot be silently aligned with a helper that
 swallows it.
+
+WP79 took the first option the entry's own framing offers and made the helper return `([]byte, error)`
+— verbatim the shape `jwks.go`'s `getJSON` has had, which is the contract this entry cited as the
+counter-example. The rule the two call sites now share is *parse first, classify only on failure*: a
+complete, parseable body is an answer whether the transport grumbled afterwards or not, so the read
+error explains a failed answer and never a successful one. That is what keeps F52's
+"exactly-the-cap" row green under the new contract rather than merely re-pinned.
+
+The entry left one case unowned and the brief forced it: a read that ends **exactly at the cap with
+an error**. WP79 gives it to the wire side — `readErr != nil` is checked before `len == limit` — and
+the reasoning is the part worth keeping: the error is a fact about the transport and the length is
+only a fact about the size, so when the two disagree the error is the one that says why the read
+stopped. It also rejects *widening the message only* with a reason the entry asserted but did not
+prove: with the error swallowed the call site has only `len(body)` to work with, and the
+at-cap-with-error case is exactly the one length cannot classify, so the message cannot be widened
+from a fact the helper threw away.
+
+Two mutants, and they test different code. WP79's flipped `readErr != nil` to `== nil` in
+`tokenRejectedError`, killing that path's two truncation rows while all four 200-path rows passed.
+The orchestrator's was the shared helper itself (`return body, nil`), which sits upstream of both
+call sites and so had to kill one row in each: both wire rows failed, both cap rows and all three
+`TestOIDCRPExchangeBodyCap` rows survived. A call-site mutant dying and a helper mutant dying is not
+the same evidence twice — the second is what proves the error is actually carried rather than merely
+branched on.
+
+### F62 — a truncated §5.2 envelope still claims a code: `tokenRejectedError` parses with an ignored error, and Go's Unmarshal is partial
+
+`tokenRejectedError` does `_ = json.Unmarshal(raw, &ter)` and then trusts `ter.Error`.
+`encoding/json` decodes a struct member by member and stops at the first error, so members that
+arrived *before* a truncation stay populated. A §5.2 body cut after the `error` member has completed
+— `{"error":"invalid_grant","error_description":"AAA…` with the wire dying inside the description —
+leaves `ter.Error == "invalid_grant"`, `isOAuthErrorCode` says yes, and the rejection reports
+`the token endpoint rejected the code: invalid_grant: AAA…` with no word about the cut.
+
+This predates WP79 — the ignored error is F51's original code — and F56 does not cover it: F56
+changed how the *fallback* speaks, and this body never reaches the fallback, because the partial
+decode hands the function a code to claim. It surfaced while writing WP79's fixture, which has to cut
+the wire *before* the `error` value completes precisely so the truncation note stays visible, and the
+test's comment now names this entry as the reason. The fix is one clause with the same shape as the
+branch F56 added: capture the Unmarshal error and prefer the truncation note whenever the read shape
+says the body was cut.
+
+**Status: Open**, filed by WP79 (wave 28) while closing F56.
 
 ### F58 — ES256 signatures are verified in the encoding RFC 7518 forbids, so no real token has ever verified
 
