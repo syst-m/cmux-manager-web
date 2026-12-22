@@ -13,12 +13,42 @@
 #
 # The registry speaks plain HTTP on the cluster net; the runner is assumed cluster-
 # adjacent (same arrangement ci.yml's image job documents).
+#
+# WP84, 2026-12-22 — two measured facts about this file:
+#
+# 1. The silent-tag incident. v0.1.0–v0.1.4 (all annotated, all stamped
+#    2026-12-22T05:17:12Z) produced zero runs while the workflow sat active.
+#    Reproduced the same day with probes: a push creating ONE tag fires within
+#    seconds; a push creating TWO fires once per tag within seconds; a push
+#    carrying FIVE new tags — `git push --tags` and the explicit form alike —
+#    delivers every ref to the remote and fires nothing (checked at +8 and
+#    +13 minutes). A batch of five in one push is exactly the shape of the
+#    original cut, and it is the only shape that reproduces the zero. Hence:
+#    re-push releases ONE TAG PER PUSH, or `gh release create` (which now also
+#    fires this workflow), or workflow_dispatch — never one multi-tag push.
+#
+# 2. The runner assumption. A probe dispatch proved the registry 10.10.111.134
+#    is unreachable from a GitHub-hosted runner (`dial tcp ...: i/o timeout`),
+#    and the repo has zero self-hosted runners — so the "cluster-adjacent"
+#    header above was never true, and this workflow could never complete its
+#    push half as written. runs-on stays ubuntu-latest until a self-hosted
+#    runner is registered on the cluster net; then this line and ci.yml's image
+#    job both point at it. (ci.yml's image job has the same latent assumption:
+#    it has simply never run on main — it sat behind the always-red e2e job.)
 
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  # A human-created Release fires this workflow too (one the workflow's own
+  # GITHUB_TOKEN creates does not — no recursion). This makes every cut
+  # transport survivable: the tag push, the API, or — when a batch push is
+  # swallowed — `gh release create --target <sha>`, after which this run fills
+  # in the audit. The `gh release view || create` guard below makes the two
+  # creation paths idempotent against each other.
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       tag:
@@ -42,6 +72,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             ref="${{ inputs.tag }}"
+          elif [ "${{ github.event_name }}" = "release" ]; then
+            ref="${{ github.event.release.tag_name }}"
           else
             ref="${GITHUB_REF_NAME}"
           fi
@@ -54,7 +86,10 @@ jobs:
 
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          # dispatch names the tag; a release event names it in the payload; a tag
+          # push carries it in github.ref. Written out explicitly so all three
+          # transports check out the tagged commit rather than a branch.
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event_name == 'release' && github.event.release.tag_name || github.ref }}
           fetch-depth: 0 # the tag commit and its describe output
 
       - uses: actions/setup-go@v5
