@@ -41,6 +41,12 @@ Violating one of these is a failed package, not a style preference.
 - **Work only inside your assigned worktree.** Use absolute paths in every command; the shell's
   working directory resets between calls in some harnesses, and `go build ./...` run in the wrong
   tree describes someone else's code.
+- **A fetched PR head is its base's tree, not `main`'s.** `git fetch origin refs/pull/N/head:br` gives
+  you the PR's own checkout — base included — so gates run on that branch grade whatever the base was,
+  not the merge. Either merge `main` into the fetched branch before gating (and say so, because the
+  branch is then no longer the PR's commit) or run the gates on the orchestrator's test-merge. This is
+  F72: WP85's brief said "Base: `main` @ `1a889f6`" while PR #2's base was `35d5b7f`, wave 21, and its
+  `make e2e` reported 51 passed where the merged tree reports 58.
 - **Do not use `git stash` — commit instead.** Stash refs live in the shared git *common* directory,
   so two agents stashing in parallel worktrees swap change sets: `wp36-audit-actor` and
   `wp37-allowlist-render` both reported finding the other's files in their own tree, and one pair of
@@ -1360,6 +1366,81 @@ merge commit's own run is the stronger proof for the `web` fix, because the comm
 Gate on merged `b0496f1`: `go build ./...` and `go vet ./...` exit 0, `go test ./... -count=1` exit 0
 (12 `ok`, 0 `FAIL`), `make -s lint` `0 issues.`, `make render-check` ok, `make e2e E2E_PORT=8196`
 **58 passed**.
+
+
+## Wave 33 packages
+
+Two packages, disjoint by construction — one owned the Go manifests and the licence audit, the other
+owned one workflow file. The wave came out of the now-readable CI rather than out of the register:
+making `main` green on `main` (WP84) exposed the dependabot queue, and the dependabot queue exposed the
+licence audit. Sized at two because the orchestrator's verification throughput, not the file
+partition, was the ceiling.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP85 — the dependabot Go-deps bump and its audit](wave33-dependabot-queue.md) | **F70**, **F71**, **F72** | `go.mod`, `go.sum`, `docs/licenses/**` | `1a889f6` (actually `35d5b7f` — F72) |
+| [WP86 — the `image` job's push](wave33-image-job-push.md) | **F69** | `.github/workflows/ci.yml` | `1a889f6` |
+
+**WP86** shipped a registry-reachability probe in front of the main-push, so the push is skipped with a
+loud job-summary line when `10.10.111.134:5000` does not answer instead of failing on a `dial tcp …
+i/o timeout` from a GitHub-hosted runner that has never been able to reach it. Verified beyond the
+report: exact tip SHA, single-file diff scope, clean worktree, PR #5's run green on all seven jobs, the
+workflow-level `env:` that makes `$IMAGE_REPO` resolve in the new `run:` blocks, and the probe script's
+output against four `IMAGE_REPO` shapes (down registry → `no`, live HTTP → `yes`, dead port → `no`,
+port-less → `no`). PR #5's run exercises only the PR path, so the push half was proven by running the
+extracted script directly rather than by trusting the green.
+
+**WP85** landed PR #2's dependency set with its regenerated audit — `git diff de8c4b5 -- go.mod go.sum`
+empty, so the bump ships exactly as dependabot wrote it — and its `lint` job going green is the direct
+proof that the stale audit was PR #2's only failure. The merge had one conflict, in
+`docs/licenses/web-dependencies.txt`: main had regenerated it for its current lockfile at 60 Go modules
+and the branch for the same lockfile at 48, because `render_web_manifest(lock_path, go_module_count)`
+cross-references the Go count in the file's header. The branch's copy is the one generated from the
+merged inputs, and the resolution was proven with the generator itself —
+`python3 -I scripts/gen-licenses.py --check` → `ok` on the merged tree, in both its 2-file and 3-file
+modes. The branch also carried main's own `web/package-lock.json` byte-for-byte, which its brief
+forbade but the merge required: PR #2's lockfile came from its wave-21 base and the only correct
+resolution was main's.
+
+**The merge exposed a finding the brief could not see.** PR #2 also moved the go directive
+`1.26.0` → `1.27.0`, and four places in this repo name the Go version independently of `go.mod` —
+`Makefile:42`, `Dockerfile:22`, `ci.yml:40`, `release.yml:97`. Merging the bump without them leaves
+`main` red on the image job (`go.mod requires go >= 1.27.0 (running go 1.26.11; GOTOOLCHAIN=local)`)
+and red on `make -s lint` (a golangci-lint built under go1.26 refuses a go.mod targeting 1.27.0). WP85
+proved both halves and named them as not-its-files; the orchestrator moved all four to 1.27.0 in
+`928a643`, which is **F71**. The proof is that `make -s lint` now prints `0 issues.` with no
+`GO_VERSION=` override — WP85's own branch needed the override.
+
+Gate on merged `928a643`: `go build ./...` and `go vet ./...` exit 0, `go test ./... -count=1` exit 0
+(12 `ok`, 0 `FAIL`), `make -s lint` `0 issues.`, `make render-check` ok, `make e2e E2E_PORT=8199`
+**58 passed** (53 `[chromium]` + 5 `[chromium-oidc]`). Pushed and verified against
+`git ls-remote origin refs/heads/main` → `928a643`. Both branches deleted with their tips recorded
+above; the `wp85-godeps` worktree removed.
+
+## Wave 34 packages
+
+Two packages again, both derived from closed findings rather than from new scope, and both chosen to sit
+outside the release cut so the v0.1.5 work can proceed in parallel with them. The user asked for two
+more lanes; two is what the disjoint set supports — `scripts/` and `release.yml` are the only remaining
+files in this repo that nothing else is currently waiting on.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP87 — the licence generator's silent shrink](wave34-licenses-fail-loud.md) | none (closes F70's sub-defect) | `scripts/gen-licenses.py` | `928a643` |
+| [WP88 — `release.yml`'s push and the release backfill](wave34-release-yml-push.md) | may create **F73** | `.github/workflows/release.yml` | `928a643` |
+
+**WP87** is the half of F70 that is code rather than process: `gen-licenses.py --check` compares the set
+of files it *managed to produce*, so when the `go-licenses` step fails the CSV is dropped and the gate
+still prints `ok` — measured on this shell as `(2 files)` with `GOROOT=/opt/go` and `(3 files)` with
+`env -u GOROOT`, on the same tree at the same commit. The brief requires the expected output set to be
+named explicitly, a missing artefact to be a failure rather than a smaller denominator, and the
+healthy-case bytes to stay identical in both GOROOT modes.
+
+**WP88** takes F69's named residue (c) — the `v0.1.0`–`v0.1.4` GitHub Release backfill — and the one
+thing WP86 explicitly left out of scope: `release.yml` has the same unreachable-registry push that
+`ci.yml` had, and the same fix cannot be ported unchanged because a release that goes green without
+publishing is a different promise than a main push that does. The brief makes the agent argue that
+difference instead of inheriting WP86's answer.
 
 
 ## Decision log

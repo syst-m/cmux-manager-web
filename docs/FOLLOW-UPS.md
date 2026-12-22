@@ -1475,6 +1475,140 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F72 — a `refs/pull/N/head` branch carries its own base's tree, so WP85's gates graded wave 21, not `main`
+
+Filed and closed by the orchestrator, from WP85's report plus a re-run in the worktree.
+
+Origin: `docs/work-packages/wave33-dependabot-queue.md:3` — *"**Base:** `main` @ `1a889f6`"* — and
+`:73-79`: *"Do not hand-copy the diff. Fetch the PR's head as a branch so the merge is *that commit*:
+`git … fetch origin refs/pull/2/head:wp85-godeps` … and `de8c4b5` descends from it; if it does not,
+**say so in your report rather than rebasing**, because a rebase changes the SHA and the SHA is what
+makes GitHub close PR #2."*
+
+It does not descend from it. `git merge-base --is-ancestor 1a889f6 de8c4b5` exits 1 — PR #2's base is
+`35d5b7f`, wave 21. WP85 said so rather than rebasing, which is what the brief asked and what preserved
+the SHA that closes PR #2.
+
+The consequence the brief did not draw: **the fetched branch is PR #2's tree, not `main`'s.** Its
+`e2e/`, `internal/`, `web/` and `Makefile` are wave 21's; only `go.mod`, `go.sum` and — by WP85's
+deliberate, reported choice — `web/package-lock.json` came forward. So every gate the brief told the
+agent to run graded a tree two months behind `main` in every directory the merge actually took. The
+numbers prove it, counted per Playwright project:
+
+| run | `[chromium]` | `[chromium-oidc]` | reported |
+|---|---|---|---|
+| WP85's worktree, `E2E_PORT=8197` | 51 | 0 | `51 passed (24.5s)` |
+| merged `928a643`, `E2E_PORT=8199` | 53 | 5 | `58 passed (34.1s)` |
+
+The `chromium-oidc` project does not exist in wave 21's `playwright.config.ts` — it arrived later, with
+F61/F65's auth-profile split — and wave 21's chromium project has 51 tests where `main`'s has 53.
+WP85's report quoted `51 passed (24.2s)` with no skipped count, which is why the gap read as
+unexplained for a day; re-running in the worktree and counting per project is what closed it. The
+branch's `go test ./...` and `make -s lint` were graded on wave-21 Go sources for the same reason, so
+the only gate evidence that describes the merge is the one run on the merged tree.
+
+The rule this writes into the package README's working rules: **a brief that tells an agent to fetch a
+PR head must also say where the gates run.** Either merge `main` into the fetched branch before gating
+(and accept that the branch is then no longer the PR's commit), or run the gates on the orchestrator's
+test-merge. Gate evidence from a stale tree is not evidence about the merge.
+
+**Status: Closed** — the authoritative gate is the one run on merged `928a643` (all six, read in full),
+and the rule is now in [`work-packages/README.md`](work-packages/README.md).
+
+### F71 — four places name the Go version independently of `go.mod`, and `go.mod` moved to 1.27.0
+
+Filed by WP85 (wave 33) as its finding (e); **closed by the orchestrator** in `928a643`.
+
+Origin: `docs/work-packages/wave33-dependabot-queue.md:87` — *"**`go.mod` / `go.sum` must end up
+byte-identical to `de8c4b5`'s.** You are not allowed to tidy, re-resolve, or bump anything else while
+you are there."* The same brief's "What this is" describes PR #2 as bumping *"`k8s.io/api` and
+`k8s.io/apimachinery` and `k8s.io/client-go` from `0.37.1` to `0.38.0`"* and never says it also raises
+the **language floor** — which is exactly what makes the bump land red. The brief forbade touching
+anything else, and "anything else" included the four pins that had to move with it.
+
+`git show main:go.mod` before the merge: `go 1.26.0`. `git show de8c4b5:go.mod`: `go 1.27.0`. Four
+sites name the Go version independently of `go.mod`: `Makefile:42` (`GO_VERSION ?= 1.26.0`),
+`Dockerfile:22` (`golang:1.26-alpine@sha256:ecb67f98…`), `.github/workflows/ci.yml:40`
+(`GO_VERSION: "1.26.0"`), and `.github/workflows/release.yml:97` (`go-version: "1.26.0"`) — the fourth
+found by grepping the tree for the old value, not named in WP85's report.
+
+Two of the four are load-bearing, in different ways:
+
+- `Dockerfile:22` — the official golang image runs `GOTOOLCHAIN=local`, so a 1.26 build stage refuses a
+  1.27 go.mod. WP85 proved it by building it:
+  `go: go.mod requires go >= 1.27.0 (running go 1.26.11; GOTOOLCHAIN=local)`. PR #2 masked the failure
+  because the `image` job is `skipped` on a `pull_request` run, so nothing ever built the 1.27 go.mod
+  until WP85's own `workflow_dispatch` run.
+- `Makefile:42` — `lint-go` at `Makefile:173` installs golangci-lint under `GOTOOLCHAIN=go$(GO_VERSION)`,
+  and a golangci-lint built with go1.26 refuses a go.mod targeting 1.27.0: *"the Go language version
+  (go1.26) used to build golangci-lint is lower than the targeted Go version"*. WP85 needed
+  `GO_VERSION=1.27.0 make -s lint` to get its own gate green — an env override standing in for a
+  Makefile one line behind.
+
+Closure and its proof: `928a643` moves all four to 1.27.0. The Dockerfile digest moves
+`ecb67f98…` → `8a75a689…`, checked against the registry as an OCI index covering linux/amd64 and
+linux/arm64, which `Dockerfile:15-16` requires and a per-platform digest would break. `make -s lint` on
+the merged tree now prints `0 issues.` **with no `GO_VERSION=` override** — that is the direct proof,
+because the override is exactly what WP85's branch needed. `go build ./...` and `go vet ./...` exit 0,
+`go test ./... -count=1` 12 packages `ok`, `make render-check` ok, `make e2e E2E_PORT=8199`
+**58 passed**.
+
+The class: **a version string that lives in N places must change in all N in one commit.** Here N was
+four and the brief named none of them. Same defect shape as `c8f5554` — v0.1.4 bumped `RELEASE_VERSION`
+in the Makefile and not `docs/deployment.md`, which broke `make -s lint` with 14 findings; see the
+CHANGELOG header.
+
+Prose that states the version as a live fact moved with the pins (`Dockerfile:19`, the §3 verbatim copy
+at `docs/deployment.md:174,177`, the §5.1 recap at `:298`, `:340`, `README.md:4,24`, `docs/README.md:56`,
+`docs/architecture.md:17,65`, `.github/renovate.json:22`, and the three `internal/auth` comments at
+`oidc.go:602`, `oidc.go:635`, `oidc_test.go:1154` that asserted "Go 1.26.0 — go.mod's floor"; the
+property is a family property, not a point property, so they now say so). Left alone on purpose:
+`CHANGELOG.md:119`, `docs/deploy-log.md:43`, the wave briefs, `docs/plan.md:61`, `docs/ux.md:233`,
+`docs/mockups/terminal.html:30`, `pen/…/last-run.txt` — those record what was true when written,
+including that the local toolchain here is still go1.26.8.
+
+### F70 — `docs/licenses/` is a committed generated artefact no Go-deps PR can ship
+
+Filed by WP85 (wave 33) from PR #2. **Open** — the bump landed and the mechanism did not change.
+
+The entry's origin is a gate and a permission. `Makefile:211` is `licenses-check:` →
+`python3 scripts/gen-licenses.py --check`, which regenerates `docs/licenses/` from `go.mod` and
+`web/package-lock.json` and fails if the committed copy differs. PR #2 moved `go.mod` and shipped no
+audit refresh, so its `lint` job said:
+
+```
+make: *** [Makefile:211: licenses-check] Error 1
+```
+
+and `gh pr view 2` reports `maintainerCanModify: false`, so no maintainer can add the missing commit to
+dependabot's branch — and dependabot will never write one, because it only ever edits the manifests it
+is bumping. **The audit is a committed generated artefact that a dependency change must ship in the
+same commit, produced by a script the author of the dependency change cannot run.** That is a
+structural statement about every future Go-deps PR on this repo, not a complaint about this one: the
+next one is red for the same reason and unfixable in the same way.
+
+WP85 took a position among the four its package offered — land this one by hand (done, `928a643` via
+PR #6) and make the artefact self-maintaining by committing `docs/licenses/` back **from inside the
+PR's own CI run onto the PR head branch** on `pull_request` events, the way `ci.yml:190` commits
+`web/dist` back. That keeps `Makefile:211` as a real gate *and* makes dependabot PRs self-heal, which
+is the strict improvement over the package's option (c) as written (commit-back after the merge, which
+leaves the PR red until after it merges) and over (d) (stop committing the audit — `release.yml`
+attaching it at release time does not substitute for a PR-time check, so the next stale audit is silent
+until release day).
+
+**Sub-defect, found while repairing.** `scripts/gen-licenses.py` silently drops
+`go-licenses-report.csv` when the `go-licenses` step fails, and `--check` then passes in reduced-file
+mode. Measured on this shell: `python3 -I scripts/gen-licenses.py --check` prints
+`ok: docs/licenses matches the manifests (2 files)` while `env -u GOROOT python3 -I scripts/gen-licenses.py --check`
+prints `(3 files)` — so on any machine whose `GOROOT` env mismatches the toolchain `GOTOOLCHAIN=auto`
+re-execs (here `/opt/go` is go1.26.8), the CSV is not graded at all and the gate still says `ok`. The
+generator should fail loud rather than shrink. The generator half is packaged as **WP87** (wave 34),
+which owns `scripts/gen-licenses.py`; the commit-back that closes the structural half needs
+`.github/workflows/ci.yml` and is not yet written.
+
+**Status: Open** — the bump is on `main` (`928a643`); the mechanism that makes the next Go-deps PR
+shipable is not.
+
 ### F69 — `image`'s push assumed a cluster-adjacent runner that has never existed
 
 Filed by WP86 (wave 33) and closed by it in the same package; the orchestrator measured the failure on
