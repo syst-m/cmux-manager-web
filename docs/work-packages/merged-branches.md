@@ -75,6 +75,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp87-licenses-fail-loud` | `330f113` | `8efc58d` |
 | `wp88-release-push` | `19fd7b2` | `cda75ff` |
 | `wp89-ci-audit-commitback` | `84513c5` | `47d4d41` |
+| `wp90-e2e-coverage-audit` | `ec0c47e` | `031d715` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

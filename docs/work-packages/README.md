@@ -1480,6 +1480,17 @@ staleness check so the matrix cannot shrink silently — the same shape WP87 use
 It is scoped to `e2e/**` only: a component that is untestable because it exposes no accessible hook is
 filed as F74, not patched under an audit.
 
+It merged as `031d715` from PR #10 (head `ec0c47e`, four files under `e2e/`, +711 −1) and filed **F74**,
+which stays Open because `web/**` was not its file: `Drawer` renders its scrim as a sibling of the panel
+and the scrim's higher z-index stacks over the sheet, so the sheet's own ✕ Close button takes no clicks —
+found by the suite's first-ever click on that button, which hung for 60 seconds. The matrix moved from 40
+to 44 components asserted by e2e with the four vitest-only holdouts closed, and the Playwright count from
+58 to 61 (53→56 `[chromium]`, 5 `[chromium-oidc]` unchanged). The brief's "12 pages under
+`web/src/pages/`" was wrong — there are 11 — and the package said so rather than reconciling the number.
+The Makefile wiring it asked for (`coverage-check` in the lint umbrella, the `.PHONY` list, and a
+one-line target) was added by the orchestrator in `5f97e3d`, with the fail-not-warn argument inherited
+from WP87 rather than re-litigated.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

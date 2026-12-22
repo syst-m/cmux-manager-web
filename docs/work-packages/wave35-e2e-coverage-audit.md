@@ -19,7 +19,8 @@ The standing instruction from the user this suite exists to satisfy is, verbatim
 
 The suite is `e2e/journeys/01-login.spec.ts` … `16-oidc-login.spec.ts` — sixteen files, and the canonical
 result on `main` is **58 passed** (53 `[chromium]` + 5 `[chromium-oidc]`). `web/src` is 65 `.tsx` files:
-12 pages under `web/src/pages/`, a set of components under `web/src/components/`, plus `App.tsx`,
+11 pages under `web/src/pages/` — the brief's original count of 12 was wrong, and WP90 counted 11 on
+disk and said so — plus a set of components under `web/src/components/`, `App.tsx`,
 `main.tsx`, and the test harness.
 
 **Nobody has ever produced the mapping.** There is no artefact in this repo that answers: *for each
