@@ -3,7 +3,8 @@
 # laptop with the same make invocation.
 #
 #   build      tidy-check · build · the $GITHUB_SHA stamp assert
-#   lint       gofmt -s · go vet · openapi-check · sha-check · licenses-check · golangci-lint
+#   lint       gofmt -s · go vet · openapi-check · sha-check · golangci-lint · licences-check
+#              (WP89: the audit is graded on PRs and committed back on main — see the step's own argument)
 #   test       go test ./... -count=1 · cover
 #   web        npm ci · typecheck · dist-check · palette-check · Vitest · dist commit-back (WP84:
 #              the push re-derives on main's live tip under a pinned lease instead of racing it)
@@ -79,6 +80,11 @@ jobs:
   lint:
     name: lint
     runs-on: ubuntu-latest
+    # WP89: the audit commit-back step pushes to main on the push path; the steps
+    # above it grade the triggering tree and need nothing more. Same shape as the
+    # web job's.
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 
@@ -109,17 +115,121 @@ jobs:
       - name: no short-SHA stamps in scripts
         run: make sha-check
 
-      - name: licenses audit is current
-        run: |
-          go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          make licenses-check
-
       - name: golangci-lint (pinned v2.16.0 — v2 schema config)
         run: |
           curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/${GOLANGCI_LINT_VERSION}/install.sh \
             | sh -s -- -b "$(go env GOPATH)/bin" "${GOLANGCI_LINT_VERSION}"
           "$(go env GOPATH)/bin/golangci-lint" run ./...
+
+      # WP89 — the structural half of F70. `docs/licenses/` is a committed generated
+      # artefact: `go.mod` and `web/package-lock.json` are its inputs, and
+      # `scripts/gen-licenses.py` is the only thing that writes it. Dependabot's PR #2
+      # moved go.mod and landed red on a stale audit; its author could not fix it
+      # (measured at the time: `maintainerCanModify: false`) and a human regenerated
+      # and merged it by hand. WP87 made `--check` honest. This makes the audit
+      # shippable. The package offered three positions; the choice is argued here.
+      #
+      #   1. Commit back on `pull_request` — the audit lands on the PR's own head.
+      #   2. Commit back on `push` to main — the `web/dist` precedent (WP84, F68)
+      #      exactly: the PR goes red once, a maintainer merges the known-red audit,
+      #      and main's run regenerates and commits it on top of the merge.
+      #   3. Stop grading the audit on the PR path at all — keep `licenses-check`
+      #      on push only.
+      #
+      # 3 is the cheapest and the first to fall. "Scope the generated artefact to
+      # where it can be fixed" is scoping only if the where repairs — and 3's where
+      # does not: the next Go-deps PR merges, main's run goes red on the same stale
+      # audit, and the human who used to fix it on the PR now fixes it on main by
+      # hand. 3 is 2 minus the only half that fixes anything. F70's body already
+      # refused `continue-on-error` as muffling; lifting a check off a trigger is
+      # the same muffle with one more step in it.
+      #
+      # 1 fails twice, and neither failure is the one first argued:
+      #   a) Token. A `pull_request` run grades the PR tree with a token whose writes
+      #      reach the head branch only while the PR is same-repo. PR #2 itself was
+      #      same-repo (measured: `isCrossRepository: false`) — but the repo's
+      #      dependabot config is a file away from fork mode, and human fork PRs are
+      #      the common case: a fork PR's run carries a read-only token even under
+      #      `contents: write`, so 1's repair step fails on exactly the PRs with no
+      #      maintainer sitting beside them to fix it by hand.
+      #   b) Timing. `lint` checks out the event-time merge ref. A commit-back job
+      #      beside it pushes the repaired audit to the head *during* the very run
+      #      whose checkout is pinned to the pre-repair tree — and a token-pushed
+      #      commit does not retrigger a `pull_request` workflow — so the run that
+      #      writes the repair stays red and the run that would go green is
+      #      suppressed. 1 only works as an in-job rewrite: the PR-side check stops
+      #      being a check, a hand-edited audit is silently overwritten, and the
+      #      fork case above sends it back to a disclose-and-red fallback anyway.
+      #
+      # So 2: the audit is correct where correctness means something — main, the
+      # tree that ships — and correct on the PR until the run that merges it. The PR
+      # red stops being an author-unfixable state and becomes a scheduled repair,
+      # and the shape is the one this repo has already proven under real runner
+      # pressure: the same fetch/checkout/regenerate/`--force-with-lease` loop the
+      # `web` job has run since WP84, on a disjoint path. The two commit-backs can
+      # land in either order; each absorbs the other the same way.
+      #
+      # The step sits last in the job so the steps above it — gofmt, vet, the openapi
+      # and sha checks, golangci-lint — grade the triggering tree, and only this one
+      # moves the working tree. The disclosure is the
+      # contract (WP86's and WP88's rule): every trigger says what it did to the
+      # audit — committed back / already current / graded and stale — in the step
+      # log and the job summary, so a reader who never opens `docs/licenses/` can
+      # tell a repaired run from a merely green one.
+      - name: Licence audit — graded on PRs, committed back on main
+        run: |
+          go install github.com/google/go-licenses@${GO_LICENSES_VERSION}
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+          rc=0
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            # The push path: the commit-back half. Bounded re-derive loop, same as
+            # the web job's — fetch main's live tip, regenerate the audit on that
+            # tree, commit it if it moved, lease-push pinned to the fetched tip. No
+            # rebuild-on-every-attempt distinction is needed the way web needs one:
+            # the audit is deterministic from committed inputs, so re-deriving on
+            # the new tip *is* the rebuild.
+            git config user.name  "cmxweb-ci"
+            git config user.email "cmxweb-ci@users.noreply.github.com"
+            landed=""
+            for attempt in 1 2 3 4 5; do
+              git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+              tip="$(git rev-parse refs/remotes/origin/main)"
+              git checkout --quiet -B ci/licenses-back "$tip"
+              python3 scripts/gen-licenses.py
+              git add docs/licenses
+              if git diff --cached --quiet; then
+                landed="already current on main at $(git rev-parse --short "$tip") — docs/licenses/ already matches the manifests; nothing to commit back"
+                break
+              fi
+              git commit --quiet -m "chore(licenses): regenerate the audit for ${GITHUB_SHA}"
+              if git push --force-with-lease="refs/heads/main:${tip}" origin HEAD:refs/heads/main; then
+                landed="committed back — the regenerated audit for ${GITHUB_SHA} landed on top of main at $(git rev-parse --short "$tip") (attempt ${attempt})"
+                break
+              fi
+              echo "attempt ${attempt}: main moved mid-push; re-deriving the audit on the new tip"
+            done
+            [ -n "$landed" ] || { echo "FAIL: main moved on all five attempts — the audit commit never landed"; exit 1; }
+            status="$landed"
+            # The tree just pushed must be the tree the gate itself blesses.
+            make licenses-check
+          else
+            # The pull_request path: the graded, not-repaired half. Stale is the
+            # expected state of a Go-deps PR; the run names it instead of leaving it
+            # as a red the author cannot explain.
+            if make licenses-check; then
+              status="current on the PR head — graded and unchanged"
+            else
+              status="STALE on the PR head — graded on this trigger, not repaired here; the push to main carrying the merge regenerates and commits it"
+              rc=1
+            fi
+          fi
+          {
+            echo "### Licence audit (WP89)"
+            echo ""
+            echo "- status: ${status}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "licence audit: ${status}"
+          exit "$rc"
 
   test:
     name: test
