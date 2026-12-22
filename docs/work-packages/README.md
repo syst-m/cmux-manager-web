@@ -1079,6 +1079,121 @@ read return *correct* data and only the count died. The mutation was reshaped to
 wrong-fingerprint failures, and the finding generalises — **any future watch-based test must count wire
 actions, never trust the fake to filter.**
 
+## Wave 27 packages
+
+Two packages, and the wave's step 0 was a branch sweep rather than a plan read: the register's
+actionable remainder was one entry, and the second package came from the e2e framework's own
+roadmap. That is the honest size — a wave of two because there were two things, not two because the
+ceiling said two.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP77 — the ES256 signature encoding](wave27-es256-encoding.md) | **F58** | `internal/auth/jwks.go`, `internal/auth/jwks_test.go` (+ `pen/2026-12-20-cmux-manager-web/proofs/f01_test.go`, see F60) | `f69c384` |
+| [WP78 — the e2e OIDC login leg](wave27-e2e-oidc-leg.md) | **F61** | `e2e/journeys/16-oidc-login.spec.ts`, `e2e/playwright.config.ts`, `e2e/lib/session.ts`, `Makefile` | `f69c384` |
+
+**WP77 is the wave's real finding and it was filed before it was fixed.** F58 said the ES256 verifier
+checked the DER encoding RFC 7518 §4.1.4 forbids, so every token a conformant issuer signed was
+rejected and `/login/callback` answered 500 for every OIDC login — while `go test ./...` and `make e2e`
+were both green, because the app's only ES256 peers had been itself and a fixture suite minting the
+same wrong form. The fix is strict with no fallback (`ecdsa.Verify(ecKey, sum[:], r, s)` on exactly
+2 × 32 bytes), the docblock now cites §4.1.4 and says out loud that §3.4 — the citation it carried — is
+the RSA section, and `ecSigner` mints the raw form while `ecSignerASN1` survives beside it so the table
+can carry a DER row that pins the rejection instead of inheriting it. The captured live id_token became
+a fixture (`realFreeIDPToken`, byte-identical to the token F58's measurement came from), which is what
+let WP80 be written against a real token instead of an invented one three days later.
+
+**Three mutants on WP77, not two, and the third is the orchestrator's.** The author's `VerifyASN1`
+revert and an `r`/`s` swap each kill the raw-form rows; softening the length check from `!= 64` to
+`< 64` kills the DER row with its wrong-length message. The fix guards two properties and each died
+twice independently, which is the shape the skill asks for — one mutant per property is the minimum and
+two properties is what made the third mutant necessary rather than decorative.
+
+**WP77's owned-file list was wrong and the wave filed its own defect for it.** The fix had to touch a
+third file — `pen/2026-12-20-cmux-manager-web/proofs/f01_test.go` carries its own `ecSigner`, also
+minting `ecdsa.SignASN1` — so the first gate run went red in the proofs package before the omission was
+noticed. [F60](../FOLLOW-UPS.md) is the entry and the general form is what it is for: *a hacker-man
+proof file is a fixture site for the defect it proves*, so a package fixing an F-01-family defect has to
+own the proof as well.
+
+**WP78's leg had to stop driving the login by clicking, and the reason became F61.** A real Chromium
+aborts the cross-origin final commit of a sign-in `POST` with `net::ERR_ABORTED` on the deferred
+form-action check; the bisect is in the entry (relative same-origin → commits, absolute same-origin →
+commits, absolute cross-origin → aborts), it reproduced on a byte-faithful node mirror so it is not
+Go-specific, and **curl never hits it** — which is why two sessions of hand-driven curl proofs of the
+login chain held while every browser walk died. The leg now drives the issuer hop through the context's
+`APIRequestContext` and commits the app's callback response as the document exactly once, because
+`state` is single-use.
+
+**The wave's verification is a two-part proof, and it is worth reading as one.** WP78's branch, on a
+pre-WP77 base, ran **54 passed / 4 failed** — the four failures being the new leg, with the F58
+signature rejection breaking the flow it exists to test, which the brief declared in advance as the
+proof rather than hoping for it. Merged onto a main that carries WP77's fix, the same 58 tests run
+**57 passed / 1 failed**. Four of the five new tests flipped from red to green without being edited,
+which is the confirmation the brief promised, and the fifth is the finding below.
+
+**The remaining failure is the e2e framework's first real catch, and it is not a harness bug.**
+`16-oidc-login.spec.ts:276` asserts `expect(me.username).toBe('cmxweb-e2e')` and receives `undefined`:
+`OIDCRP.Subject` sets `Username: c.Email`, `dto.User.Username` is `omitempty` so an empty email drops
+the key entirely, and freeidp sends no `email` claim for this user — the captured fixture carries
+`preferred_username` and never had one to read. Every OIDC login this app completed had an empty
+username, and the SPA renders `??` and an em-dash where a name belongs. The Go suite could not see it
+(the unit tests mint their own claims and always populate `email`) and neither could the local-profile
+legs (they never touch the OIDC mapping). Filed as [F63](../FOLLOW-UPS.md), fixed by WP80.
+
+**The orchestrator's own work this wave was the documentation the two merges invalidated.**
+`450dade` closed M3 in `docs/plan.md` and annotated two stale lines in `docs/deploy-log.md` §9 with
+dated corrections (the LB IP default is `10.10.111.144` at `Makefile:86`, not the `.143` the item named;
+the registry volume is 261 GB at 46%, so `Err:28` no longer holds). `5a04293` fixed the registry
+`Accept`-header gap in `docs/deployment.md` §9.4 — four probes on a healthy tag had 404'd because
+kaniko pushes an OCI *manifest* and this registry will not negotiate a wildcard, not even `*/*`.
+`eabd9fb` added the two status lines F59 and F60 shipped without, which is the entry the register's own
+counting rule exists to prevent, and re-deriving the file from its headings is what turned up that
+`f69c384`'s commit message claimed 9 Open where the file derived 7.
+
+Gated at `d5cf32b`: `go build ./...` and `go vet ./...` exit 0, `go test ./... -count=1` exit 0 (12
+packages), `make -s lint` exit 0, `make typecheck` exit 0, `make e2e E2E_PORT=8090` **57 passed / 1
+failed** — the one failure being F63, named as such rather than smoothed over. Both branches deleted
+with their tips recorded.
+
+## Wave 28 packages
+
+One package. The register had one actionable entry left after wave 27 and the wave was sized to it.
+
+| Package | Register | Owns | Base |
+|---|---|---|---|
+| [WP79 — the token exchange's truncated body](wave28-oidc-read-error-shape.md) | **F56** | `internal/auth/oidc.go`, `internal/auth/oidc_test.go` | `dba6644` |
+
+**The brief's whole job was to force a decision the register had already framed.** F56's complaint is
+not the behaviour — a body past the cap is not an answer, and `oidc.go:508-513`'s docblock says so — it
+is that a 3 MiB response from a peer that lied about its size and a 200 whose connection died at 600 KiB
+both produce `decode: unexpected end of JSON input`, and those two want different runbooks. The brief
+forces the helper-signature choice (`([]byte, error)`, keeping `[]byte` plus a sentinel, or widening the
+message only, which the entry rejects and the brief requires an argument about rather than an
+inheritance), forces the at-cap-*with*-error case to be owned instead of left to whichever branch
+happens to reach it, and requires six test rows — parse / cap / wire for each of the two call sites —
+where the two truncation rows must produce **different** messages for the same input bytes.
+
+**The orchestrator's mutant was on the shared helper; the author's was on one call site.** WP79's
+mutation broke a call-site branch, so re-running it would have re-collected the same evidence. Narrowing
+the helper instead — returning the cap-truncated bytes without the error in the at-cap-with-error case —
+is the mutation that tests the *discrimination* the brief asked for. Both wire rows died, both cap rows
+and all three BodyCap rows survived, exactly as predicted, and the mutation was grep-confirmed before
+the result was believed.
+
+**Closing F56 filed F62, which is the register's habit working rather than its exception.** The new
+entry is the general form of what WP79 fixed: `encoding/json` decodes a struct member by member and
+stops at the first error, so members decoded *before* a truncation stay populated — a §5.2 body cut
+after the `error` member leaves `ter.Error == "invalid_grant"` intact and the rejection reports a code
+with no word about the cut. `tokenRejectedError`'s `_ = json.Unmarshal(...)` discards exactly the error
+that would have said so.
+
+Gated at `4416373` and re-gated at `07cb343`: `go build ./...` and `go vet ./...` exit 0, `go test
+./... -count=1` exit 0 (12 packages), `make -s lint` exit 0. The register went to **54 headings, 54
+statuses, 44 Closed / 7 Open / 3 Recorded** — the first count this session where the parts sum to the
+total, which is the point of re-deriving rather than carrying forward. Branch deleted, tip `101ba82`
+recorded.
+
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
