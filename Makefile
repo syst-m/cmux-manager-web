@@ -102,7 +102,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check coverage-check doc-copies-check web typecheck dist-check palette-check first-paint-check e2e \
+        licenses licenses-check coverage-check doc-copies-check scripts-test web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
@@ -163,7 +163,7 @@ vet:
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
 ## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
 ## doc-copies-check grades manifests→docs, and lint now runs both halves)
-lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check
+lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check scripts-test
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -219,6 +219,18 @@ licenses-check:
 ## as unexplained for a day. Deterministic and byte-stable on an unchanged tree.
 coverage-check:
 	python3 e2e/lib/coverage.py --check
+
+## scripts-test: the gen-licenses.py property suite (WP92 — F70's residue (b)).
+## The same shape coverage-check took in 5f97e3d: one python3 line, joined to the
+## lint umbrella at the lint line above and to the .PHONY list — fail, not warn,
+## on the precedent those two lines cite rather than re-litigating it. Stdlib
+## unittest only: the repo has no Python dependency manifest, so pytest is not
+## invited. The suite grades the two properties WP87 proved by hand — a missing
+## expected output fails --check and names its file, and the expected set never
+## derives from the found set — plus go-licenses' fatal line surfacing and the
+## byte-stability of the diff-graded artefact.
+scripts-test:
+	python3 scripts/test_gen_licenses.py
 
 ## openapi: regenerate api/openapi.yaml from its inputs.
 # No generator exists in wave 1: WP4 authors the document by hand against docs/api.md,
