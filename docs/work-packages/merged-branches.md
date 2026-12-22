@@ -62,6 +62,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp74-drift-fingerprint-cache` | `6a40c72` | `f93acb5` |
 | `wp75-oidc-success-bound` | `1964473` | `9bef042` |
 | `wp76-e2e-typecheck` | `abf73a9` | `75a0c17` |
+| `wp77-es256-raw-signature` | `5e5b3b7` | `d2b4216` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

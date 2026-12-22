@@ -559,6 +559,38 @@ three-line `asn1.Marshal` back to DER in front of the existing `VerifyASN1` — 
 emit the raw form so the fixtures stop test-driving the bug, keeping a DER-signed row to pin which
 encoding the code accepts and why.
 
+**Status: Closed**, by WP77 (wave 27), `5e5b3b7`. The ECDSA branch now requires exactly 2 × 32 bytes
+and verifies the split with `ecdsa.Verify(ecKey, sum[:], r, s)` — the strict reading of §4.1.4, with no
+DER fallback — and the docblock cites §4.1.4 while saying plainly that §3.4, the citation it carried, is
+the RSA section. The strict choice is argued in the docblock itself rather than just stated: a tolerant
+verifier, raw first and DER on a length miss, cannot tell a conformant peer from a broken one, which is
+how this survived — the app's only ES256 peers were itself and a fixture suite minting the wrong form.
+The wrong-length case keeps its own error string, so a malformed segment and a bad signature are now
+separate failures; sharing one message is why the measurement above had to be a hand-driven exchange
+rather than a log line.
+
+`ecSigner` mints the raw form now (`ecdsa.Sign` with `FillBytes`), and `ecSignerASN1` survives beside it
+so the table can carry a DER row that pins the strict rejection instead of inheriting it. The captured
+id_token is itself a fixture — `realFreeIDPToken`, byte-identical to the token this entry's measurement
+came from — so the suite tests the encoding a real issuer emits instead of the one this repo invented,
+which was the finding's other half. The real-document JWKS fixture went to twelve keys on re-capture; the
+2026-12-20 capture had eleven.
+
+Three mutants were run, not the usual two, and the third is the orchestrator's: the author's `VerifyASN1`
+revert and an `r`/`s` swap each kill the raw-form rows, and softening the length check from `!= 64` to
+`< 64` kills the DER row with its wrong-length message. The fix guards two properties and each one died
+twice independently.
+
+### F60 — the ES256 defect had a third fixture site that WP77's owned-file list did not name
+
+WP77 owned two files, `internal/auth/jwks.go` and `internal/auth/jwks_test.go`, and the fix had to touch a
+third. `pen/2026-12-20-cmux-manager-web/proofs/f01_test.go` carries its own `ecSigner`, also minting
+`ecdsa.SignASN1`, so the first gate run failed two subtests in the proofs package before the omission was
+noticed. The file's charter says *"fixing F-01 can update this proof"* and WP30 moved it the same way, so
+updating it was right and the ownership list is what was wrong. Filed because the general form is easy to
+miss: a hacker-man proof file is a fixture site for the defect it proves, so a package that fixes an
+F-01-family defect has to own the proof as well, or the gate goes red on a file the brief never named.
+
 ## 4 · WebSocket
 
 ### F17 — keystrokes arrive as text frames and the spec puts them on binary
