@@ -1364,6 +1364,154 @@ func TestOIDCRPExchangeTruncation(t *testing.T) {
 	}
 }
 
+// TestSalvagedErrorEnvelope drives the salvage walk directly — F67 (WP83). The wire rows above
+// prove the precedence between a claimed code and a cut body through tokenRejectedError; this
+// table drives salvagedErrorEnvelope itself, because the property F67 filed is a property of the
+// walk: a completed top-level member survives any nested value that precedes it. Every cut row
+// here is a §5.2 envelope cut the way the wire cuts — inside `error_description` — with the cut
+// standing where `AA` stands, and every one leads with nested value(s) before the members. The
+// three nesting shapes that already worked when F67 was filed (a nested object of strings, a
+// nested array holding one number) ride alongside the four that did not, so a regression in any
+// nesting shape dies here by name, not only the fixed one.
+//
+// The mutation guard: delete the `depth > 1` skip and restore the pre-F67 state machine, and the
+// walk once again runs the depth-1 key/value machine inside nested values — six rows die, and
+// each names the value class that exposed it: the number ("a nested object holding a number"),
+// the two-element array of numbers, the mixed-type object, the boolean, the null, and the row
+// whose completed description must arrive through a number-holding object. The flat row, the
+// string-valued object, the one-element array, the nested-`error` row, the deep row and the two
+// complete-body rows survive that mutation — they either worked before F67 or carry no nested
+// value at all — which is precisely the table the bug was measured with. A second mutant the
+// orchestrator can pick: keep the skip but narrow it (say `depth > 2`), which skips only the
+// deep content and leaves the depth-2 state machine in place — the same six rows die, while the
+// deep row is the one that must keep passing.
+func TestSalvagedErrorEnvelope(t *testing.T) {
+	rows := []struct {
+		name     string
+		body     string
+		wantCode string
+		wantDesc string
+	}{
+		{
+			// The measured baseline: F67's first row. No nesting; the cut lands inside the
+			// description. The completed code claims; the cut description drops whole.
+			name:     "the flat body",
+			body:     `{"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// F67's second row: the shape that always worked, kept as the control. The
+			// nested string value is consumed as a key by the walk and flips wantKey back,
+			// so the walk reaches `}` and resumes normally.
+			name:     "a nested object of strings before the members",
+			body:     `{"meta":{"b":"x"},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// F67's third row: the shape that always worked. A single number in an array is
+			// reached in value position and flips wantKey back on its own.
+			name:     "a nested array holding one number",
+			body:     `{"meta":[1],"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// F67's fourth row — the defect. `meta`'s value is an object containing a
+			// number, so under the pre-F67 walk the `1` is read in key position, fails the
+			// string test, and ends the walk before the top-level `error` ever arrives.
+			name:     "a nested object holding a number",
+			body:     `{"meta":{"b":1},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// A two-element array: a single number flips wantKey back, a second one does
+			// not — `[1]` worked before F67 and `[1,2]` did not, and the brief demands the
+			// array shape be covered beyond the one-element case.
+			name:     "a nested array of numbers",
+			body:     `{"meta":[1,2],"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// A nested object whose keys hold mixed value types: the number in key
+			// position is the same class as the defect row, and the fix that handles only
+			// one of these shapes is the failure mode F67 is about.
+			name:     "a nested object of mixed value types",
+			body:     `{"meta":{"b":1,"c":"x"},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// The boolean class: special-casing only numbers in key position leaves
+			// booleans as the same bug one member over.
+			name:     "a nested object holding true",
+			body:     `{"meta":{"b":true},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// The null class, same argument: json.Decoder.Token hands null over as nil,
+			// which is no more a member name than `1` or `true` is.
+			name:     "a nested object holding null",
+			body:     `{"meta":{"b":null},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// The nested member is itself named `error`: it is content of `meta`'s value
+			// and must never be mistaken for the top-level member — the docblock's own
+			// claim, exercised through the one key name that would be visible if it were.
+			name:     "a nested member named error",
+			body:     `{"meta":{"error":"meta_error"},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// Nested values three levels deep, the innermost holding a number: the skip
+			// at depth > 1 must hold at every depth, not only the first below the top.
+			name:     "nested values three levels deep",
+			body:     `{"a":{"b":[{"c":1}]},"error":"invalid_grant","error_description":"AA`,
+			wantCode: "invalid_grant",
+		},
+		{
+			// The cut lands inside the description again, but the description completes
+			// before it: a completed description must arrive through the very nested
+			// object that killed the pre-F67 walk.
+			name:     "a completed description arrives through a number-holding object",
+			body:     `{"meta":{"b":1},"error":"invalid_grant","error_description":"completed description","AA`,
+			wantCode: "invalid_grant",
+			wantDesc: "completed description",
+		},
+		{
+			// A complete body: a number wearing the `error` member contributes nothing —
+			// the docblock's existing claim, now asserted directly — while the completed
+			// description beside it still arrives.
+			name:     "a number wearing the error member",
+			body:     `{"error":42,"error_description":"ignored"}`,
+			wantDesc: "ignored",
+		},
+		{
+			// A complete body with the members reversed: neither member's position
+			// decides which claims, and the description completed.
+			name:     "members in reverse order",
+			body:     `{"error_description":"d1","error":"invalid_grant"}`,
+			wantCode: "invalid_grant",
+			wantDesc: "d1",
+		},
+		{
+			// A body that was never a JSON object: the first token is `[`, not `{`, and
+			// nothing salvages — the fallback speaks.
+			name: "a body that was never an object",
+			body: `[{"error":"invalid_grant","error_description":"d"}]`,
+		},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			code, desc := salvagedErrorEnvelope([]byte(tc.body))
+			if code != tc.wantCode {
+				t.Errorf("salvaged code = %q, want %q", code, tc.wantCode)
+			}
+			if desc != tc.wantDesc {
+				t.Errorf("salvaged description = %q, want %q", desc, tc.wantDesc)
+			}
+		})
+	}
+}
+
 // jwtFor encodes a payload as a compact JWS the way the issuer would: header naming RS256 and the kid
 // of the fixture RSA key, then a signature over the literal "header.payload" bytes.
 //

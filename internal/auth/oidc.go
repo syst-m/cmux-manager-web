@@ -642,8 +642,14 @@ func tokenRejectedError(status int, body io.Reader) error {
 // dropped whole rather than claimed as a fragment, because a half-arrived description is not a
 // description and the alternative is a message that lies about what the IdP said. A non-string
 // value (a number or structure wearing the `error` member) contributes nothing, matching what
-// Unmarshal would have filled into the string field. Nested members are skipped by a depth count,
-// so an `error` inside a nested object is not the top-level member. Duplicates take the last
+// Unmarshal would have filled into the string field. A member is interpreted only at the
+// top level. A token is read as a member name only when it is a direct member of the top-level
+// object; everything below depth 1 — every scalar and every delimiter inside a nested object or
+// array — is content the walk skips, and only the delimiters move the depth count. So an `error`
+// inside a nested object is not the top-level member, and the non-string inside a nested value
+// cannot end the walk: a number, boolean, or null inside `meta` is content, not a key that might
+// fail the string test (F67). At the top level a non-string in key position still stops the walk
+// — there it means the bytes are not an object at all. Duplicates take the last
 // completed value — the way Unmarshal fills. A body that was never a JSON object at all salvages
 // nothing, and the fallback speaks.
 func salvagedErrorEnvelope(raw []byte) (code, desc string) {
@@ -669,28 +675,42 @@ func salvagedErrorEnvelope(raw []byte) (code, desc string) {
 				if depth == 0 {
 					return code, desc // the top-level object closed
 				}
-				wantKey = true // the value completed; the next token opens the next member
+				// The value completed; at the top level the next token opens the next
+				// member. Inside a nested structure there are no members to open —
+				// wantKey is consulted only at depth 1, below.
+				wantKey = depth == 1
 			}
+			continue
+		}
+		if depth > 1 {
+			// Content of a nested value: skip it. Only the delimiters matter here — they
+			// are the walk's only state between depths — so every token inside a nested
+			// object or array is consumed without being interpreted: a string does not
+			// become a key, a scalar is not tested, and a nested `error` can never be
+			// mistaken for the top-level member. (F67: run the depth-1 state machine here
+			// and the `1` inside `meta` is read in key position, fails the isStr test, and
+			// ends the walk before the top-level `error` arrives.)
 			continue
 		}
 		s, isStr := tok.(string)
 		switch {
 		case wantKey:
 			if !isStr {
-				return code, desc // a scalar in key position: malformed bytes; stop salvaging
+				return code, desc // a non-string in key position at the top level: the bytes are not an object; stop salvaging
 			}
 			key, wantKey = s, false
-		case isStr && depth == 1:
-			switch key {
-			case "error":
-				code = s
-			case "error_description":
-				desc = s
-			}
-			wantKey = true
 		default:
-			// A non-string top-level value, or a scalar inside a nested structure: the member
-			// contributes nothing, but it still completed.
+			// The value position of a top-level member. A string contributes when it wears
+			// one of the two names; a number or structure wearing `error` contributes
+			// nothing, matching what Unmarshal fills into the string field.
+			if isStr {
+				switch key {
+				case "error":
+					code = s
+				case "error_description":
+					desc = s
+				}
+			}
 			wantKey = true
 		}
 	}
