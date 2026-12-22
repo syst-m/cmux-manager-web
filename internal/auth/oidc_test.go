@@ -1567,7 +1567,7 @@ func TestOIDCRPSubject(t *testing.T) {
 	})
 	want := Subject{
 		ID:          "user-1",
-		Username:    "alice@example", // the email is the username: freeidp has no separate username claim
+		Username:    "alice@example", // no preferred_username claim here, so the email answers for the account
 		DisplayName: "Alice",
 		Email:       "alice@example",
 		Role:        RoleAdmin,
@@ -1585,6 +1585,94 @@ func TestOIDCRPSubject(t *testing.T) {
 	min := rp.Subject(&Claims{Subject: "u2", Email: "b@e"})
 	if min.Role != RoleReadOnly || min.Credential != KindOIDC || min.ID != "u2" {
 		t.Errorf("Subject(&Claims{Subject:u2}) = %+v, want a read-only oidc subject", min)
+	}
+}
+
+// TestOIDCRPUsernamePrecedence pins where Subject.Username comes from: `preferred_username`, then
+// `email`, then `sub` (F63, WP80). The bug this table was written for was the mapping reading `email`
+// alone, and the row that shows it is the third one — freeidp sends no `email` for the e2e user, so
+// the old code answered "" and `dto.User`'s `omitempty` dropped the key from /api/v1/me entirely.
+// The first row is the correction the brief forced: with both claims present the username is now the
+// *username*, not the address, so a subject's `username` value changes for every user an issuer names
+// twice. Blank counts as absent (rows five and six) — a claim padded with spaces names nobody — so a
+// whitespace-only `preferred_username` falls through to the email rather than becoming the name.
+//
+// The table is load-bearing rather than decorative in the mutation sense: dropping the `email` leg
+// from the chain kills exactly rows two and five and leaves the other six green, which is what says
+// the email fallback is being tested and not merely tolerated.
+func TestOIDCRPUsernamePrecedence(t *testing.T) {
+	cfg := DefaultOIDCConfig()
+	cfg.ClientID = "cmxweb"
+	rp := mustRP(t, cfg)
+
+	// The captured freeidp id_token, decoded through the same payload decoder a login uses. Its
+	// claims are the ones jwks_test.go's realFreeIDPToken fixture carries — preferred_username and
+	// name, no email — so this row grades the mapping against the real issuer's shape rather than
+	// against claims this file invented. Its exp is expired (the fixture was captured live); Subject
+	// reads claims, it does not re-verify them, so the row still runs.
+	freeidp, _, err := decodeJWTPayload(realFreeIDPToken)
+	if err != nil {
+		t.Fatalf("decode the captured freeidp id_token: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		claims Claims
+		want   string
+	}{
+		{
+			// The row that records the ruling: both claims present, and the username wins.
+			name:   "both claims: preferred_username beats the email",
+			claims: Claims{Subject: "user-1", PreferredUsername: "alice", Email: "alice@example"},
+			want:   "alice",
+		},
+		{
+			name:   "no preferred_username: the email answers for the account",
+			claims: Claims{Subject: "user-2", Email: "bob@example"},
+			want:   "bob@example",
+		},
+		{
+			// The freeidp case — the one that was red on main: no email claim at all.
+			name:   "no email: preferred_username is all there is",
+			claims: Claims{Subject: "carol", PreferredUsername: "carol"},
+			want:   "carol",
+		},
+		{
+			// Neither human-facing claim: sub is RFC 7519 §4.1.2's one required claim, so it is the
+			// floor the chain cannot fall below and the reason a subject never has an empty username.
+			name:   "sub alone",
+			claims: Claims{Subject: "user-3"},
+			want:   "user-3",
+		},
+		{
+			name:   "whitespace-only preferred_username with an email: the email answers",
+			claims: Claims{Subject: "user-4", PreferredUsername: "   ", Email: "dave@example"},
+			want:   "dave@example",
+		},
+		{
+			// The chain's floor under a padded preferred_username and a padded email: sub survives.
+			name:   "both human-facing claims blank",
+			claims: Claims{Subject: "user-5", PreferredUsername: "\t", Email: "  \n "},
+			want:   "user-5",
+		},
+		{
+			name:   "padded preferred_username is trimmed, not shipped as-is",
+			claims: Claims{Subject: "user-6", PreferredUsername: "  erin  "},
+			want:   "erin",
+		},
+		{
+			// The captured issuer's own claims, run through the mapping: "cmxweb-e2e".
+			name:   "the real freeidp id_token's claims",
+			claims: *freeidp,
+			want:   "cmxweb-e2e",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := tc.claims
+			if got := rp.Subject(&c).Username; got != tc.want {
+				t.Errorf("Subject(%+v).Username = %q, want %q", c, got, tc.want)
+			}
+		})
 	}
 }
 
