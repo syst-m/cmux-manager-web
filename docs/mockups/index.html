@@ -453,10 +453,13 @@
   <!-- ── recording ─────────────────────────────────────────────────────── -->
   <div class="page-head"><h2 style="font-size:var(--fs-lg)">Recording the answer</h2></div>
   <p class="note" style="margin-bottom:var(--s-3)">
-    The radios above are the record: they are the only state on this page, they default to the
-    shipped direction, and they are per screen because a split answer is a real outcome (a reviewer
-    who wants Foundry's density on machine detail and Vellum's warmth on overview is not asking an
-    impossible thing — it is two token sets, which rule 3 allows).
+    The radios above are the input device, not the record. They are the only state on this page, they
+    default to the shipped direction, and they are per screen because a split answer is a real outcome (a
+    reviewer who wants Foundry's density on machine detail and Vellum's warmth on overview is not asking an
+    impossible thing — it is two token sets, which rule 3 allows). Static radio state lives in one browser
+    for one page load and never reaches the repository, so a pick made here is only a pick once it is
+    written into the file below — and the ranking of all three directions now lives at
+    <a href="../design.md" style="color:var(--accent)">design.md §1.4</a>.
   </p>
   <p class="note" style="margin-bottom:var(--s-8)">
     What happens to the answer: it is written into <a href="../design.md" style="color:var(--accent)">docs/design.md §1</a>
