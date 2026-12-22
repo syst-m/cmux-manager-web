@@ -1,6 +1,6 @@
 # WP75 — F52: the token exchange's 200 path decodes an unbounded body, and it is the last one left in the package
 
-**Owner:** deep-coder · **Wave:** 26 · **Base:** `main` @ `<set at dispatch>`
+**Owner:** deep-coder · **Wave:** 26 · **Base:** `main` @ `1b59b88`
 **Register:** closes **F52**. You may also create **F56** for anything you find.
 **Sibling packages this wave:** WP74 (`internal/api`, `internal/kube`) and WP76 (`web/`, `Makefile`,
 `e2e/`). Neither is in `internal/auth`; the files listed under *You own* are the whole of your write set.

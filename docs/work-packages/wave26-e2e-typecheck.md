@@ -1,6 +1,6 @@
 # WP76 — F53: `e2e/**` is the one artefact the gate does not grade, and widening it costs four edits
 
-**Owner:** deep-coder · **Wave:** 26 · **Base:** `main` @ `<set at dispatch>`
+**Owner:** deep-coder · **Wave:** 26 · **Base:** `main` @ `1b59b88`
 **Register:** closes **F53**. You may also create **F57** for anything you find.
 **Sibling packages this wave:** WP74 (`internal/api`, `internal/kube`) and WP75 (`internal/auth`).
 Neither touches `web/`, the `Makefile`, or `e2e/` — you own all three exclusively this wave.
