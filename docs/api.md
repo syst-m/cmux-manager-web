@@ -383,8 +383,9 @@ Params: `filter` (repeatable: `runtime=cmux`, `state=running`, `drift=true`), `s
 `namespace` (§9.2). A non-admin caller's list is the pod set **intersected with their grant set**;
 `?namespace=` names exactly one of those namespaces and answers 403 (`forbidden`) when the value
 falls outside it. `filter=` is deliberately **not** extended for it: tenancy is not a filter key.
-An admin is never scoped, so both readings agree with the pre-M8 behavior for the population that
-sees the whole cluster. Each item also carries its pod's `namespace`.
+An admin is never scoped, so the 403 rule is the member's: for an admin `?namespace=` is a plain
+filter — exactly that namespace and nothing else, and a value no pod lives in answers an empty
+list, not a denial (the WP101 review's D). Each item also carries its pod's `namespace`.
 
 ```json
 {"items": [{

@@ -2110,3 +2110,59 @@ func TestSessionTenancyScoping(t *testing.T) {
 		t.Errorf("bob ?namespace=ade-sandbox after the grant = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
 	}
 }
+
+// TestSessionNamespaceFilterOnTheAdminIsAPlainFilter is WP101's review finding D: `?namespace=`
+// was documented at api.md §4.1 from WP101 but sat only inside handleSessions' `if scope != nil`
+// branch — and sessionScope answers nil for admins — so an admin asking ?namespace=anything got
+// the whole cache, the filter skipped entirely. The parameter was also missing from openapi.yaml's
+// listSessions list until the review's D added it.
+//
+// The ruling the test pins: the parameter reads the same for both populations — "exactly this
+// namespace, and only this namespace" — while the 403 rule stays the member's. The admin's list
+// narrows; a value no pod lives in answers an empty 200 rather than a denial, because a denial
+// exists to protect a grant set an admin does not have.
+//
+// Why the test cannot assert on a second namespace's pods: the kube cache is single-namespace by
+// design (client.go's package comment: one factory scoped to cfg.Namespace, LIST + WATCH of that
+// one namespace), and ListPods reads a namespace-scoped lister. A staging pod handed to the fake
+// clientset never survives the scoped LIST, and one added straight to the indexer — the door
+// TestSessionTenancyScoping uses, where only the by-id GetPod has to resolve — is dropped by the
+// lister's namespace filter. So the narrowing shows itself through the namespace with no pods in
+// it: pre-fix that value answers the full list, post-fix the empty one.
+func TestSessionNamespaceFilterOnTheAdminIsAPlainFilter(t *testing.T) {
+	st := store.NewMemory()
+	dev := stubPod("cmux-dev-0", fixtureImage, labelled("cmux-dev"))
+	web := stubPod("cmux-web-1", "registry.local/cmux-web:1.4.0", labelled("cmux-web"))
+	router, adminToken := sessionRouter(t, st, nil, dev, web)
+
+	adminList := func(t *testing.T, url string) dto.SessionList {
+		t.Helper()
+		rec := doRequest(router, http.MethodGet, url, adminToken)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admin list %s = %d, want 200: %s", url, rec.Code, truncate(rec.Body.String()))
+		}
+		var list dto.SessionList
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decode %s: %v", url, err)
+		}
+		return list
+	}
+
+	// A value no pod lives in: an empty 200, not a 403 — the denial protects a grant set the
+	// admin does not have. This is the assertion that dies on the regression: pre-fix the admin
+	// never enters the scope branch, the filter never runs, and the full cache answers.
+	list := adminList(t, "/api/v1/sessions?namespace=no-such-namespace")
+	if list.TotalCount != 0 || len(list.Items) != 0 {
+		t.Errorf("admin ?namespace=no-such-namespace = %+v, want the empty list", list)
+	}
+
+	// The fixture's namespace: both of them, and only those. The named filter passes the cache
+	// through untouched when the value names it — no 403 (the member's rule), no narrowing.
+	list = adminList(t, "/api/v1/sessions?namespace="+kube.DefaultNamespace)
+	if list.TotalCount != 2 || len(list.Items) != 2 {
+		t.Errorf("admin ?namespace=%s = %+v, want the two fixture pods", kube.DefaultNamespace, list)
+	} else if list.Items[0].ID != "cmux-dev-0" || list.Items[1].ID != "cmux-web-1" {
+		t.Errorf("the named-namespace list = %s/%s, want the two fixture pods in name order",
+			list.Items[0].ID, list.Items[1].ID)
+	}
+}
