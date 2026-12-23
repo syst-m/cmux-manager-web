@@ -436,6 +436,58 @@ func TestSeedUserMergesOntoExistingRow(t *testing.T) {
 	}
 }
 
+// TestSeedUserKeepsTheStoredRoleAcrossLogin is WP101's review finding B: the preserve block copied
+// DisplayName, Email, PasswordHash and the "both" promotion — but not Role — so an admin demotion
+// written through PUT /users/{id}/role was silently undone the next time the demoted account
+// logged in, contradicting api.md §9.2's "group claims propose a default; the stored role
+// overrides". The claim is a default for a first-ever login only.
+//
+// frank's Secret role is member, so the demotion targets read-only — a role no credential source
+// proposes for him, which makes any reversion back to member measurably wrong. The demotion runs
+// through the real route on a real admin bearer token; the re-login is a second local POST, the
+// same mint the first login used.
+func TestSeedUserKeepsTheStoredRoleAcrossLogin(t *testing.T) {
+	f := newSeedFixture(t)
+	f.localLogin()
+
+	// An admin token for the demotion: the fixture's token store is empty, so mint one through the
+	// store the same way handleUserTokensCreate does.
+	ts, ok := f.router.deps.Auth.Tokens.(*auth.MemoryTokenStore)
+	if !ok {
+		f.t.Fatal("the fixture's token store is not the concrete MemoryTokenStore")
+	}
+	const adminTok = "tok_review_b_admin"
+	if err := ts.Add(adminTok, auth.TokenRecord{
+		ID: tokenID(adminTok), Owner: "frank", Role: auth.RoleAdmin,
+		CreatedAt: time.Now(), Description: "WP101 review B",
+	}); err != nil {
+		f.t.Fatalf("seed the admin token: %v", err)
+	}
+
+	// The demotion, through the route: member → read-only.
+	demote := doBody(f.router, http.MethodPut, "/api/v1/users/frank/role", adminTok, `{"role":"read-only"}`)
+	if demote.Code != http.StatusOK {
+		f.t.Fatalf("PUT /users/frank/role = %d, want 200: %s", demote.Code, truncate(demote.Body.String()))
+	}
+	if row, err := f.store.Users().Get(context.Background(), "frank"); err != nil {
+		f.t.Fatalf("Users().Get after the demotion: %v", err)
+	} else if row.Role != store.RoleReadOnly {
+		f.t.Fatalf("the demoted row reads %q, want read-only — the route's own write failed", row.Role)
+	}
+
+	// The target's next login. Pre-fix, the row's role reverts to the Secret's member here.
+	f.localLogin()
+
+	row, err := f.store.Users().Get(context.Background(), "frank")
+	if err != nil {
+		f.t.Fatalf("Users().Get after the re-login: %v", err)
+	}
+	if row.Role != store.RoleReadOnly {
+		t.Errorf("row Role = %q after the demoted account logged in again, want read-only — "+
+			"seedUser's preserve block reverted the admin's write", row.Role)
+	}
+}
+
 // TestSeedUserRepeatLoginKeepsGrantClock is the "every login is a re-assert" half of seedUser's
 // contract: a second local login replaces the row in place — the table still holds exactly one
 // account — and the default grant's clock does not move. seedUser reads the held GrantedAt and

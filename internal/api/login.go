@@ -263,6 +263,13 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 		if existing.Source != "" && existing.Source != row.Source && row.Source != "both" {
 			row.Source = "both"
 		}
+		// Role is the one preserved field the credential *can* propose: the claim is a default
+		// for a first-ever login only. §9.2's ruling — group claims propose, the stored row
+		// overrides — must survive the target's next login, or an admin demotion written through
+		// PUT /users/{id}/role is silently undone the moment the demoted account logs back in.
+		if existing.Role.Valid() {
+			row.Role = existing.Role
+		}
 	}
 	if err := st.Users().Upsert(ctx, row); err != nil {
 		// The collision path: the row the login addresses is held under a different id (a
