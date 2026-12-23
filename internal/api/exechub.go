@@ -272,6 +272,14 @@ func (h *execHubRegistry) remove(s *execSession) {
 	if cur, ok := h.byToken[s.token]; ok && cur == s {
 		delete(h.byToken, s.token)
 	}
+	// The row id is a second key into the same entry (F97): a ts_ resume resolves it, so it is
+	// removed here too — identity-checked the same way, and skipped when there is no id (a
+	// hand-assembled Router has none, and wsExecID's exec_ id is never a resume token).
+	if s.id != "" && strings.HasPrefix(s.id, "ts_") {
+		if cur, ok := h.byToken[s.id]; ok && cur == s {
+			delete(h.byToken, s.id)
+		}
+	}
 }
 
 // wsExecResolve is the hub's entry point: it names the session a /ws/exec connect belongs to and
@@ -340,6 +348,12 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	sess.release = release
 	wsExecHub.byKey[key] = sess
 	wsExecHub.byToken[sess.token] = sess
+	// F97: the row id is registered as a second key so a reattach carrying the ts_ id the front
+	// end holds resolves through the same branch the rt_ token uses, rather than 4402ing at the
+	// shape check and falling back to the key-join.
+	if strings.HasPrefix(sess.id, "ts_") {
+		wsExecHub.byToken[sess.id] = sess
+	}
 	wsExecHub.mu.Unlock()
 	return sess, true, false
 }

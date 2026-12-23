@@ -130,3 +130,61 @@ func TestExecHubPidIsTheTerminalSessionRowId(t *testing.T) {
 		t.Errorf("output after reconnect = (%d, %q), want binary %q", messageType, body, "hello\r\n")
 	}
 }
+
+// TestExecHubRowIdResumeIsNotRejected is F97's guard. The front end's only handle to a terminal is
+// the ts_ row id — the pid the exec frame carries and /api/v1/terminals answers — so a reload dials
+// ?resume=ts_…. The shape check §13.1 turns 4402 on used to admit only rt_, which is the live path's
+// per-state token, so the one token the page actually has was rejected before wsExecResolve ever
+// saw it: every reattach paid 4402 and rejoined through the (subject, machine) key-join instead.
+// Neither test layer could see it — vitest stubs the socket, and the e2e fake answers LIST/GET/watch
+// only — so the guard lives here, at the two places the bug was: the grammar and the registry.
+func TestExecHubRowIdResumeIsNotRejected(t *testing.T) {
+	// The grammar half: both ids the server can hand out are well-formed, and neither of the
+	// things it cannot hand out is.
+	if !wsValidResumeToken("rt_c81a4f2e9b7d") {
+		t.Error(`wsValidResumeToken("rt_…") = false — the live path's token was rejected`)
+	}
+	if !wsValidResumeToken("ts_9f2c8a4e1b6d") {
+		t.Error(`wsValidResumeToken("ts_…") = false — the row id the page holds was rejected, so a reload 4402s`)
+	}
+	for _, bad := range []string{"", "exec_5b088f67", "u_1a2b3c4d", "rt_", "ts_", "rt_zzz", "rt_", "Rt_c81a"} {
+		if wsValidResumeToken(bad) {
+			t.Errorf("wsValidResumeToken(%q) = true, want false — the grammar admits a token the server cannot issue", bad)
+		}
+	}
+
+	// The registry half: a session created here is reachable by the row id, and the row id the exec
+	// frame prints resolves to the same session as the internal token does.
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{output: "row-id resume\r\n", hold: hold},
+		auth.RoleMember, wsPod("sess-two"))
+	seeded := fixture.socket(t, "/api/v1/ws/exec?session=sess-two", fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, seeded, &frame)
+	if !strings.HasPrefix(frame.Pid, "ts_") {
+		t.Fatalf("exec pid = %q, want a ts_ row id", frame.Pid)
+	}
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-two"), frame.Pid)
+	if live == nil {
+		t.Fatal("wsExecResolve(row id) found no session — the ts_ id is not registered as a resume key")
+	}
+	if live.id != frame.Pid {
+		t.Errorf("resolved session id = %q, want the row id the frame printed %q", live.id, frame.Pid)
+	}
+	if live.token == "" || live.token == frame.Pid {
+		t.Errorf("session token = %q, want its own rt_ token distinct from the row id %q", live.token, frame.Pid)
+	}
+	if err := seeded.Close(); err != nil {
+		t.Fatalf("close the socket: %v", err)
+	}
+	// The end path must clear the second key, not only the token's — otherwise a dead row id stays
+	// in byToken for the life of the process. remove() is the pump's own deregistration; if the end
+	// path already ran on the close above it is an idempotent no-op, and either way both keys go.
+	wsExecHub.remove(live)
+	if _, ok := wsExecHub.byToken[frame.Pid]; ok {
+		t.Errorf("byToken still holds the row id %q after remove() — it clears only the rt_ key", frame.Pid)
+	}
+	if _, ok := wsExecHub.byToken[live.token]; ok {
+		t.Errorf("byToken still holds the token %q after remove()", live.token)
+	}
+}

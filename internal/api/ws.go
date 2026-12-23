@@ -1275,13 +1275,26 @@ func wsNewResumeToken() string {
 	return "rt_" + hex.EncodeToString(b[:])
 }
 
-// wsValidResumeToken is the shape check §13.1's 4402 turns on: the prefix plus hex. Anything else was
-// not issued by this server, and the spec's instruction is to close rather than to guess.
+// wsValidResumeToken is the shape check §13.1's 4402 turns on: a known prefix plus hex. Anything
+// else was not issued by this server, and the spec's instruction is to close rather than to guess.
+//
+// Two prefixes are known, because the server mints two. rt_ is wsNewResumeToken's, the live path's
+// per-state token. ts_ is the exec hub's session id — store.NewID("ts"), the pid the exec frame
+// carries and the TerminalSession.id /api/v1/terminals answers. The front end's only handle to a
+// terminal is that row id, so a reattach dial carries ts_, and a check accepting only rt_ rejects
+// the one token the page actually has: every reload pays 4402 and rejoins by the (subject, machine)
+// key-join instead. F97 — the grammar admits both ids the server can hand out.
 func wsValidResumeToken(token string) bool {
-	if !strings.HasPrefix(token, "rt_") {
+	prefix := ""
+	switch {
+	case strings.HasPrefix(token, "rt_"):
+		prefix = "rt_"
+	case strings.HasPrefix(token, "ts_"):
+		prefix = "ts_"
+	default:
 		return false
 	}
-	body := token[len("rt_"):]
+	body := token[len(prefix):]
 	if len(body) < 8 || len(body) > 64 {
 		return false
 	}

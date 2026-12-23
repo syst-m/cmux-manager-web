@@ -2830,6 +2830,38 @@ what proves the fix load-bearing rather than incidental.
 
 ---
 
+### F97 — the exec hub's resume grammar rejects the only token the front end has
+
+`wsValidResumeToken` (`internal/api/ws.go:1280`) admitted one prefix: `rt_`, the live path's
+per-state token. But M10's exec hub mints its session identity as `store.NewID("ts")`
+(`exechub.go:311`) — the pid the exec frame carries and the `TerminalSession.id` `/api/v1/terminals`
+answers. The front end's only handle to a terminal is that row id, so a reload dials
+`?resume=ts_…`, and the §13.1 shape check closes it **4402 before `wsExecResolve` ever sees it**.
+
+The requirement this broke is M10's headline — the terminal "should persist, reattach on page
+reload" — and neither test layer could see it: vitest stubs the socket, and the e2e fake answers
+LIST/GET/watch only with no `pods/exec` bridge at all (the wave spec's C6, whose journey 19 is the
+package that would have carried it). The terminal did still reattach, **by accident**: the front
+end's 4402 handling drops the token and dials bare, `byKey` hits, and the socket rejoins through the
+(subject, machine) key-join. So persistence survived on a fallback while §13.1's resume protocol —
+the thing M10 was built to generalize — never once engaged for exec.
+
+> **Pointed at by** the WP107 agent's own report, which flagged its 4402 handling as an addition
+> beyond the spec's three singled-out items and named the shape check as the reason; confirmed
+> against `internal/api/ws.go:1280-1284` and `internal/api/exechub.go:311`.
+
+**Status: Closed** — the commit carrying this entry. The grammar admits both ids the server can
+mint, and the hub registers the row id as a second key into `byToken` so a `ts_` resume resolves
+through the documented branch instead of the accident. `TestExecHubRowIdResumeIsNotRejected` guards
+it, and its mutations say precisely which halves matter: restoring the one-prefix check fails the
+grammar assertion, and dropping the row-id key from `remove()` fails the leak assertion. **The
+registration half is the one a mutation cannot see** — unregistered, `byToken[ts_…]` misses and falls
+to `byKey`, resolving to the same live session, so the key-join masks it exactly as the fallback
+masked the original bug. It is hygiene: without it `byToken` accumulates dead row ids for the life
+of the process. The load-bearing half is the grammar.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
