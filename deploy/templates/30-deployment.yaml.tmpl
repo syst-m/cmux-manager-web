@@ -120,12 +120,19 @@ spec:
             httpGet: {path: /readyz, port: 8080}
             initialDelaySeconds: 3
             periodSeconds: 10
+            # Must exceed store.DefaultPingTimeout (2s). /readyz gates on the datastore since M7,
+            # and a ping that takes 1-2s used to answer 200 *after* kubelet had already timed out
+            # at its own 1s default -- the pod left the Service while the process was healthy.
+            timeoutSeconds: 3
             # /readyz is not Ready until the informers have listed at least once, so a slow
             # first sync keeps the pod out of the Service rather than serving an empty page.
             failureThreshold: 6
           startupProbe:
             httpGet: {path: /readyz, port: 8080}
             periodSeconds: 5
+            # Same handler as the readiness probe, so the same rule applies: the probe timeout has
+            # to outlast the handler's own 2s store-ping budget.
+            timeoutSeconds: 3
             failureThreshold: 24
       volumes:
         - name: config
