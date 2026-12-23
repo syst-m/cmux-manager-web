@@ -326,5 +326,5 @@ while the brief's premise is line-exact citation. Corrected here.
 | Package | Branch | State |
 |---|---|---|
 | WP95 | `wp95-store-manifest` | **merged** — tip `0997bd1`, merged `19d8bf6` |
-| WP96 | `wp96-store-go` | in flight |
+| WP96 | `wp96-store-go` | **merged** — tip `2cfee87`, merged `d0cd1a4` |
 | WP97 | `wp97-db-config` | **merged** — tip `b85e1bf`, merged `b968844` |

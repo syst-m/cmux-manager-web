@@ -83,6 +83,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp95-store-manifest` | `0997bd1` | `19d8bf6` |
 | `wp98-scripts-tests` | `f1da44b` | `67fbb35` |
 | `wp97-db-config` | `b85e1bf` | `b968844` |
+| `wp96-store-go` | `2cfee87` | `d0cd1a4` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

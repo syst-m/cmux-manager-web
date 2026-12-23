@@ -1629,7 +1629,7 @@ Milestone M7 — the store becomes real. Spec: [`wave39-store.md`](wave39-store.
 | Package | Branch | Owns | State |
 |---|---|---|---|
 | **WP95** | `wp95-store-manifest` | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, the three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` §6.7 | **merged** — tip `0997bd1`, merged `19d8bf6` |
-| **WP96** | `wp96-store-go` | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/`, `internal/api/probes.go` | in flight |
+| **WP96** | `wp96-store-go` | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/`, `internal/api/probes.go` | **merged** — tip `2cfee87`, merged `d0cd1a4` |
 | **WP97** | `wp97-db-config` | `cmd/cmxweb/config.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md` | **merged** — tip `b85e1bf`, merged `b968844` |
 | **WP98** | `wp98-scripts-tests` | `Makefile`, new tests under `scripts/`, and the F78/F79 entries in `docs/FOLLOW-UPS.md` | **merged** — tip `f1da44b`, merged `67fbb35` |
 
