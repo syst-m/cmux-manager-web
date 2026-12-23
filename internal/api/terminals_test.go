@@ -1,0 +1,401 @@
+package api
+
+// terminals_test.go — D6's /api/v1/terminals/* family over store.TerminalSessions()'s ts_
+// rows. The file pins the CRUD contract: the create's two derivations (the name from the minted
+// row id, the namespace from the machine's pod), the UNIQUE-name collision the store answers as
+// a 409, the list's ?namespace= filter and 403 rule, the by-id denial, and — mutation (2)'s
+// target — the delete's order: the captured argv assertion is what separates "delete kills the
+// session" from "delete tidies the index". The exec side rides ws_test.go's fakeExecutor: a
+// fake clientset has no SPDY server for the real one to reach, and the URL the factory hands it
+// carries the argv the kill was built from.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// terminalsFixture is the router a terminals test needs: a token-mode authenticator (Owner/
+// Username "tester", the role asked for), a kube.Client over a fake clientset behind
+// ws_test.go's fakeExecutor, a Store so the ts_ rows and the audit rows are readable, and
+// auth.Config.Grants wired over the store's binding rows.
+type terminalsFixture struct {
+	router *Router
+	store  *store.Memory
+	tokens *auth.MemoryTokenStore
+	exec   *fakeExecutor
+	token  string
+}
+
+func newTerminalsFixture(t *testing.T, role auth.Role, objects ...runtime.Object) *terminalsFixture {
+	t.Helper()
+	exec := newFakeExecutor(wsExecScript{})
+	cs := fake.NewSimpleClientset(objects...)
+	client, err := kube.NewWithExecutor(
+		kube.Config{Namespace: kube.DefaultNamespace, API: "https://kube.test:6443"}, cs, exec.executor())
+	if err != nil {
+		t.Fatalf("kube.NewWithExecutor: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("kube.Client.Start: %v", err)
+	}
+	tokens := auth.NewMemoryTokenStore()
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := tokens.Add(raw, auth.TokenRecord{
+		ID: "tok_test", Owner: "tester", Role: role, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	a, err := auth.New(auth.Config{
+		Auth: "token", AuthMetrics: "none", Tokens: tokens, OnAuthError: WriteAuthError,
+	})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	st := store.NewMemory()
+	a.Grants = func(ctx context.Context, sub string) ([]string, error) {
+		grants, err := st.Namespaces().ListForSub(ctx, sub)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, len(grants))
+		for i, g := range grants {
+			out[i] = g.Namespace
+		}
+		return out, nil
+	}
+	router, err := NewRouter(Deps{Auth: a, Kube: client, Store: st})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	return &terminalsFixture{router: router, store: st, tokens: tokens, exec: exec, token: raw}
+}
+
+// seedTerminalGrants writes the caller's namespace grants through the store, the same
+// shape provision_test.go's seed uses.
+func seedTerminalGrants(t *testing.T, st store.Store, sub string, namespaces ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, ns := range namespaces {
+		if err := st.Namespaces().Put(ctx, store.NamespaceGrant{
+			Namespace: ns, Sub: sub, Username: sub,
+		}); err != nil {
+			t.Fatalf("seed grant %s/%s: %v", sub, ns, err)
+		}
+	}
+}
+
+// terminalBody is the wire shape the family answers with — the TerminalSession dto.
+type terminalBody struct {
+	ID         string  `json:"id"`
+	Name       string  `json:"name"`
+	Socket     *string `json:"socket"`
+	Machine    string  `json:"machine"`
+	Namespace  string  `json:"namespace"`
+	Owner      string  `json:"owner"`
+	CreatedAt  string  `json:"createdAt"`
+	LastSeenAt string  `json:"lastSeenAt"`
+}
+
+func decodeTerminal(t *testing.T, rec *httptest.ResponseRecorder) terminalBody {
+	t.Helper()
+	var body terminalBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode terminal body %q: %v", truncate(rec.Body.String()), err)
+	}
+	return body
+}
+
+// createTerminal is the family's common step: register one terminal and return the row.
+func createTerminal(t *testing.T, f *terminalsFixture, body string) terminalBody {
+	t.Helper()
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/terminals", body, f.token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /terminals %s = %d, want 201: %s", body, rec.Code, truncate(rec.Body.String()))
+	}
+	return decodeTerminal(t, rec)
+}
+
+// TestTerminalsCreateDerivesBothFields: only the machine is required; the name derives from
+// the minted row id (wsExecResolve's own convention, so the two minters cannot collide) and
+// the namespace from the machine's pod in the cache.
+func TestTerminalsCreateDerivesBothFields(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0"}`)
+
+	if !strings.HasPrefix(row.ID, "ts_") {
+		t.Errorf("id = %q, want the ts_ shape", row.ID)
+	}
+	if !strings.HasPrefix(row.Name, "term-") || row.Name != "term-"+strings.TrimPrefix(row.ID, "ts_") {
+		t.Errorf("name = %q (id %q), want term-<id suffix>", row.Name, row.ID)
+	}
+	if row.Namespace != kube.DefaultNamespace {
+		t.Errorf("namespace = %q, want the pod's namespace %q", row.Namespace, kube.DefaultNamespace)
+	}
+	if row.Machine != "cmux-dev-0" || row.Owner != "tester" {
+		t.Errorf("row = %+v, want machine cmux-dev-0, owner tester", row)
+	}
+	if row.Socket == nil || *row.Socket != "cmux-tester" {
+		t.Errorf("socket = %v, want cmux-tester", row.Socket)
+	}
+}
+
+// TestTerminalsCreateRequiresMachine: the machine is the one field a create cannot derive.
+func TestTerminalsCreateRequiresMachine(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/terminals", `{"name": "term-x"}`, f.token)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /terminals (no machine) = %d, want 422: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "validation_failed" {
+		t.Errorf("code = %q, want validation_failed", code)
+	}
+	// An unknown machine names no namespace either — the derivation fails the same way.
+	rec = doRequestJSON(f.router, http.MethodPost, "/api/v1/terminals", `{"machine": "ghost-0"}`, f.token)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST /terminals (unknown machine) = %d, want 422: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestTerminalsCreateNameCollision: names are the ts_ table's UNIQUE column; the second write
+// of a taken name is a conflict, both drivers mapping the refusal out of ErrInvalidConfig.
+func TestTerminalsCreateNameCollision(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	first := createTerminal(t, f, `{"machine": "cmux-dev-0", "name": "term-a"}`)
+	if first.Name != "term-a" {
+		t.Fatalf("name = %q, want term-a", first.Name)
+	}
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/terminals",
+		`{"machine": "cmux-dev-0", "name": "term-a"}`, f.token)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("collision POST = %d, want 409: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "conflict" {
+		t.Errorf("code = %q, want conflict", code)
+	}
+}
+
+// TestTerminalsCreateNamespaceGrant: a member registering a terminal is checked against their
+// grant set like the provision create is — the write half of the family's scoping rule.
+func TestTerminalsCreateNamespaceGrant(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "cmux-u-tester")
+
+	// The derived namespace (the pod's, ade-sandbox) is outside the member's grants.
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/terminals", `{"machine": "cmux-dev-0"}`, f.token)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST /terminals (ungranted derived namespace) = %d, want 403: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	// The explicit one is.
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0", "namespace": "cmux-u-tester"}`)
+	if row.Namespace != "cmux-u-tester" {
+		t.Errorf("namespace = %q, want cmux-u-tester", row.Namespace)
+	}
+}
+
+// TestTerminalsReadBack: the list carries the row with §1.4's envelope, the by-id read
+// answers it, and an unknown id is the not_found 404.
+func TestTerminalsReadBack(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	created := createTerminal(t, f, `{"machine": "cmux-dev-0"}`)
+
+	var list struct {
+		Items      []terminalBody `json:"items"`
+		TotalCount int64          `json:"totalCount"`
+		NextCursor *string        `json:"nextCursor"`
+	}
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /terminals = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if list.TotalCount != 1 || len(list.Items) != 1 || list.Items[0].ID != created.ID {
+		t.Errorf("list = %+v, want the one row %s", list, created.ID)
+	}
+
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+created.ID, "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET one = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	one := decodeTerminal(t, rec)
+	if one.ID != created.ID || one.Name != created.Name {
+		t.Errorf("get one = %+v, want the created row", one)
+	}
+
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/ts_ghost", "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("GET unknown = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The namespace filter: the row's own namespace finds it; any other finds nothing.
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals?namespace="+kube.DefaultNamespace, "", f.token)
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode filtered list: %v", err)
+	}
+	if list.TotalCount != 1 {
+		t.Errorf("filtered list total = %d, want 1", list.TotalCount)
+	}
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals?namespace=somewhere-else", "", f.token)
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode filtered list: %v", err)
+	}
+	if list.TotalCount != 0 || len(list.Items) != 0 {
+		t.Errorf("foreign-namespace list = %+v, want empty", list)
+	}
+	// The same parameter on an unscoped caller is a plain filter and answers 200 — the
+	// 403 rule is the member's (the WP101 review's D, restated for this family); the member
+	// fixture below covers that half.
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals?namespace=somewhere-else", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Errorf("admin ?namespace= = %d, want 200 (a plain filter): %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestTerminalsScopedMember: the member rule on both parameter and row — ?namespace= outside
+// the grant set answers 403, and a row in an ungranted namespace answers 404 by id.
+func TestTerminalsScopedMember(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "cmux-u-tester")
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0", "namespace": "cmux-u-tester"}`)
+
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals?namespace=somewhere-else", "", f.token)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("member ?namespace= foreign = %d, want 403: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// A second member without the grant: the row reads as 404 to them, and the delete never
+	// reaches the exec — the by-id denial closes before the kill. The token rides the same
+	// store the fixture's authenticator holds, so the second credential resolves.
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := f.tokens.Add(raw, auth.TokenRecord{
+		ID: "tok_bob", Owner: "bob", Role: auth.RoleMember, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	// The same router serves both credentials; bob's token authenticates as the second member.
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+row.ID, "", raw)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("bob GETs the row = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	before := len(f.exec.execCommands())
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+row.ID, "", raw)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("bob DELETEs the row = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if after := len(f.exec.execCommands()); after != before {
+		t.Errorf("exec dialed %d time(s) for a denied delete, want 0", after-before)
+	}
+	// The owner still sees and may delete it.
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Errorf("owner GET = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestTerminalsDeleteKillsThenRemoves is mutation (2)'s target. The delete execs the kill
+// half of the attach line on the machine — the captured argv is the only observation point —
+// and removes the row. The order matters: the argv assertion is what says the delete kills
+// the session, not that it tidies the index; and the row's absence afterwards says the kill
+// was not the whole story either.
+func TestTerminalsDeleteKillsThenRemoves(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0", "name": "term-kill"}`)
+
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE /terminals/{id} = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The kill argv: tmux -L cmux-tester kill-session -t term-kill, on the machine.
+	commands := f.exec.execCommands()
+	if len(commands) != 1 {
+		t.Fatalf("exec dialed %d time(s), want exactly one", len(commands))
+	}
+	want := []string{"tmux", "-L", "cmux-tester", "kill-session", "-t", "term-kill"}
+	got := commands[0]
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("kill argv = %v, want %v", got, want)
+	}
+
+	// The row is gone — the store answers its ErrNotFound.
+	if _, err := f.store.TerminalSessions().Get(context.Background(), row.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("Get after delete: err = %v, want ErrNotFound", err)
+	}
+
+	// The paper trail: one executed terminals.delete row.
+	events, _, err := f.store.Audit().List(context.Background(), store.AuditQuery{Action: "terminals.delete"})
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	if len(events) != 1 || events[0].Target != row.ID || events[0].DryRun {
+		t.Errorf("audit rows = %+v, want the one executed row for %s", events, row.ID)
+	}
+}
+
+// TestTerminalsDeleteDryRun: the dry-run arm answers the plan and touches nothing — no kill,
+// no removal.
+func TestTerminalsDeleteDryRun(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0"}`)
+
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+row.ID+"?dryRun=true", "", f.token)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-DryRun") != "true" {
+		t.Fatalf("DELETE ?dryRun = %d (X-DryRun %q), want 200 with the header", rec.Code, rec.Header().Get("X-DryRun"))
+	}
+	if len(f.exec.execCommands()) != 0 {
+		t.Errorf("exec dialed %d time(s) for a dry run, want 0", len(f.exec.execCommands()))
+	}
+	if _, err := f.store.TerminalSessions().Get(context.Background(), row.ID); err != nil {
+		t.Errorf("Get after dry run: %v, want the row still present", err)
+	}
+}
+
+// TestTerminalsDeleteScopedKill: the kill lands on the row's own socket even when the deleter
+// is not the owner — an admin deleting someone else's terminal kills on cmux-<owner>.
+func TestTerminalsDeleteScopedKill(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	// The row as an exec session would have written it: the owner's appuser on the socket.
+	if err := f.store.TerminalSessions().Put(context.Background(), store.TerminalSession{
+		Name: "term-bobs", Socket: "cmux-bob", Machine: "cmux-dev-0",
+		Namespace: kube.DefaultNamespace, Owner: "bob",
+	}); err != nil {
+		t.Fatalf("seed terminal: %v", err)
+	}
+	rows, _, err := f.store.TerminalSessions().List(context.Background(), "", 0, "")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list seed: %v (%d rows)", err, len(rows))
+	}
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+rows[0].ID, "", f.token)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("admin DELETEs bob's terminal = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	commands := f.exec.execCommands()
+	if len(commands) != 1 {
+		t.Fatalf("exec dialed %d time(s), want one", len(commands))
+	}
+	want := []string{"tmux", "-L", "cmux-bob", "kill-session", "-t", "term-bobs"}
+	if strings.Join(commands[0], " ") != strings.Join(want, " ") {
+		t.Errorf("kill argv = %v, want %v", commands[0], want)
+	}
+}

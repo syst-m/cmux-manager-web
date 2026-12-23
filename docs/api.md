@@ -371,6 +371,18 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 | 41 | GET | `/api/v1/users/{id}/namespaces` | the user's namespace grants | A | app | v1.1 |
 | 42 | POST | `/api/v1/users/{id}/namespaces` | grant a namespace | A | app | v1.1 |
 | 43 | DELETE | `/api/v1/users/{id}/namespaces/{namespace}` | revoke one namespace grant | A | app | v1.1 |
+| 44 | POST | `/api/v1/sessions/{id}` | provision a machine (M9) | M | app | v1 |
+| 45 | DELETE | `/api/v1/sessions/{id}` | tear a machine down — confirm-gated (M9) | M | app | v1 |
+| 46 | POST | `/api/v1/terminals` | register a terminal session (M10) | M | app | v1 |
+| 47 | GET | `/api/v1/terminals` | list terminal sessions (M10) | M | app | v1 |
+| 48 | GET | `/api/v1/terminals/{id}` | one terminal session (M10) | M | app | v1 |
+| 49 | DELETE | `/api/v1/terminals/{id}` | kill the tmux session, then remove its row (M10) | M | app | v1 |
+
+Rows 44–49 are WP106's — M9's provisioning pair and M10's terminal family (D6's
+`/api/v1/terminals/*`, C5's correction) — appended on the same WP8/WP61/WP101 convention:
+appending does not renumber §3's table or the `x-index-row` back-pointers. The provisioning
+pair sits on the bare session path beside §4's fifteen, the terminal family is the reader M7's
+`ts_` table waited two waves for.
 
 ---
 
@@ -1020,11 +1032,27 @@ translates each into a window change on the exec SPDY stream's terminal-resize c
 in-band escape sequences. Resizes arriving before the exec is established are queued and applied
 at attach; that race makes naive implementations start every session at 80x24 for one frame.
 
-**Lifecycle.** Detach closes the WebSocket; the server tears down the SPDY stream and the shell
-gets SIGHUP — no PTY state persists in v1 (recording/replay is a v2 item,
-[plan](plan.md#5-feature-inventory-and-phasing)). A denied `pods/exec` create closes `4403`
-before any SPDY call; the per-user concurrent limit (§14) closes `4409`. Every attach/detach
-writes the §10 audit row.
+**Lifecycle.** Detach closes the WebSocket; the SPDY stream behind it stays open. M10
+([plan](plan.md#5-feature-inventory-and-phasing)) turned this endpoint from a 1:1 pipe into a
+1:N hub: the session object owns the stream, the shell runs under
+`tmux -L cmux-<appuser> new-session -A -s <name>` (D4/D5, with `history-limit 20000` set
+explicitly — the 2000-line default scrolls away in seconds of a chatty build), and the single
+output pump fans to every attached socket. A closed tab drops one viewer; the session ends only
+when the shell exits or the Kubernetes side dies — an `exit` frame and a `1000` close on every
+remaining socket. A denied `pods/exec` create closes `4403` before any SPDY call; the per-user
+concurrent limit (§14) closes `4409`. Every attach/detach writes the §10 audit row.
+
+**`pid` is the session's id (M10 — the third filed spec edit).** The `exec` frame's `pid` was
+minted per socket — `exec_<hex>` at every attach, a process id in name only. It is now **the
+id of the session's `store.TerminalSessions()` row**: stable for the session's whole life, the
+same across every reconnect and every tab, and the same id `/api/v1/terminals/{id}` addresses
+(WP106 carries this prose; WP105 carried the change it declares). The terminal's metadata —
+name, socket, machine, owner — lives in the store, so `pid` is a durable identity, not a claim
+about a process on the machine.
+
+A consequence the UI owes its users (WP107 writes it on the page, here it is filed): a
+machine paused to zero replicas (§4.7) **kills its tmux sessions** — hibernate takes the pod,
+and the pod takes the server.
 
 **Mobile is read-only in v1**, enforced server-side: for a subject with read-only exec rights
 (OQ-1) the server **drops inbound stdin frames** — binary or text, since keystrokes ride either
@@ -1060,7 +1088,7 @@ drained to hide the other's abuse. Exceeding any limit is 429 `rate_limited` wit
 
 | Surface | Limit (default) | Why this limit |
 |---|---|---|
-| `/ws/exec` concurrent sessions per subject | 2 | Two terminals is generous for two humans; more means a leaked terminal is a leaked fleet |
+| `/ws/exec` concurrent sessions per subject | 2 | Two terminals is generous for two humans; more means a leaked terminal is a leaked fleet. Re-read in M10: the limit counts **sessions**, not sockets — the hub counts session objects, and a socket attaching to a counted session (a second tab on one terminal) consumes nothing; a third session per subject is the 4409 |
 | `/ws/logs` concurrent streams per subject | 4 | Log pages open on phones too; generous but bounded |
 | Metrics proxy queries | 60/min per subject | The allowlist (§11.2) bounds *what*; this bounds *how often* |
 | Local login attempts | 5 per 15min per (username, IP) | Password brute force is the only online attack the local path admits; per-user lockout with audit so one IP cannot lock everyone |

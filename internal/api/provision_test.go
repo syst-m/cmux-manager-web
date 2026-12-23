@@ -1,0 +1,385 @@
+package api
+
+// provision_test.go — M9's API surface: POST /api/v1/sessions/{id} and DELETE
+// /api/v1/sessions/{id}. The file pins the grant/namespace contract both writes share —
+// a member writes only into namespaces their grant set carries (the write counterpart of
+// the list's scoping ruling, and mutation (1)'s target: drop the grant-set check and the
+// namespace-permission case here dies), the conflict probe's scope, the 428 half of the
+// teardown's confirmation gate, and the audit row the executed teardown leaves behind
+// (mutation (3)'s target).
+//
+// The renderer is a fake rather than WP104's machine.go: internal/kube/machine.go is being
+// written concurrently in another worktree and does not exist on this branch, so the tests
+// drive the seam provision.go declares — provisionApplier, overridden here the way kube's
+// defaultExecutorFactory is overridden for the exec tests. On the merged tree the same
+// default resolves the real applier off Deps.Kube.
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/store"
+)
+
+// fakeMachineApplier records every call the handler makes through the seam, so a test can
+// assert what was rendered, ensured and destroyed without a cluster behind it.
+type fakeMachineApplier struct {
+	mu        sync.Mutex
+	ensured   []string
+	applied   []MachineSpec
+	destroyed [][2]string
+}
+
+var _ machineRenderer = (*fakeMachineApplier)(nil)
+
+func (f *fakeMachineApplier) ApplyMachine(_ context.Context, spec MachineSpec) (*appsv1.StatefulSet, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.applied = append(f.applied, spec)
+	return nil, nil
+}
+
+func (f *fakeMachineApplier) EnsureNamespace(_ context.Context, namespace string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.ensured = append(f.ensured, namespace)
+	return nil
+}
+
+func (f *fakeMachineApplier) DestroyMachine(_ context.Context, namespace, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.destroyed = append(f.destroyed, [2]string{namespace, name})
+	return nil
+}
+
+// stubProvisionApplier installs the fake as the seam's resolver for the router and returns
+// it. The restore rides t.Cleanup, so a test that bailed early cannot leave the fake
+// standing for the next one — the hub-hygiene rule WS105 filed, applied to this variable.
+func stubProvisionApplier(t *testing.T) *fakeMachineApplier {
+	t.Helper()
+	saved := provisionApplier
+	fakeApplier := &fakeMachineApplier{}
+	t.Cleanup(func() { provisionApplier = saved })
+	provisionApplier = func(*Router) machineRenderer { return fakeApplier }
+	return fakeApplier
+}
+
+// provisionFixture is the router a provision test needs: a token-mode authenticator (the
+// bearer branch, so the subject carries Owner/Username "tester" and the role the test asks
+// for), a kube.Client over a fake clientset the test seeds pods into, a Store for the
+// audit rows the writes leave, and auth.Config.Grants wired over the store's binding rows —
+// the same closure shape main.go's buildDeps installs.
+type provisionFixture struct {
+	router *Router
+	store  *store.Memory
+	token  string
+}
+
+func newProvisionFixture(t *testing.T, role auth.Role, objects ...runtime.Object) *provisionFixture {
+	t.Helper()
+	cs := fake.NewSimpleClientset(objects...)
+	client, err := kube.NewWithClientset(kube.Config{Namespace: kube.DefaultNamespace}, cs)
+	if err != nil {
+		t.Fatalf("kube.NewWithClientset: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := client.Start(ctx); err != nil {
+		t.Fatalf("kube.Client.Start: %v", err)
+	}
+	tokens := auth.NewMemoryTokenStore()
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := tokens.Add(raw, auth.TokenRecord{
+		ID: "tok_test", Owner: "tester", Role: role, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	a, err := auth.New(auth.Config{
+		Auth: "token", AuthMetrics: "none", Tokens: tokens, OnAuthError: WriteAuthError,
+	})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	st := store.NewMemory()
+	a.Grants = func(ctx context.Context, sub string) ([]string, error) {
+		grants, err := st.Namespaces().ListForSub(ctx, sub)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, len(grants))
+		for i, g := range grants {
+			out[i] = g.Namespace
+		}
+		return out, nil
+	}
+	router, err := NewRouter(Deps{Auth: a, Kube: client, Store: st})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	return &provisionFixture{router: router, store: st, token: raw}
+}
+
+// seedProvisionGrants writes the caller's namespace grants through the store — the same
+// write path login.go's default seed and the grant routes use, applied directly where a test
+// wants grants without a request.
+func seedProvisionGrants(t *testing.T, st store.Store, sub string, namespaces ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, ns := range namespaces {
+		if err := st.Namespaces().Put(ctx, store.NamespaceGrant{
+			Namespace: ns, Sub: sub, Username: sub,
+		}); err != nil {
+			t.Fatalf("seed grant %s/%s: %v", sub, ns, err)
+		}
+	}
+}
+
+// doRequestJSON runs one request through the full handler chain with a JSON body, the way
+// http.Server would. doRequest (router_test.go) sends none, which is why every write test
+// here carries its own.
+func doRequestJSON(router *Router, method, path, body, token string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	var req *http.Request
+	if body == "" {
+		req = httptest.NewRequest(method, path, nil)
+	} else {
+		req = httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// provisionError decodes the §1.3 envelope's two fields a provision assertion reads.
+func provisionError(t *testing.T, rec *httptest.ResponseRecorder) (code, message string) {
+	t.Helper()
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode error body %q: %v", truncate(rec.Body.String()), err)
+	}
+	return body.Error.Code, body.Error.Message
+}
+
+// TestProvisionCreateAppliesTheBundle: a member holding the target namespace provisions into
+// it. The applier must see one EnsureNamespace for it and one ApplyMachine carrying the
+// name, the namespace, the template (defaulting to cmux when the body omits it) and the
+// owner (defaulting to the actor when the body omits it).
+func TestProvisionCreateAppliesTheBundle(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleMember)
+	seedProvisionGrants(t, f.store, "tester", "scratch", kube.DefaultNamespace)
+	applier := stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
+		`{"namespace": "scratch", "template": "orca"}`, f.token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST provision = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if got := applier.ensured; len(got) != 1 || got[0] != "scratch" {
+		t.Errorf("EnsureNamespace calls = %v, want [scratch]", got)
+	}
+	if got := applier.applied; len(got) != 1 {
+		t.Fatalf("ApplyMachine calls = %v, want exactly one", got)
+	} else if want := (MachineSpec{Name: "cmux-wiz-0", Namespace: "scratch", Template: "orca", Owner: "tester"}); got[0] != want {
+		t.Errorf("applied spec = %+v, want %+v", got[0], want)
+	}
+	// A second create omitting template and owner takes both defaults.
+	rec = doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-1",
+		`{"namespace": "scratch"}`, f.token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST provision (bare body) = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if got := applier.applied[len(applier.applied)-1]; got.Template != "cmux" || got.Owner != "tester" || got.Name != "cmux-wiz-1" {
+		t.Errorf("bare-body spec = %+v, want template cmux, owner tester", got)
+	}
+}
+
+// TestProvisionCreateRejectsUngrantedNamespace is mutation (1)'s target: the create into a
+// namespace the caller's grant set does not carry answers 403 — the write counterpart of
+// WP101's list-scoping ruling. Drop the grant-set check from the handler and this case is
+// the one that dies.
+func TestProvisionCreateRejectsUngrantedNamespace(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleMember)
+	// The member holds only their own default namespace; "scratch" is someone else's.
+	seedProvisionGrants(t, f.store, "tester", "cmux-u-tester")
+	stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
+		`{"namespace": "scratch"}`, f.token)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("POST provision into an ungranted namespace = %d, want 403: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "forbidden" {
+		t.Errorf("code = %q, want forbidden", code)
+	}
+}
+
+// TestProvisionCreateValidatesTheBody: the namespace is required, the template is one of
+// the D8 pair, and the name must be a DNS label.
+func TestProvisionCreateValidatesTheBody(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleAdmin)
+	seedProvisionGrants(t, f.store, "tester", "scratch")
+	stubProvisionApplier(t)
+
+	for _, tc := range []struct{ name, path, body string }{
+		{"no namespace", "/api/v1/sessions/cmux-wiz-0", `{"template": "cmux"}`},
+		{"bad template", "/api/v1/sessions/cmux-wiz-0", `{"namespace": "scratch", "template": "zorb"}`},
+		// A name outside the DNS-label grammar. (An *empty* one never reaches the handler:
+		// the gate's route lookup answers not_found for "/api/v1/sessions/", so the case
+		// is spelled with a non-empty value the handler can reject.)
+		{"undns name", "/api/v1/sessions/UPPER", `{"namespace": "scratch"}`},
+	} {
+		rec := doRequestJSON(f.router, http.MethodPost, tc.path, tc.body, f.token)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s = %d, want 422: %s", tc.name, rec.Code, truncate(rec.Body.String()))
+			continue
+		}
+		if code, _ := provisionError(t, rec); code != "validation_failed" {
+			t.Errorf("%s: code = %q, want validation_failed", tc.name, code)
+		}
+	}
+}
+
+// TestProvisionCreateConflicts: a create for a name the cache already holds, inside the
+// caller's scope, is a 409 — the create is idempotent at the URL, not at the cluster. The
+// conflict probe is scoped like the grant check: an admin (unscoped) sees the conflict; a
+// member holding only their own namespace does not, and gets the create.
+func TestProvisionCreateConflicts(t *testing.T) {
+	pod := wsPod("cmux-dev-0") // default namespace; the member below scopes it away.
+	f := newProvisionFixture(t, auth.RoleAdmin, pod)
+	seedProvisionGrants(t, f.store, "tester", "scratch")
+	applier := stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-dev-0",
+		`{"namespace": "scratch"}`, f.token)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST provision over an existing session (admin) = %d, want 409: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "conflict" {
+		t.Errorf("code = %q, want conflict", code)
+	}
+	if len(applier.applied) != 0 {
+		t.Errorf("applied = %v, want none — the conflict answers before the render", applier.applied)
+	}
+}
+
+// TestProvisionDeleteGateAndTrail: the teardown is OQ-3's flagged half — a bare DELETE
+// answers 428 dry_run_required, the plan rides in details.plan, and only the ?confirm=true
+// replay destroys. The audit assertion is mutation (3)'s target: the executed teardown must
+// stage a `sessions.delete` row (the generic wrapper's row would be named "sessions", the
+// path minus its parameter — so the filter the row must survive is exact).
+func TestProvisionDeleteGateAndTrail(t *testing.T) {
+	pod := wsPod("cmux-wiz-1")
+	f := newProvisionFixture(t, auth.RoleAdmin, pod)
+	stubProvisionApplier(t)
+
+	// The dry run answers the plan and destroys nothing.
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-wiz-1?dryRun=true", "", f.token)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-DryRun") != "true" {
+		t.Fatalf("DELETE ?dryRun = %d (X-DryRun %q), want 200 with the header", rec.Code, rec.Header().Get("X-DryRun"))
+	}
+
+	// A bare DELETE answers 428 and still destroys nothing.
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-wiz-1", "", f.token)
+	if rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("bare DELETE = %d, want 428: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "dry_run_required" {
+		t.Errorf("code = %q, want dry_run_required", code)
+	}
+
+	// The confirmed replay destroys the machine.
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-wiz-1?confirm=true", "", f.token)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE ?confirm = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The audit trail: one executed row, one dry-run row, and nothing before the gate.
+	events, _, err := f.store.Audit().List(context.Background(), store.AuditQuery{Action: "sessions.delete"})
+	if err != nil {
+		t.Fatalf("audit list: %v", err)
+	}
+	executed, dry := 0, 0
+	for _, ev := range events {
+		if ev.Action != "sessions.delete" {
+			t.Errorf("audit row action = %q, want sessions.delete", ev.Action)
+			continue
+		}
+		if ev.DryRun {
+			dry++
+		} else {
+			executed++
+			if ev.Result != "ok" || ev.Target != "cmux-wiz-1" {
+				t.Errorf("executed row = result %q target %q, want ok/cmux-wiz-1", ev.Result, ev.Target)
+			}
+		}
+	}
+	if executed != 1 || dry != 1 {
+		t.Errorf("audit rows: %d executed, %d dry-run, want 1 and 1", executed, dry)
+	}
+}
+
+// TestProvisionDeleteScopedMember: the {id} resolves through the shared spine, so a member
+// whose grant set does not name the pod's namespace gets the by-id denial — 404, not 403 —
+// and the teardown never reaches the applier.
+func TestProvisionDeleteScopedMember(t *testing.T) {
+	pod := wsPod("cmux-dev-0") // lives in ade-sandbox.
+	f := newProvisionFixture(t, auth.RoleMember, pod)
+	seedProvisionGrants(t, f.store, "tester", "cmux-u-tester") // not ade-sandbox.
+	applier := stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-dev-0", "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("scoped member DELETE = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if len(applier.destroyed) != 0 {
+		t.Errorf("destroyed = %v, want none", applier.destroyed)
+	}
+
+	// The same member holding the namespace gets the gate instead.
+	seedProvisionGrants(t, f.store, "tester", kube.DefaultNamespace)
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-dev-0", "", f.token)
+	if rec.Code != http.StatusPreconditionRequired {
+		t.Fatalf("granted member DELETE = %d, want 428: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestProvisionWithoutApplier: the route declares itself and the WP104 package has not
+// merged — an unwired seam answers 501 like every other unwired dependency. This is also
+// the state the branch ships in until machine.go lands: the default resolver's type
+// assertion against the real *kube.Client is simply false today.
+func TestProvisionWithoutApplier(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-new-0",
+		`{"namespace": "scratch"}`, f.token)
+	if rec.Code != http.StatusNotImplemented {
+		t.Errorf("POST provision (no seam) = %d, want 501: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-dev-0", "", f.token)
+	if rec.Code != http.StatusNotImplemented {
+		t.Errorf("DELETE provision (no seam) = %d, want 501: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}

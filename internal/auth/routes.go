@@ -51,11 +51,13 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: the 52 paths api/openapi.yaml declares, the SPA shell trio
+// Default returns the v1 table: the 54 paths api/openapi.yaml declares, the SPA shell trio
 // (`/`, `/assets/*`, `/api/openapi.yaml`) among them — WP40 declared all three after the spec
 // covered only the 46 API paths and the table carried three routes the spec did not describe. WP101
-// took the table 50 → 52 paths with M8's three tenancy routes (index rows 41–43); the row count
-// overall (52 → 55) is what internal/api's Register check and router test assert.
+// took the table 50 → 52 paths with M8's three tenancy routes (index rows 41–43); WP106 took it
+// 52 → 54 with the M9 provisioning pair and M10's four-row terminal family (index rows 44–49);
+// the row count overall (61 after WP106, up from 55) is what internal/api's Register check and
+// router test assert.
 //
 // The group assignment follows api.md §2.1's table with one documented addition: /login and
 // /login/callback exist in the spec and in the OIDC flow (§2.2) but in none of the table's rows.
@@ -124,6 +126,9 @@ func Default() Table {
 		{Method: http.MethodPut, Path: "/api/v1/sessions/{id}/keys/authorized", Group: GroupApp, Role: RoleMember},
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/keys/host:regenerate", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/secrets/{key}:reveal", Group: GroupApp, Role: RoleAdmin},
+		// --- app: M9 provisioning (WP106) — the pair on the bare session path, index rows 44–45 ----
+		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodDelete, Path: "/api/v1/sessions/{id}", Group: GroupApp, Role: RoleMember},
 
 		// --- app: config -------------------------------------------------------------------
 		{Method: http.MethodGet, Path: "/api/v1/config/env", Group: GroupApp, Role: RoleReadOnly},
@@ -149,6 +154,13 @@ func Default() Table {
 		{Method: http.MethodGet, Path: "/api/v1/users/{id}/namespaces", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodPost, Path: "/api/v1/users/{id}/namespaces", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodDelete, Path: "/api/v1/users/{id}/namespaces/{namespace}", Group: GroupApp, Role: RoleAdmin},
+
+		// --- app: M10 the terminal index (WP106) — D6's /api/v1/terminals/*, index rows 46–49 -----
+		{Method: http.MethodPost, Path: "/api/v1/terminals", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodGet, Path: "/api/v1/terminals", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodGet, Path: "/api/v1/terminals/{id}", Group: GroupApp, Role: RoleMember},
+		{Method: http.MethodDelete, Path: "/api/v1/terminals/{id}", Group: GroupApp, Role: RoleMember},
+
 		{Method: http.MethodGet, Path: "/api/v1/audit", Group: GroupApp, Role: RoleAdmin},
 
 		// --- app: Prometheus proxy (api.md §11) --------------------------------------------

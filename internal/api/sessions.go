@@ -1481,8 +1481,9 @@ func derefString(s *string) string {
 }
 
 // writeGate is §1.7's write contract in one place, shared by every write that honours ?dryRun — the
-// five session actions and the two config PUTs in this file, and (WP40) the three lease writes in
-// leases.go and the two token writes in users.go. Three branches:
+// five session actions and the two config PUTs in this file, (WP40) the three lease writes in
+// leases.go and the two token writes in users.go, and (WP106) the provisioning pair in provision.go
+// and the terminal writes in terminals.go. Three branches:
 //
 //   - ?dryRun=true → answer the plan as a dto.DryRunResponse through response.go's writeDryRun, so
 //     X-DryRun: true rides and no ETag is minted for a body that describes work not done, and audit
