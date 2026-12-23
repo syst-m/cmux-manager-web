@@ -693,6 +693,22 @@ data:
     lease:
       dir:  /var/lib/cmxweb/leases     # v1.1
       ttl:  12h
+
+    db:
+      # The store's `db:` block (M7, WP97). The value is `memory` TODAY on purpose: store.Open's
+      # postgres branch lands in WP96, and until it does, anything but memory makes Open() fail at
+      # startup and the pod crash-loops. Flipping this one line to `postgres` IS the rollback lever
+      # the M7 row always claimed — before WP97 the key did not exist at all and the deployed
+      # binary could not select a driver.
+      driver:      memory
+      # The DSN arrives by PATH, not as a literal: this template is committed to git and reproduced
+      # verbatim in docs/deployment.md §6.3, and the Postgres DSN carries a password. Same shape as
+      # auth.oidc.client_secret_file — the path is config, the value is a Secret (§8.2: "secrets
+      # are referenced by path, never by env") — filled by the `cmux-manager-web-pg-app` Secret
+      # cnpg generates for the Cluster in 50-store.yaml. The volume that carries it is not mounted
+      # yet; cmd/cmxweb tolerates the unreadable path while driver is memory (the DSN is inert),
+      # and hard-fails on it the moment driver is postgres.
+      url_file:    /etc/cmxweb/db/dsn
 ---
 # freeidp-ca — the freeidp CA, mounted at /etc/cmxweb/freeidp for OIDC discovery and TLS
 # verification. Public material, deliberately NOT folded into cmux-manager-web-auth: mixing it
@@ -788,6 +804,15 @@ startup. Where a specific key **is** stated it wins its own field and `cache` fi
 where all three are absent the collector's own defaults — the 15s/60s pair — stand. The rule is
 documented twice on purpose: here, and in `prometheusConfig`'s docblock in `cmd/cmxweb/config.go`
 (`TestPrometheusCacheSetsBothTTLs` pins all four shapes).
+
+**The `db:` block is M7's config half (WP97).** It gives the deployed binary a way to select its
+store: `driver` takes `memory | postgres` (store's closed value set; `cmd/cmxweb` validates it at
+parse time), and the DSN arrives via `url_file` — a path, the same shape `client_secret_file`
+uses — so the password lives in the `cmux-manager-web-pg-app` Secret cnpg generates and never in
+this ConfigMap or in this document. The value ships as `memory` on purpose: `store.Open()`'s
+postgres branch lands in WP96, and a config selecting postgres before it does crash-loops the pod
+on `ErrUnsupportedDriver`. Flipping the one line is the rollback lever — the line the M7 row
+always described, which until WP97 had no key to live in.
 
 ### 6.4 Deployment
 
@@ -1478,17 +1503,21 @@ Env names are `CMXW_` + the upper-snake path of the key, with `_` replacing `.`:
 | `prometheus.base_url` | `CMXW_PROMETHEUS_BASE_URL` |
 | `log.level` | `CMXW_LOG_LEVEL` |
 | `lease.ttl` | `CMXW_LEASE_TTL` |
+| `db.driver` | `CMXW_DB_DRIVER` |
+| `db.url_file` | `CMXW_DB_URL_FILE` |
 
 A list-valued key (`auth.trusted_proxies`) takes its env form as the comma-separated list:
-`CMXW_AUTH_TRUSTED_PROXIES="10.10.111.128/25,192.0.2.0/24"`.
+`CMXW_AUTH_TRUSTED_PROXIES="10.10.111.128/25,192.0.2.0/24"`. A credential-bearing key names its
+*path* in env, never its value: `CMXW_DB_URL_FILE` sets the path to the DSN file, and there is no
+`CMXW_DB_URL` — §8.2's rule ("secrets are referenced by path, never by env") applied at this layer.
 
 ### 8.2 Which key lives where
 
 | Key | Home | Why there |
 |---|---|---|
-| `listen.*`, `log.level`, `log.format`, `prometheus.*`, `lease.ttl` | ConfigMap `cmux-manager-web-config` | Operator-editable, not sensitive, benefits from `kubectl edit` |
+| `listen.*`, `log.level`, `log.format`, `prometheus.*`, `lease.ttl`, `db.driver` | ConfigMap `cmux-manager-web-config` | Operator-editable, not sensitive, benefits from `kubectl edit` |
 | `auth.oidc.issuer`, `auth.oidc.client_id`, `auth.oidc.scopes`, `auth.local_enabled` | ConfigMap | Public configuration. The issuer must be the IP form `https://10.10.111.140` |
-| `auth.oidc.client_secret_file` | ConfigMap (a *path*) | The path is config; the value is a Secret |
+| `auth.oidc.client_secret_file`, `db.url_file` | ConfigMap (a *path*) | The path is config; the value is a Secret |
 | `admin-username`, `admin-password`, `oidc-client-secret`, `admin-token` | Secret `cmux-manager-web-auth` | Credentials |
 | `freeidp-ca.pem` | ConfigMap `freeidp-ca` | Public material; shared with anything else that talks to freeidp |
 | `kube.token`, `kube.ca.crt` | Projected volume | Per-pod, 1-hour bound (§1.4) |

@@ -91,6 +91,22 @@ data:
     lease:
       dir:  /var/lib/cmxweb/leases     # v1.1
       ttl:  12h
+
+    db:
+      # The store's `db:` block (M7, WP97). The value is `memory` TODAY on purpose: store.Open's
+      # postgres branch lands in WP96, and until it does, anything but memory makes Open() fail at
+      # startup and the pod crash-loops. Flipping this one line to `postgres` IS the rollback lever
+      # the M7 row always claimed — before WP97 the key did not exist at all and the deployed
+      # binary could not select a driver.
+      driver:      memory
+      # The DSN arrives by PATH, not as a literal: this template is committed to git and reproduced
+      # verbatim in docs/deployment.md §6.3, and the Postgres DSN carries a password. Same shape as
+      # auth.oidc.client_secret_file — the path is config, the value is a Secret (§8.2: "secrets
+      # are referenced by path, never by env") — filled by the `cmux-manager-web-pg-app` Secret
+      # cnpg generates for the Cluster in 50-store.yaml. The volume that carries it is not mounted
+      # yet; cmd/cmxweb tolerates the unreadable path while driver is memory (the DSN is inert),
+      # and hard-fails on it the moment driver is postgres.
+      url_file:    /etc/cmxweb/db/dsn
 ---
 # freeidp-ca — the freeidp CA, mounted at /etc/cmxweb/freeidp for OIDC discovery and TLS
 # verification. Public material, deliberately NOT folded into cmux-manager-web-auth: mixing it

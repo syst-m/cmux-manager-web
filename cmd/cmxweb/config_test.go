@@ -18,10 +18,18 @@ package main
 // fix turned an unreadable CA bundle into a hard error and broke every off-pod run, not because the
 // error was wrong but because a pod-only path had been baked into defaultConfig(), so a laptop inherited
 // a path nobody had configured and failed to start on it.
+//
+// WP97 added the `db:` block to the same surface, and the same doctrine grades it: the block is the
+// difference between a deployed binary that can select its store and one that cannot, so the rows
+// at the bottom of this file pin the mapping (driver, url, url_file, pool_size all land), the
+// parse-time error policy (a bad driver is an error naming the value), and the one direction the
+// `client_secret_*` pair points the other way — an unreadable url_file is fatal only under a
+// driver that needs the DSN, because the template names the path before the mount exists.
 
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -32,6 +40,7 @@ import (
 
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/collector"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // testLogger is the sink the config tests hand authConfig: it takes a *slog.Logger and logs nothing that
@@ -331,5 +340,111 @@ func TestPrometheusCacheSetsBothTTLs(t *testing.T) {
 	if n.InstantTTL != 15*time.Second || n.RangeTTL != 60*time.Second {
 		t.Errorf("unset cache key normalises to %v/%v, want data-flow.md §5's 15s/60s",
 			n.InstantTTL, n.RangeTTL)
+	}
+}
+
+// TestDBBlockSelectsTheDriver is WP97's config half. Before the package the `db:` section did not
+// exist — storeConfig() hardcoded DriverMemory and ignored its receiver — so every row below is a
+// key that had no home in the parsed surface until now:
+//
+//   - The first arm is the package's proof: `db.driver: memory` with `db.url` set produces a
+//     store.Config carrying that URL. The parse works, it does not merely compile.
+//   - url_file is the form the manifest actually carries (a path, the client_secret pair's shape):
+//     the file's content becomes URL, trimmed of the file-artifact newline, and it outranks `url`
+//     exactly as client_secret_file outranks client_secret_env.
+//   - A driver outside store's value set is a parse-time error naming the value — the
+//     parseDuration doctrine applied to the block, not deferred to store.Open.
+//   - An unreadable url_file is fatal only under postgres, where the DSN is required; under memory
+//     it degrades to "no DSN stated". That asymmetry is the merge-day guarantee: the template
+//     names /etc/cmxweb/db/dsn while the volume that carries it lands with the postgres flip.
+//   - pool_size lands as the int; a non-integer names itself.
+//   - And defaultConfig names memory — the committed manifest's value — with no DSN and no pool
+//     size, so an off-pod run keeps the pre-WP97 behaviour exactly.
+func TestDBBlockSelectsTheDriver(t *testing.T) {
+	dir := t.TempDir()
+	const dsn = "postgres://cmxweb@cmux-manager-web-pg-rw:5432/cmxweb"
+	dsnFile := filepath.Join(dir, "dsn")
+	// A file artifact ends in a newline as a file artifact; the trailing newline must not ride
+	// into the DSN.
+	if err := os.WriteFile(dsnFile, []byte(dsn+"\n"), 0o600); err != nil {
+		t.Fatalf("write dsn file: %v", err)
+	}
+	missingFile := filepath.Join(dir, "not-mounted")
+
+	load := func(body string) config {
+		t.Helper()
+		file := filepath.Join(dir, "config.yaml")
+		if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+			t.Fatalf("write config file: %v", err)
+		}
+		cfg, err := loadFile(file)
+		if err != nil {
+			t.Fatalf("loadFile: %v", err)
+		}
+		return cfg
+	}
+	mapDB := func(c config) store.Config {
+		t.Helper()
+		got, err := c.storeConfig(testLogger())
+		if err != nil {
+			t.Fatalf("storeConfig: %v", err)
+		}
+		return got
+	}
+
+	// The arm the brief asked for: memory driver + db.url set → the URL is carried.
+	got := mapDB(load(fmt.Sprintf("db:\n  driver: memory\n  url: %s\n", dsn)))
+	if got.Driver != store.DriverMemory {
+		t.Errorf("storeConfig().Driver = %q, want memory", got.Driver)
+	}
+	if got.URL != dsn {
+		t.Errorf("storeConfig().URL = %q, want the stated DSN — a key with no reader is the "+
+			"pre-WP97 defect returning", got.URL)
+	}
+
+	// url_file: the content lands, trimmed.
+	got = mapDB(load(fmt.Sprintf("db:\n  url_file: %s\n", dsnFile)))
+	if got.URL != dsn {
+		t.Errorf("storeConfig().URL = %q, want the file's DSN without the file's newline", got.URL)
+	}
+
+	// Precedence: url_file outranks url, the client_secret pair's rule.
+	got = mapDB(load(fmt.Sprintf("db:\n  url_file: %s\n  url: postgres://other:5432/other\n", dsnFile)))
+	if got.URL != dsn {
+		t.Errorf("storeConfig().URL = %q, want the file's DSN — url_file outranks url", got.URL)
+	}
+
+	// A bad driver is an error naming the value.
+	if _, err := load("db:\n  driver: mysqld\n").storeConfig(testLogger()); err == nil ||
+		!strings.Contains(err.Error(), "mysqld") {
+		t.Errorf("storeConfig with driver mysqld = %v, want an error naming %q", err, "mysqld")
+	}
+
+	// An unreadable url_file: hard under postgres (the DSN is required and the error must name
+	// db.url_file), tolerated under memory (the DSN is inert and the mount does not exist yet).
+	if _, err := load(fmt.Sprintf("db:\n  driver: postgres\n  url_file: %s\n", missingFile)).
+		storeConfig(testLogger()); err == nil || !strings.Contains(err.Error(), missingFile) {
+		t.Errorf("storeConfig: postgres + missing url_file = %v, want an error naming %s", err, missingFile)
+	}
+	got = mapDB(load(fmt.Sprintf("db:\n  url_file: %s\n", missingFile)))
+	if got.URL != "" {
+		t.Errorf("memory + missing url_file carried URL %q, want it tolerated as no DSN", got.URL)
+	}
+
+	// pool_size lands as the int; a non-integer names itself.
+	if got := mapDB(load("db:\n  pool_size: 20\n")); got.PoolSize != 20 {
+		t.Errorf("storeConfig().PoolSize = %d, want 20", got.PoolSize)
+	}
+	if _, err := load("db:\n  pool_size: 20x\n").storeConfig(testLogger()); err == nil ||
+		!strings.Contains(err.Error(), "20x") {
+		t.Errorf("storeConfig with pool_size 20x = %v, want an error naming %q", err, "20x")
+	}
+
+	// The default: the committed manifest's value, memory, with no DSN and no pool size. This is
+	// the pre-WP97 behaviour the e2e harness and every off-pod run still execute.
+	def := mapDB(defaultConfig())
+	if def.Driver != store.DriverMemory || def.URL != "" || def.PoolSize != 0 {
+		t.Errorf("defaultConfig().storeConfig() = %q/%q/%d, want memory/\"\"/0",
+			def.Driver, def.URL, def.PoolSize)
 	}
 }
