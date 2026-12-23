@@ -51,7 +51,7 @@ func TestExecHubTwoSocketsSeeTheSameOutput(t *testing.T) {
 	}
 
 	// The shell prints once, after both sockets are attached. The fan must deliver it to both.
-	close(hold)
+	fixture.releaseScript()
 
 	messageType, body := wsRead(t, first)
 	if messageType != websocket.BinaryMessage || string(body) != "bytes for every viewer\r\n" {
@@ -124,7 +124,7 @@ func TestExecHubPidIsTheTerminalSessionRowId(t *testing.T) {
 	}
 
 	// And the rejoined session is the same running terminal: it prints, and the second socket sees it.
-	close(hold)
+	fixture.releaseScript()
 	messageType, body := wsRead(t, second)
 	if messageType != websocket.BinaryMessage || string(body) != "hello\r\n" {
 		t.Errorf("output after reconnect = (%d, %q), want binary %q", messageType, body, "hello\r\n")

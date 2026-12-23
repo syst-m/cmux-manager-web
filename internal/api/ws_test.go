@@ -62,6 +62,19 @@ type wsFixture struct {
 	// there by hand; see the note on socket for why the tests bypass the middleware chain.
 	subject auth.Subject
 	exec    *fakeExecutor
+	// holdOnce guards the one release of the script's hold channel. A test releases it at the
+	// point it wants the shell to run; the fixture's cleanup releases it when a test bailed out
+	// early — a t.Fatalf before the release would otherwise leave the fake stuck at the gate and
+	// its session standing in the package-global hub for every later test to resolve into. The
+	// Once makes the double release (test body, then cleanup) harmless.
+	holdOnce sync.Once
+}
+
+// releaseScript releases the script's hold gate so the fake executor may finish.
+func (f *wsFixture) releaseScript() {
+	if f.exec.script.hold != nil {
+		f.holdOnce.Do(func() { close(f.exec.script.hold) })
+	}
 }
 
 // wsExecScript is what the fake pods/exec stream does: what it prints, what it returns, and the gate
@@ -117,16 +130,10 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 
 	// M10: exec sessions outlive the sockets attached to them — the whole point of the hub — so a
 	// test that ends without its shell exiting leaves its streams and their §14 slots standing in
-	// the package-global hub for every later test to resolve. Close whatever is still open so the
-	// registry is empty again when the next test starts. Close waits for the stream's executor to
-	// finish, and a held fake stays held until a goroutine releases it, hence the goroutine.
-	t.Cleanup(func() {
-		for _, sess := range wsExecHub.snapshot() {
-			go func(s *execSession) { _ = s.stream.Close() }(sess)
-		}
-	})
-
-	return &wsFixture{
+	// the package-global hub for every later test to resolve into. Release the script gate, close
+	// whatever is still open, and wait for the pumps to unwind so the next test starts from an
+	// empty registry.
+	fixture := &wsFixture{
 		router:  router,
 		store:   memStore,
 		client:  cs,
@@ -134,6 +141,18 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 		subject: auth.Subject{ID: "tok_test", Username: "tester", Role: role, Credential: auth.KindToken},
 		exec:    exec,
 	}
+	t.Cleanup(func() {
+		fixture.releaseScript()
+		for _, sess := range wsExecHub.snapshot() {
+			go func(s *execSession) { _ = s.stream.Close() }(sess)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for len(wsExecHub.snapshot()) > 0 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+
+	return fixture
 }
 
 // socket dials one route's handler directly and returns the client socket, with the fixture's subject in
@@ -498,7 +517,7 @@ func TestWSExecAttachResizeAndExit(t *testing.T) {
 	}
 
 	// The shell prints and exits.
-	close(hold)
+	fixture.releaseScript()
 
 	messageType, body := wsRead(t, conn)
 	if messageType != websocket.BinaryMessage {
@@ -671,7 +690,7 @@ func TestWSExecPerSubjectLimit(t *testing.T) {
 	if code := wsCloseError(t, fourth); code != wsCloseStreamLimit {
 		t.Errorf("a third session closed with %d, want %d (§14's per-user stream limit)", code, wsCloseStreamLimit)
 	}
-	close(hold)
+	fixture.releaseScript()
 }
 
 // TestWSExecReconnectKeepsOutputAndPid is M10's reconnect protocol over one session's life: the tab
@@ -715,7 +734,7 @@ func TestWSExecReconnectKeepsOutputAndPid(t *testing.T) {
 	}
 
 	// The shell prints; the rejoined socket receives the session's bytes.
-	close(hold)
+	fixture.releaseScript()
 	messageType, body := wsRead(t, second)
 	if messageType != websocket.BinaryMessage || string(body) != "hello again after the reconnect\r\n" {
 		t.Errorf("output after reconnect = (%d, %q), want binary %q",
