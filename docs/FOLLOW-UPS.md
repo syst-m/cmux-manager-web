@@ -1477,6 +1477,59 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F78 — `make lint` runs exactly one script's test suite, so a green lint says nothing about the other shell scripts
+
+**Status: Open**, filed by the reviewer of WP94's branch (2026-12-23) while reviewing the F77 fix —
+found while reviewing a diff, which is where the register's entries keep coming from lately.
+
+`Makefile:265`'s `scripts-test:` is one line: `python3 scripts/test_gen_licenses.py`. It is the
+test suite for `scripts/gen-licenses.py` alone — WP92 added it as F70's residue (b), and its
+docblock says so — and it is the only script in `scripts/` with any automated coverage. Nothing in
+`make lint` executes or even parses `scripts/kaniko-build.sh`, `scripts/render-manifests.py`,
+`scripts/check-openapi.py`, `scripts/check-dashboards.py`, `scripts/palette-check.sh` or
+`scripts/palette-search.mjs`; those six are graded only by whatever a package happens to run by
+hand.
+
+The consequence is concrete rather than theoretical: the F77 fix added a guard to
+`kaniko-build.sh`, and the only evidence that guard works is a manual mutation test an agent ran
+and reported. `make -s lint` exiting 0 on that branch carries no information about the change it
+is gating — which is the exact doctrine this repo already applies to `licenses-check` and
+`coverage-check` (*"a check nobody fails is a check nobody runs"*) and applies to its own scripts
+only for one of seven.
+
+**Fix shape.** Extend `scripts-test:` — or add a sibling `shell-test:` joined to the `lint:`
+umbrella the way `scripts-test:` is — with cases that run `kaniko-build.sh` against a stub
+`kubectl` on `PATH` and assert, per case: empty `NODE` → exit 1 and the `FAIL:` line on stderr;
+`NODE` set to a node name → exit 0 and a rendered `nodeName: <node>` line in the submitted
+manifest. The stub-kubectl harness is the work, not the assertions; it is also reusable for the
+other five scripts, which is why this is a package and not a two-line edit.
+
+### F79 — `push-local` still gives no diagnostics for a *wrong* node, which is the symptom F77's title names
+
+**Status: Open**, filed by the reviewer of WP94's branch (2026-12-23). Deliberately not folded
+into the fix it came from: verifying it needs a *failing* `kubectl wait`, which cannot be staged
+without a real 15-minute build, and an unverified line does not belong in a branch that has just
+been reviewed.
+
+F77's fix cures the **empty**-derivation case in about a second. A *wrong non-empty* node — an
+operator passing `NODE=um760-1` today, or a future `$(shell)` that resolves to a node the PVC is
+not attached to — still produces exactly the original symptom: `kubectl wait` times out after 900s,
+the pod sits in `ContainerCreating`, and there is no build log and no event in the output, because
+`Makefile:168`'s `kubectl wait` prints nothing on failure and the target never asks for events. The
+`FailedAttachVolume` event that names the cause is on the pod and unreachable from the recipe.
+
+**Fix shape.** In `push-local`, make the wait non-fatal and print events before exiting:
+
+```make
+kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s \
+    || { kubectl -n ade-sandbox get events --sort-by=.lastTimestamp | tail -20; exit 1; }; \
+```
+
+The `|| { …; exit 1; }` is required because the recipe runs under `set -eu`, so a bare `;` after a
+failing `wait` exits before anything else runs. Scope note: this is a diagnostics improvement to a
+target that already fails loudly, not a correctness fix, which is why it is filed rather than
+absorbed — and why it should ride with the next `Makefile` package rather than justify one alone.
+
 ### F77 — `make push-local` pins the kaniko pod to a node the context PVC has left, and the only symptom is a 900-second timeout with no build log
 
 **Status: Open**, filed by the orchestrator (wave 38) while cutting v0.1.6, and shipped *around*
@@ -1490,12 +1543,32 @@ strength of a failure can be wrong about the failure, and this one had been wron
 NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce and only attached there
 ```
 
-and `scripts/kaniko-build.sh:41` repeats it as `NODE="${NODE:-um760-1}"`. **The stale value exists
-twice** — once in the Makefile that passes it, once in the script that defaults it — so fixing the
-Makefile alone leaves the second copy standing, and a package that owns only the Makefile would
-ship a half-fix. `scripts/kaniko-build.sh:90` puts the value on the pod as `nodeName: ${NODE}`, and
+and `scripts/kaniko-build.sh:41` repeats it as `NODE="${NODE:-um760-1}"`, so fixing the Makefile
+alone leaves the script's copy standing, and a package that owns only the Makefile would ship a
+half-fix. `scripts/kaniko-build.sh:90` puts the value on the pod as `nodeName: ${NODE}`, and
 `:128`/`:130` mount the same claim twice (`src` at `/workspace/src` readOnly, `cache` at `/cache`
 subPath `kaniko-cache`) off `workspace-cmux-dev-0`.
+
+**The census, re-derived — three counts, all three wrong in a different direction.** This entry
+first said the value existed *twice*. The reviewer of the fix counted *four*. `grep -rn um760-1`
+over the tree, excluding this entry's own quotation of the line, returns **six files / nine
+occurrences** — and the three counts differ because each was scoped to what its author thought the
+finding covered. Only two of the nine are the live value; the rest are quotes, records, and a
+fixture, and conflating them is how a count decays into a claim:
+
+| Site | What it is | Owed a change? |
+|---|---|---|
+| `Makefile:64` | **live** — the value make passes to the script | yes — fixed by WP94 |
+| `scripts/kaniko-build.sh:41` | **live** — the script's own default | yes — fixed by WP94 |
+| `docs/deployment.md:1437` | a fenced excerpt of `kaniko-build.sh`'s header | yes, and it goes stale the moment WP94 merges. `doc-copies-check` grades `deploy/plain-yaml/**` → docs and nothing else, so a script→doc excerpt is invisible to the gate and lint stays green over it |
+| `deploy/kaniko-job.yaml:41` (+ its comment at `:18`) | a WP25-era manifest named `cmxweb-kaniko-v0.1.0`, not referenced by kustomize | yes — an annotation pointing at the derivation is enough; the file is a rendered artefact of a superseded tag |
+| `docs/deploy-log.md:35` | historical record: "built by … `nodeName: um760-1`" for the v0.1.0 build | **no** — correct as written, and editing a record to match a later fix is how a log stops being a log |
+| `docs/deployment.md:1788` | historical prose ("`cmux-dev-0` was on `um760-1`, `orca-dev-0` on `k8s-ctrl`") | **no** — same reason |
+| `e2e/fixtures/kube.json:114`, `:177` | two fixture pods' `nodeName` | not this value at all — a fixture string the UI displays. Changing it is an e2e-scope edit and belongs to whichever package owns `e2e/fixtures/` |
+
+So the fix WP94 shipped covers the two sites that matter, and the two doc/manifest copies are
+deliberately left to the next package that touches those files rather than folded into a
+Makefile-and-script diff — the same reasoning this entry applied to F76's docblock.
 
 That PVC is `ReadWriteOnce` (measured: `kubectl -n ade-sandbox get pvc workspace-cmux-dev-0 -o
 jsonpath='{.spec.accessModes}'` → `["ReadWriteOnce"]`) and `cmux-dev-0` now runs on `k8s-ctrl`
