@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -127,12 +126,10 @@ const (
 // own patience and is a var so a test can shrink it instead of waiting.
 var wsLogsIdleAfter = 5 * time.Minute
 
-// wsExecCommand is the argv /ws/exec attaches. §13.3 is a terminal, not a command runner, and neither
-// the query string nor the SPA carries a command, so the shell is fixed here: /bin/sh, which every
-// normal image has. ExecRequest's docstring attributes the choice to api.md §4.12, a section the
-// current api.md no longer has — the terminal contract moved to §13.3, which names no argv — so the
-// value lives in code and is a var so a deployment can point it at another shell.
-var wsExecCommand = []string{"/bin/sh"}
+// wsExecCommand — the argv /ws/exec attaches — moved to exechub.go with M10. It is now a function
+// of (appuser, name) building the `tmux -L cmux-<appuser> new-session -A -s <name>` line with D5's
+// explicit history-limit; here it was a plain var ("/bin/sh") because WP29's 1:1 pipe had one
+// session per socket and nothing to parameterize.
 
 // ——— the socket ———
 
@@ -326,6 +323,14 @@ func wsAcquireStream(subject, channel string, limit int) func() {
 // Kubernetes pods/exec SPDY stream with tty=true — the load-bearing parameter, because without it
 // Kubernetes gives four multiplexed streams where xterm expects one merged byte stream.
 //
+// M10 gave the pipe a session (exechub.go): what this handler attaches is a wsExecHub session — one
+// tmux, one ExecStream, one output fan — and the socket is one viewer of it. The subject and the
+// machine name it names, plus the ?resume= token it may carry, say which session; first contact
+// dials the stream through wsExecCommand, and every later contact attaches to whatever is already
+// running. Detach — this socket closing — drops one viewer and nothing more: the session outlives
+// its sockets, and the pump reports the end the one way it can, with the `exit` frame and a 1000
+// close on every remaining socket.
+//
 // Binary frames are raw terminal bytes both ways; the one structured client frame is `resize`, which
 // queues until the exec is attached (kube.ExecStream owns the queue, and building it before the stream
 // starts is what makes the queue hold the SPA's opening resize instead of losing it). Inbound stdin is
@@ -334,7 +339,8 @@ func wsAcquireStream(subject, channel string, limit int) func() {
 //
 // The audit half (F-07): router.go's auditWrite wrapper covers write methods only and this route is a
 // GET, so the wrapper never sees it and the handler writes both rows itself through recordAction —
-// exec.attach at attach, exec.detach when the shell exits or the socket closes.
+// exec.attach at attach, exec.detach when this socket closes: a row written after the shell exited
+// reports the exit error; one written by a mid-run close reports a plain detach.
 func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	query := req.URL.Query()
 	session := query.Get("session")
@@ -364,51 +370,73 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
 		return
 	}
-	// §14: two concurrent terminal sessions per subject — "more means a leaked terminal is a leaked
-	// fleet". The check runs after the upgrade because 4409 is a close code and needs a socket.
-	release := wsAcquireStream(sub.ID, wsChannelExec, wsExecLimit)
-	if release == nil {
+	// The resume token: the shape check §13.1 turns 4402 on, serving exec alongside live. A
+	// well-formed token the hub knows rejoins its session; a well-formed one it does not is simply
+	// a fresh connect (resolve mints its own token); anything else was not issued by this server,
+	// and the spec's instruction is to close rather than guess.
+	if resume := query.Get("resume"); resume != "" && !wsValidResumeToken(resume) {
+		c.closeCode(wsCloseResumeRejected, "resume token is not a well-formed rt_ token")
+		return
+	}
+	container := wsContainerName(pod, query.Get("container"))
+	sess, created, limitHit := r.wsExecResolve(req.Context(), sub, pod, query.Get("resume"))
+	if limitHit {
+		// §14, re-read by M10: the limit counts SESSIONS — "more means a leaked terminal is a
+		// leaked fleet" — so this is a third session for the subject, not a third socket. Sockets
+		// attaching to a counted session consume nothing and cannot trigger this close.
 		c.closeCode(wsCloseStreamLimit,
 			fmt.Sprintf("the per-subject limit of %d concurrent exec sessions is reached", wsExecLimit))
 		return
 	}
-	defer release()
-
-	container := wsContainerName(pod, query.Get("container"))
-	stream, err := r.deps.Kube.ExecStream(req.Context(), kube.ExecRequest{
-		Pod:       session,
-		Container: container,
-		Command:   wsExecCommand,
-		Actor:     sub.ID,
-		TTY:       true, // §13.3: the merge that makes the bridge one byte stream.
-	})
-	if err != nil {
-		if apierrors.IsForbidden(err) {
-			// §13.3: "a denied pods/exec create closes 4403 before any SPDY call". The app's own role
-			// gate lives in routes.go (a member row), so the denial this handler can observe is the
-			// Kubernetes one, and it surfaces from the dial.
-			c.closeCode(wsCloseRoleDenied, "pods/exec is denied for this subject")
+	if created {
+		stream, err := r.deps.Kube.ExecStream(req.Context(), kube.ExecRequest{
+			Pod:       session,
+			Container: container,
+			Command:   wsExecCommand(sess.appuser, sess.name),
+			Actor:     sub.ID,
+			TTY:       true, // §13.3: the merge that makes the bridge one byte stream.
+		})
+		if err != nil {
+			// The reservation is returned with the failure: a session that never opened holds
+			// neither a slot nor a registry entry after abort.
+			sess.abort(err)
+			if apierrors.IsForbidden(err) {
+				// §13.3: "a denied pods/exec create closes 4403 before any SPDY call". The app's own
+				// role gate lives in routes.go (a member row), so the denial this handler can observe
+				// is the Kubernetes one, and it surfaces from the dial.
+				c.closeCode(wsCloseRoleDenied, "pods/exec is denied for this subject")
+				return
+			}
+			_ = c.writeJSON(wsErrorFrame("exec_failed", err.Error()))
+			c.closeCode(wsCloseNormal, err.Error())
 			return
 		}
-		_ = c.writeJSON(wsErrorFrame("exec_failed", err.Error()))
-		c.closeCode(wsCloseNormal, err.Error())
-		return
+		sess.adopt(stream, r)
+	} else {
+		// A session another handler is still dialing: wait for it to open, and if its dial failed,
+		// report it the way its creator would have.
+		<-sess.ready
+		if err := sess.openError(); err != nil {
+			_ = c.writeJSON(wsErrorFrame("exec_failed", err.Error()))
+			c.closeCode(wsCloseNormal, err.Error())
+			return
+		}
 	}
-	defer func() { _ = stream.Close() }()
 
-	// The frame protocol's opening: one `exec` frame at attach. Kubernetes reports no process id over
-	// pods/exec, so the app mints the session's identifier — the spec declares the field and the SPA
-	// prints it ("attached · pid …").
-	pid := wsExecID()
-	started := now()
+	// The frame protocol's opening: one `exec` frame at attach. Its pid is the session's id — the
+	// ts_ terminal-session row's id — so every socket of the session, and every socket that ever
+	// rejoins it, prints the same "attached · pid …". Kubernetes reports no process id over
+	// pods/exec; the row is what stands in for one.
+	sess.attach(&execAttachment{conn: c, container: container})
 	_ = c.writeJSON(dto.WsExecFrame{
-		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: pid, StartedAt: rfc3339(started),
+		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: sess.id, StartedAt: rfc3339(sess.started),
 	})
 	r.recordAction(req, wsAuditEvent("exec.attach", sub, session, container, "ok",
-		map[string]any{"pid": pid, "command": strings.Join(wsExecCommand, " ")}))
+		map[string]any{"pid": sess.id,
+			"command": strings.Join(wsExecCommand(sess.appuser, sess.name), " ")}))
 
-	// The socket's read side moves to a goroutine so this handler can pump the merged output below;
-	// gorilla permits one reader and one writer at a time, and this splits them.
+	// The socket's read side moves to its own goroutine; gorilla permits one reader and one writer,
+	// and the pump on the write side is not this handler.
 	controls := make(chan wsControl, 8)
 	go wsReadFrames(c, controls)
 
@@ -417,67 +445,39 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	// bypasses.
 	readOnly := sub.Role == auth.RoleReadOnly
 
-	go func() {
-		for control := range controls {
-			resize, stdin := wsExecInbound(control, readOnly)
-			if resize != nil {
-				if err := stream.Resize(uint16(resize.Cols), uint16(resize.Rows)); err != nil {
-					return // the exec ended; the output pump reports it.
-				}
-				continue
-			}
-			if len(stdin) == 0 {
-				continue
-			}
-			if _, err := stream.Stdin.Write(stdin); err != nil {
-				return
-			}
+	for control := range controls {
+		resize, stdin := wsExecInbound(control, readOnly)
+		if resize != nil {
+			_ = sess.resize(uint16(resize.Cols), uint16(resize.Rows))
+			continue
 		}
-		// Detach: the client closed the socket, so the SPDY stream is torn down and the shell gets
-		// SIGHUP. The handler's read ends with it and reports the exit.
-		_ = stream.Close()
-	}()
-
-	// The output pump: merged terminal bytes out as binary frames until the stream ends.
-	buf := make([]byte, 32*1024)
-	for {
-		n, readErr := stream.Stdout.Read(buf)
-		if n > 0 {
-			if err := c.write(websocket.BinaryMessage, buf[:n]); err != nil {
-				break
-			}
-		}
-		if readErr != nil {
-			if !errors.Is(readErr, io.EOF) && !errors.Is(readErr, io.ErrClosedPipe) {
-				r.wsLog().Warn("ws/exec output pump ended", slog.String("error", readErr.Error()))
-			}
-			break
+		if len(stdin) > 0 {
+			_, _ = sess.stdinWrite(stdin)
 		}
 	}
-	streamErr := stream.Wait()
 
-	// §13.3's closing frame: `exit` with the code the shell returned. The socket is usually already
-	// closed by now (a detach is what ends the stream), and a write to it fails — the row is still
-	// written, which is what F-07 asks for.
-	exitCode, codeKnown := kube.ExecExitCode(streamErr)
-	if codeKnown {
-		_ = c.writeJSON(dto.WsExitFrame{
-			WsFrame: wsEnvelope("exit"), Type: "exit", ExitCode: exitCode,
-		})
-	}
+	// This socket died — closed by its user mid-run, or by the pump's close when the session ended.
+	// It unseats from the fan and reports its detach. The session survives the close either way;
+	// only the row differs: after the end it carries the exit error, mid-run it says "ok".
+	sess.detach(c)
+	sess.mu.Lock()
+	ended, streamErr := sess.ended, sess.streamErr
+	sess.mu.Unlock()
 	result := "ok"
-	if streamErr != nil {
+	if ended && streamErr != nil {
 		result = "error"
 	}
-	extra := map[string]any{"pid": pid}
-	if codeKnown {
-		extra["exitCode"] = strconv.FormatInt(exitCode, 10)
-	}
-	if streamErr != nil {
-		extra["error"] = streamErr.Error()
+	extra := map[string]any{"pid": sess.id}
+	if ended {
+		code, known := kube.ExecExitCode(streamErr)
+		if known {
+			extra["exitCode"] = strconv.FormatInt(code, 10)
+		}
+		if streamErr != nil {
+			extra["error"] = streamErr.Error()
+		}
 	}
 	r.recordAction(req, wsAuditEvent("exec.detach", sub, session, container, result, extra))
-	c.closeCode(wsCloseNormal, "exec session ended")
 }
 
 // wsAuditEvent builds the §10 row §13.3 requires for an exec. The action names are logx's `exec.*`
@@ -498,9 +498,9 @@ func wsAuditEvent(action string, sub auth.Subject, session, container, result st
 	}
 }
 
-// wsExecID mints the id the `exec` frame carries in `pid`. Kubernetes reports no process id over
-// pods/exec, so the app mints the session's own identifier — the spec declares the field and the SPA
-// renders it.
+// wsExecID mints an exec id. M10 promoted the `exec` frame's pid to the ts_ row's id — see
+// wsExecResolve — so this no longer mints it per connect; what it mints is the id of a Router
+// assembled without a Store, the one configuration with no terminal table to take a pid from.
 func wsExecID() string {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
