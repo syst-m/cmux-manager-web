@@ -31,6 +31,8 @@ import type {
   LeaseWithToken,
   LogPage,
   LoginResult,
+  NamespaceGrant,
+  NamespaceListResponse,
   QueryResult,
   RevealResult,
   ScaleRequest,
@@ -66,6 +68,7 @@ export const user: User = {
   groups: ['ade-dev'],
   role: 'member',
   tokenCount: 2,
+  namespaces: ['cmux-u-sam', 'ade-sandbox'],
   lastSeenAt: '2026-12-18T09:12:00Z',
 };
 
@@ -82,6 +85,26 @@ export const apiToken: ApiToken = {
 
 export const tokenList: TokenListResponse = { tokens: [apiToken], nextCursor: null, totalCount: 1 };
 
+// ─── Namespace grants (§9.2, WP101's tenancy API) ─────────────────────────
+
+/** One §9.2 grant row — the add endpoint's answer body, and the list's row shape. */
+export const namespaceGrant: NamespaceGrant = {
+  namespace: 'cmux-u-sam',
+  sub: '0b1f…',
+  username: 'sam',
+  grantedAt: '2026-12-18T09:12:00Z',
+};
+
+/** The list answer: the same rows `user.namespaces` carries, plus their metadata. */
+export const namespaceGrantList: NamespaceListResponse = {
+  namespaces: [
+    namespaceGrant,
+    { namespace: 'ade-sandbox', sub: '0b1f…', username: 'sam', grantedAt: '2026-12-15T14:00:00Z' },
+  ],
+  nextCursor: null,
+  totalCount: 2,
+};
+
 // ─── Sessions ───────────────────────────────────────────────────────────────
 
 export const sessionSummary: SessionSummary = {
@@ -89,6 +112,7 @@ export const sessionSummary: SessionSummary = {
   runtime: 'cmux',
   state: 'running',
   ready: true,
+  namespace: 'cmux-u-sam',
   restarts: 1,
   drift: false,
   readyContainers: 2,
@@ -106,6 +130,7 @@ export const sessionNeeds: SessionSummary = {
   runtime: 'orca',
   state: 'needs',
   ready: false,
+  namespace: 'cmux-u-ada',
   restarts: 0,
   drift: true,
   node: null,
@@ -118,6 +143,7 @@ export const sessionCrashLoop: SessionSummary = {
   runtime: 'cmux',
   state: 'CrashLoopBackOff',
   ready: false,
+  namespace: 'cmux-u-dev',
   restarts: 7,
   drift: false,
   node: 'node-2',
