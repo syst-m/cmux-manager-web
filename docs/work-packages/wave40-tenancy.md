@@ -340,8 +340,8 @@ the check as a FOLLOW-UP.
 
 | Package | Branch | State |
 |---|---|---|
-| WP99 | — | not launched |
-| WP100 | — | not launched |
+| WP99 | `wp99-tenancy-core` | **in flight** — launched off `d40da84`; also carrying six of WP96's seven review findings (F80–F82, F84–F86 in [`../FOLLOW-UPS.md`](../FOLLOW-UPS.md) §9), folded into its own pass because all three files they live in are already on its owned list |
+| WP100 | `wp100-rbac-clusterrole` | **merged `c85c409`** (tip `1f34a26`) — verified: three owned files, `make render-check` exit 0, `check-doc-copies.py` exit 0 with 15 pairs embedded and 0 missing, ClusterRole rule read off the rendered manifest with `resourceNames` pinned to the three names. Both spec mutations reproduced (widened `resourceNames` fails render-check once committed; a doc block missing one name fails doc-copies) |
 | WP101 | — | blocked on WP99 |
 | WP102 | — | blocked on WP101 |
 | WP103 | — | blocked on WP101 + WP102 |
