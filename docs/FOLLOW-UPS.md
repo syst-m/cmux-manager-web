@@ -1532,10 +1532,20 @@ absorbed — and why it should ride with the next `Makefile` package rather than
 
 ### F77 — `make push-local` pins the kaniko pod to a node the context PVC has left, and the only symptom is a 900-second timeout with no build log
 
-**Status: Open**, filed by the orchestrator (wave 38) while cutting v0.1.6, and shipped *around*
-rather than fixed: the release was built with an explicit `NODE=k8s-ctrl` override and the default
-is still wrong. Deliberately not filed until the build had succeeded — an entry filed on the
+**Status: Closed**, fixed by WP94 at `2a29b20`, merged `7749d97`. Filed by the orchestrator (wave
+38) while cutting v0.1.6, and at filing time shipped *around* rather than fixed — the release was
+built with an explicit `NODE=k8s-ctrl` override, and that override stayed necessary until WP94
+landed. Deliberately not filed until the build had succeeded, because an entry filed on the
 strength of a failure can be wrong about the failure, and this one had been wrong once already.
+
+Closed on: `make -s lint` exit 0 on the merged tree (4 tests, 25.9 s) and on the branch (27.7 s);
+`bash -n scripts/kaniko-build.sh` clean; the guard verified in both states — `NODE="   "` exits 1
+with the FAIL line, `NODE="k8s-ctrl"` exits 0. The branch diff is exactly `Makefile` and
+`scripts/kaniko-build.sh`, which is precisely the pair of live sites the census table below names,
+so this is not the half-fix the entry warned about. Two of the reviewer's three findings were
+defects in the *fix* rather than in the finding: an unquoted `@NODE=$(NODE)` that word-splits under
+`SHELL := /bin/bash`, and a `2>/dev/null` that bought nothing since make's `$(shell)` captures
+stdout only, while hiding a real kubectl error behind a generic empty-value failure.
 
 `Makefile:64` is
 
