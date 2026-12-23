@@ -32,7 +32,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
 spec:
@@ -50,7 +50,7 @@ spec:
         app: cmux-manager-web
         app.kubernetes.io/name: cmux-manager-web
         app.kubernetes.io/instance: cmux-manager-web
-        app.kubernetes.io/version: "v0.1.5"
+        app.kubernetes.io/version: "v0.1.6"
         app.kubernetes.io/part-of: ade-sandbox
         app.kubernetes.io/component: web
     spec:
@@ -69,11 +69,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
-          # around a `73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27` placeholder — as §6.4's copy did before e04fbe8 —
+          # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe

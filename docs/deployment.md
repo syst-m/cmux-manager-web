@@ -382,7 +382,7 @@ the copy in this document moves with it; a copy left behind is exactly the failu
 exists to name. Snippet blocks — prose illustrations like §6.1's label set and §5.2's CI job —
 carry no manifest documents and are exempted by an explicit `<!-- cmxweb:snippet -->` marker
 above the fence. A snippet that quotes a rendered value can carry the value itself:
-`<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.5" -->` — the gate parses the
+`<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.6" -->` — the gate parses the
 snippet and fails when the quoted value disagrees (§6.1 uses it). And the gate runs in both
 directions: every rendered manifest's `(kind, metadata.name)` must appear in at least one
 embedded block, so the next manifest embedded nowhere fails `make lint` by name instead of
@@ -392,13 +392,13 @@ passing quietly the way §6.6's did until wave 24.
 
 Every object carries:
 
-<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.5" -->
+<!-- cmxweb:snippet expect="app.kubernetes.io/version=v0.1.6" -->
 ```yaml
   labels:
     app: cmux-manager-web                  # matches the existing `app: cmux-dev` / `app: orca-dev`
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"    # rendered from VERSION by `make render`; the
+    app.kubernetes.io/version: "v0.1.6"    # rendered from VERSION by `make render`; the
                         # expect= above pins this line, so a bump that misses it fails
                         # `make lint` by name (F44)
     app.kubernetes.io/part-of: ade-sandbox
@@ -459,7 +459,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 ---
@@ -497,7 +497,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 rules:
@@ -562,7 +562,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 roleRef:
@@ -623,7 +623,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: config
 data:
@@ -708,7 +708,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: config
 data:
@@ -754,7 +754,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: auth
 type: Opaque
@@ -826,7 +826,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
 spec:
@@ -844,7 +844,7 @@ spec:
         app: cmux-manager-web
         app.kubernetes.io/name: cmux-manager-web
         app.kubernetes.io/instance: cmux-manager-web
-        app.kubernetes.io/version: "v0.1.5"
+        app.kubernetes.io/version: "v0.1.6"
         app.kubernetes.io/part-of: ade-sandbox
         app.kubernetes.io/component: web
     spec:
@@ -863,11 +863,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
-          # around a `73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27` placeholder — as §6.4's copy did before e04fbe8 —
+          # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:73b88fc6676b72aee4c74b0145e939b40514c40f0526046c63144c658ffdff27
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
@@ -1019,7 +1019,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
   annotations:
@@ -1045,7 +1045,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: metrics
 spec:
@@ -1073,7 +1073,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
 spec:
@@ -1168,7 +1168,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: monitoring
 spec:
@@ -1212,7 +1212,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: monitoring
 spec:

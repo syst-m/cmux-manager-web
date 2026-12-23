@@ -48,7 +48,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
   annotations:
@@ -74,7 +74,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: metrics
 spec:
@@ -102,7 +102,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.5"
+    app.kubernetes.io/version: "v0.1.6"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: web
 spec:
