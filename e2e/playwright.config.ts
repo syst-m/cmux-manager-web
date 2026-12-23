@@ -135,19 +135,42 @@ export default defineConfig({
     launchOptions: { args: ['--no-sandbox', '--disable-dev-shm-usage'], env: launchEnv },
   },
 
-  // Two projects since WP78, and the split is by auth profile, not by engine. `chromium` keeps the
-  // fifteen original legs on the local server (the top-level `use.baseURL` still points at it) and
-  // testIgnore keeps the oidc spec out of it; `chromium-oidc` is the same device profile with a
-  // `baseURL` of its own, plus `ignoreHTTPSErrors` — the pages it grades are the ones that stop at
-  // the issuer mid-flow, and the issuer's certificate is signed by the freeidp CA this browser's
-  // profile does not trust. `ignoreHTTPSErrors` on the chromium project would be a quieter version
-  // of disabling TLS verification for every leg; scoped to the project that actually visits the
-  // issuer, it covers exactly the legs that navigate there.
+  // Three projects since WP103, and the split is by auth profile and by what a file visits, not by
+  // engine. `chromium` keeps the sixteen legs on the local server (the top-level `use.baseURL` still
+  // points at it) and testIgnore keeps the two files that reach for the issuer out of it;
+  // `chromium-oidc` is the same device profile with a `baseURL` of its own, plus
+  // `ignoreHTTPSErrors` — the pages it grades are the ones that stop at the issuer mid-flow, and the
+  // issuer's certificate is signed by the freeidp CA this browser's profile does not trust.
+  // `chromium-tenancy` (WP103) is the third: the local server it grades is the top-level one, and it
+  // carries `ignoreHTTPSErrors` plus `trace: 'off'` for the one test in it that walks the flow.
+  // `ignoreHTTPSErrors` on the chromium project would be a quieter version of disabling TLS
+  // verification for every leg; scoped to the projects that actually visit the issuer, it covers
+  // exactly the legs that navigate there.
   projects: [
     {
       name: 'chromium',
       use: { ...devices['Desktop Chrome'] },
-      testIgnore: '**/16-oidc-login.spec.ts',
+      // Two files now. `chromium-tenancy` (WP103) took 17 out of this project for the same reason
+      // `chromium-oidc` took 16: 17's last test walks the authorization-code flow and so visits the
+      // issuer over TLS, and `ignoreHTTPSErrors` is a context setting — so the file that visits the
+      // issuer carries it, and the sixteen that do not keep their TLS honestly.
+      testIgnore: ['**/16-oidc-login.spec.ts', '**/17-tenancy.spec.ts'],
+    },
+    // ——— WP103: the tenancy journey's own project ————————————————————————————————
+    //
+    // The third profile-project, and the cheapest of the three: same engine, same device, the
+    // top-level `baseURL` (the local server, which is what the file's subject is) plus the two
+    // settings 17-tenancy alone needs.
+    //
+    // `ignoreHTTPSErrors`, because its OIDC leg stops at the issuer's pages mid-flow and the
+    // freeidp CA is not in this browser's profile. `trace: 'off'` for the reason F61 established —
+    // the walk posts the 0600 fixture password through `page.request`, so the trace would carry it.
+    // Neither setting is worth it for the six API-first tests in the same file; both are worth it for
+    // the one test that opens a browser at all, and the project is the unit that can carry them.
+    {
+      name: 'chromium-tenancy',
+      use: { ...devices['Desktop Chrome'], ignoreHTTPSErrors: true, trace: 'off' },
+      testMatch: '**/17-tenancy.spec.ts',
     },
     {
       name: 'chromium-oidc',

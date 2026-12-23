@@ -9,13 +9,14 @@ client code expects.
 
 ```
 e2e/
-├── playwright.config.ts     the Playwright config (two projects — `chromium` and WP78's
-│                            `chromium-oidc`; 1 worker, 0 retries — the config's header carries why
-│                            each of those is a decision, not a default)
+├── playwright.config.ts     the Playwright config (three projects — `chromium`, WP78's
+│                            `chromium-oidc` and WP103's `chromium-tenancy`; 1 worker, 0 retries — the
+│                            config's header carries why each of those is a decision, not a default)
 ├── server.sh                the server harness: build bin/cmxweb, run it on fixtures, wait for /readyz,
 │                            and kill the whole process group on every exit path (see "Leaked servers")
 ├── fake-kube-api.mjs        a minimal Kubernetes API surface, answering LIST from the fixtures
-├── fixtures/kube.json       the seed data — pods, ConfigMaps, the auth Secret, the PVCs
+├── fixtures/kube.json       the seed data — pods in two namespaces, ConfigMaps, the auth Secret
+│                            (which holds the two local accounts WP103 added), the PVCs
 ├── lib/fixtures.ts          the same data, projected the way the Go handlers project it
 ├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope),
 │                            and the single hook that captures the screenshot set
@@ -25,8 +26,9 @@ e2e/
 │                            recorded pid is gone — see "Leaked servers"
 ├── artifacts/*.png          those images, committed (16 routes × 2 viewports)
 ├── node_modules             a symlink → ../web/node_modules, tracked on purpose (see "The symlink")
-└── journeys/01…16.spec.ts   one file per leg of a day in the life (16-oidc-login belongs to the
-                             `chromium-oidc` project — the only spec the other project ignores)
+└── journeys/01…17.spec.ts   one file per leg of a day in the life. Two files carry their own project
+                             because each reaches for the issuer: 16-oidc-login's `chromium-oidc` and
+                             17-tenancy's `chromium-tenancy` (WP103); `chromium` ignores both
 ```
 
 The coverage this buys, surface by surface, is in **`docs/testing/matrix.md`** — every component and
@@ -50,7 +52,7 @@ framework can do is report green having run nothing: `playwright test` with no b
 Useful invocations:
 
 ```sh
-make e2e                          # the whole suite: 58 tests across 16 legs, ~31s once bin/cmxweb is built
+make e2e                          # the whole suite: 68 tests across 17 legs, ~34s once bin/cmxweb is built
 make e2e-shots                    # the same run, and refresh e2e/artifacts/ (see "The screenshot set")
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed
 npx --prefix web playwright test --config e2e/playwright.config.ts 04-machine-detail

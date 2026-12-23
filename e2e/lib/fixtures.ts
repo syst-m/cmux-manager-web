@@ -19,7 +19,8 @@
  *   resources      api/sessions.go (summary)       — spec.containers[0].resources, verbatim
  *   connect        api/sessions.go podConnect      — cmux → cmux@<podIP>:2222; orca → http://<name>.<ns>.svc.cluster.local:6768
  *   imageRef       api/sessions.go splitImage      — tag after the last colon, digest after the @
- *   secretRefs     api/sessions.go secretRef       — sha256 over "key\0value\0" per key, sorted (api.md §12.3)
+ *   secretRefs     api/sessions.go secretRef       — sha256 over "key\0value\0" per key, sorted (api.md §12.3), and the name only when the Secret lives in another namespace
+ *   userNamespace  api/login.go seedUser            — the cmux-u-<username> grant and pod-namespace convention (M8)
  *   configMapRefs  api/sessions.go (detail)        — spec.volumes[].configMap.name
  *   volumes        api/sessions.go (detail)        — name + mountPath + claim + the PVC's requested size
  *   persistence    api/sessions.go podPersistence  — PVC-backed mount paths + the spec's own "resets" sentence
@@ -142,10 +143,26 @@ export interface Secret {
   data?: Record<string, string>;
 }
 
+/**
+ * The second fixture account (WP103): the member the auth Secret's `users.json` key lists beside the
+ * admin. `grants` is the grant set login.go seeds at every login — the `cmux-u-<username>` rule,
+ * restated — and 17-tenancy asserts it by value, so the block and the rule below are checked against
+ * each other rather than trusted to agree.
+ */
+export interface MemberUser {
+  username: string;
+  password: string;
+  displayName?: string;
+  email?: string;
+  role: string;
+  grants: string[];
+}
+
 export interface Fixtures {
   _comment?: string;
   namespace: string;
   credentials: { username: string; password: string; token: string };
+  member: MemberUser;
   pods: Pod[];
   statefulSets: Record<string, unknown>[];
   services: Record<string, unknown>[];
@@ -159,7 +176,21 @@ export const fixtures: Fixtures = JSON.parse(readFileSync(FIXTURES_FILE, 'utf8')
 
 export const namespace = fixtures.namespace;
 export const credentials = fixtures.credentials;
-export const pods = fixtures.pods;
+export const member: MemberUser = fixtures.member;
+
+/**
+ * The pods the app can see — and every leg's expectation set is built from this list.
+ *
+ * WP103 spread the fixture across two namespaces, and the app only ever loads one: the informer
+ * factory is namespace-scoped (`informers.WithNamespace(cfg.Namespace)`) and `cache.go` reads the pod
+ * lister through `Pods(cfg.Namespace)`, so the store holds `ade-sandbox`'s pods and nothing else. The
+ * member's own namespace holds machines too (`memberPods`), and the fake API serves them — but they
+ * never reach the app, which is why `?namespace=<the member's>` answers 200 with zero items and why
+ * `17-tenancy` states that scoping and tenancy are two independent intersections. So `pods` is the
+ * manager's set and *not* `fixtures.pods`: a spec that took the file's whole array would expect six
+ * machines on a page that serves four.
+ */
+export const pods: Pod[] = fixtures.pods.filter((p) => p.metadata.namespace === namespace);
 
 /**
  * The role the seeded user ends up with. auth/local.go:169 falls back to RoleAdmin when the Secret
@@ -168,6 +199,77 @@ export const pods = fixtures.pods;
  * every shell assertion reading one constant instead of each restating "admin".
  */
 export const sessionRole = 'admin';
+
+// ——— the tenancy fixtures (M8 / WP101-WP103) ————————————————————————————————————————————
+
+/**
+ * D2's convention, restated: login.go's seedUser grants `cmux-u-<username>` at both mints, and the
+ * pod namespace an account's sessions live in is that same name. Both fixture accounts derive their
+ * namespace from the rule rather than restating it, so a rename in the JSON moves the assertion.
+ */
+export function userNamespace(username: string): string {
+  return `cmux-u-${username}`;
+}
+
+/** The admin account's own namespace grant — the set the panel shows before 17 grants it anything. */
+export const adminNamespace = userNamespace(credentials.username);
+
+/** The member account's own namespace grant, the one every leg of 17-tenancy scopes against. */
+export const memberNamespace = userNamespace(member.username);
+
+/** The member's grant set as the fixture states it. */
+export const memberGrants: string[] = member.grants;
+
+/**
+ * The two namespaces the fixture cluster spans, and the check that keeps 17 honest about both.
+ *
+ * "Cannot enumerate a machine in another namespace" is a claim about the grant set and nothing else
+ * if the other namespace holds no machines: the denial reads the same either way, and a fixture that
+ * emptied it would satisfy the assertion by accident. So the pod set is required to *partition* —
+ * every pod lives in the manager's namespace or the member's, both halves non-empty, and the
+ * member's grant block names exactly the namespace their pods live in. A fixture that drifts to one
+ * namespace, or whose `.member.grants` stops matching the rule it restates, fails here rather than
+ * silently turning 17's scoping leg into a tautology.
+ */
+export const memberPods: Pod[] = fixtures.pods.filter((p) => p.metadata.namespace === memberNamespace);
+export const managerPods: Pod[] = fixtures.pods.filter((p) => p.metadata.namespace === namespace);
+
+if (!member?.username || !member.password || !member.role) {
+  throw new Error(`e2e/lib/fixtures: ${FIXTURES_FILE} has no usable .member block (username/password/role)`);
+}
+if (memberGrants.length !== 1 || memberGrants[0] !== memberNamespace) {
+  throw new Error(
+    `e2e/lib/fixtures: .member.grants is ${JSON.stringify(memberGrants)}, but login.go's ` +
+      `cmux-u-<username> rule gives alice ${JSON.stringify([memberNamespace])}`,
+  );
+}
+if (memberPods.length === 0 || memberPods.length === fixtures.pods.length || managerPods.length === 0) {
+  throw new Error(
+    `e2e/lib/fixtures: the fixture cluster spans one namespace only — ${memberPods.length} of ` +
+      `${fixtures.pods.length} pods live in ${memberNamespace}, so 17-tenancy's ?namespace= denials ` +
+      `would be satisfied by an empty foreign namespace rather than by the grant set`,
+  );
+}
+
+/** The fixture pod names of one namespace, sorted the way `machines` sorts them. */
+function idsIn(namespaceOf: string): string[] {
+  return fixtures.pods
+    .filter((p) => p.metadata.namespace === namespaceOf)
+    .map((p) => p.metadata.name)
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/** The machines the member may enumerate: the pods in the namespace her grant names. */
+export const memberMachineIds: string[] = idsIn(memberNamespace);
+
+/** The machines in the manager's own namespace — the ones the member may not see. */
+export const managerMachineIds: string[] = idsIn(namespace);
+
+/**
+ * One machine the member holds no grant for — the 404-by-id leg's target, taken as the first of the
+ * manager's machines rather than typed, so it follows the fixture.
+ */
+export const foreignMachineId: string = managerMachineIds[0];
 
 // api/config.go's constants, restated so a spec that wants "the env ConfigMap" never hardcodes a name.
 export const CONFIG_MAP_ENV = 'ade-agent-env';
@@ -278,7 +380,16 @@ export function fingerprintOf(secret: Secret): { fingerprint: string; byteLength
   return { fingerprint: createHash('sha256').update(blob).digest('hex'), byteLength };
 }
 
-/** The Secrets a pod mounts, as the detail DTO projects them. */
+/**
+ * The Secrets a pod mounts, as the detail DTO projects them.
+ *
+ * The namespace check is Go's: sessions.go's `secretRef(ctx, pod.Namespace, name)` resolves the Secret
+ * by name and then drops the fingerprint when `secret.Namespace != namespace`, answering the bare
+ * `{name}` shape instead. It matters from WP103 on because the cluster now spans two namespaces — a
+ * pod mounting a Secret the other namespace holds projects a reference with no fingerprint. Every
+ * fixture Secret sits beside the pods that mount it today, so the check changes nothing for the
+ * existing legs; it is here so the mirror is the rule and not the fixture's current accident.
+ */
 export function secretRefsOf(pod: Pod): { name: string; fingerprint: string; byteLength: number }[] {
   const byName = new Map(fixtures.secrets.map((s) => [s.metadata.name, s] as const));
   const out: { name: string; fingerprint: string; byteLength: number }[] = [];
@@ -287,7 +398,8 @@ export function secretRefsOf(pod: Pod): { name: string; fingerprint: string; byt
     if (!name) continue;
     const secret = byName.get(name);
     if (!secret) continue; // the Go side skips a Secret the cache lacks, and so do we
-    out.push({ name, ...fingerprintOf(secret) });
+    if (secret.metadata.namespace !== pod.metadata.namespace) out.push({ name, fingerprint: '', byteLength: 0 });
+    else out.push({ name, ...fingerprintOf(secret) });
   }
   return out;
 }

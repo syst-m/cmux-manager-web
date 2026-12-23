@@ -22,11 +22,37 @@
     "type/status internal/api/sessions.go's podState() reads (WP52's needsInputCondition). It makes the",
     "pod project to state \"needs\" — the fixture half of gap G1, closed by WP55. e2e/lib/fixtures.ts's",
     "stateOf() mirrors the same precedence (deletionTimestamp, then the condition, then the lowercase",
-    "phase), and 11-attention's populated inbox rests on this one pod."
+    "phase), and 11-attention's populated inbox rests on this one pod.",
+    "",
+    "WP103 gave the cluster a second namespace, cmux-u-alice, and two pods in it (cmux-sandbox-0/1).",
+    "The paragraph above warned that the informer factory is namespace-scoped and that a fixture set",
+    "spread across namespaces renders a shorter list than the one being asserted — true of the fake, in",
+    "one direction only: fake-kube-api.mjs answers the LIST on the *kubeconfig's* namespace and serves",
+    "every fixture object it holds without filtering by the URL's namespace. So an object whose",
+    "metadata.namespace is cmux-u-alice is served, and lands in the cache carrying its own namespace —",
+    "which is exactly the field §4.1's scoping intersects the pod set with. That is what makes 17's",
+    "denial readings non-vacuous: the foreign namespace holds machines, so \"a member cannot enumerate",
+    "a machine in another namespace\" is a claim about the grant set and not about an empty fixture.",
+    "",
+    "The auth Secret carries the second account the way auth.LoadSecretData's second shape reads it:",
+    "a users.json key holding the full list (admin and alice), which is the branch that takes precedence",
+    "over the flat admin-username/admin-password pair the key set still carries for the token store and",
+    "the OIDC client secret. Both hashes are bcrypt at the cost and prefix auth.HashPassword produces,",
+    "so POST /api/v1/login/local verifies either account against the real binary.",
+    "alice's .grants block is the grant set every login seeds — login.go's cmux-u-<username> rule —",
+    "and e2e/lib/fixtures.ts checks the block against the rule it restates, so the two cannot drift."
   ],
 
   "namespace": "ade-sandbox",
   "credentials": { "username": "admin", "password": "e2e-fixture-password", "token": "cmxweb-e2e-bearer-token" },
+  "member": {
+    "username": "alice",
+    "password": "e2e-fixture-member-password",
+    "displayName": "Alice Nguyen",
+    "email": "alice@e2e.invalid",
+    "role": "member",
+    "grants": [ "cmux-u-alice" ]
+  },
 
   "pods": [
     {
@@ -274,6 +300,132 @@
           }
         ]
       }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "cmux-sandbox-0",
+        "namespace": "cmux-u-alice",
+        "uid": "7c1f0a11-0000-4000-8000-000000000005",
+        "resourceVersion": "4105",
+        "creationTimestamp": "2026-12-19T14:05:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "cmux-sandbox",
+          "app.kubernetes.io/instance": "cmux-sandbox",
+          "statefulset.kubernetes.io/pod-name": "cmux-sandbox-0"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cmux-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000105", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-2",
+        "terminationGracePeriodSeconds": 30,
+        "containers": [
+          {
+            "name": "cmux",
+            "image": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox:1.0.3",
+            "resources": {
+              "requests": { "cpu": "750m", "memory": "2Gi" },
+              "limits": { "cpu": "3", "memory": "6Gi" }
+            },
+            "volumeMounts": [
+              { "name": "config", "mountPath": "/etc/cmx" },
+              { "name": "auth", "mountPath": "/etc/cmxweb/auth" },
+              { "name": "volume-cmux-sandbox-0", "mountPath": "/data" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "config", "configMap": { "name": "ade-agent-config" } },
+          { "name": "auth", "secret": { "secretName": "cmux-sandbox-auth" } },
+          { "name": "volume-cmux-sandbox-0", "persistentVolumeClaim": { "claimName": "volume-cmux-sandbox-0" } }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.42.9.11",
+        "hostIP": "10.10.111.140",
+        "startTime": "2026-12-19T14:05:04Z",
+        "conditions": [
+          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-19T14:05:09Z" },
+          { "type": "PodScheduled", "status": "True", "lastTransitionTime": "2026-12-19T14:05:01Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "cmux",
+            "ready": true,
+            "restartCount": 0,
+            "image": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox:1.0.3",
+            "imageID": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox@sha256:5555555555555555555555555555555555555555555555555555555555555555",
+            "started": true
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "cmux-sandbox-1",
+        "namespace": "cmux-u-alice",
+        "uid": "7c1f0a11-0000-4000-8000-000000000006",
+        "resourceVersion": "4106",
+        "creationTimestamp": "2026-12-20T08:22:00Z",
+        "labels": {
+          "app.kubernetes.io/name": "cmux-sandbox",
+          "app.kubernetes.io/instance": "cmux-sandbox",
+          "statefulset.kubernetes.io/pod-name": "cmux-sandbox-1"
+        },
+        "ownerReferences": [
+          { "apiVersion": "apps/v1", "kind": "StatefulSet", "name": "cmux-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000105", "controller": true }
+        ]
+      },
+      "spec": {
+        "nodeName": "um760-3",
+        "terminationGracePeriodSeconds": 45,
+        "containers": [
+          {
+            "name": "cmux",
+            "image": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox:1.1.0",
+            "resources": {
+              "requests": { "cpu": "1", "memory": "3Gi" },
+              "limits": { "cpu": "4", "memory": "8Gi" }
+            },
+            "volumeMounts": [
+              { "name": "config", "mountPath": "/etc/cmx" },
+              { "name": "auth", "mountPath": "/etc/cmxweb/auth" },
+              { "name": "volume-cmux-sandbox-1", "mountPath": "/data" }
+            ]
+          }
+        ],
+        "volumes": [
+          { "name": "config", "configMap": { "name": "ade-agent-config" } },
+          { "name": "auth", "secret": { "secretName": "cmux-sandbox-auth" } },
+          { "name": "volume-cmux-sandbox-1", "persistentVolumeClaim": { "claimName": "volume-cmux-sandbox-1" } }
+        ]
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.42.9.12",
+        "hostIP": "10.10.111.140",
+        "startTime": "2026-12-20T08:22:03Z",
+        "conditions": [
+          { "type": "Ready", "status": "True", "lastTransitionTime": "2026-12-20T08:22:08Z" },
+          { "type": "PodScheduled", "status": "True", "lastTransitionTime": "2026-12-20T08:22:01Z" }
+        ],
+        "containerStatuses": [
+          {
+            "name": "cmux",
+            "ready": true,
+            "restartCount": 1,
+            "image": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox:1.1.0",
+            "imageID": "10.10.111.134:5000/cmux-u-alice/cmux-sandbox@sha256:6666666666666666666666666666666666666666666666666666666666666666",
+            "started": true
+          }
+        ]
+      }
     }
   ],
 
@@ -325,6 +477,18 @@
         "template": { "metadata": { "labels": { "app.kubernetes.io/name": "orca-ml" } } }
       },
       "status": { "replicas": 1, "readyReplicas": 0, "currentReplicas": 1, "updatedReplicas": 1, "availableReplicas": 0, "currentRevision": "orca-ml-9f8e7d6c5b", "updateRevision": "orca-ml-9f8e7d6c5b" }
+    },
+    {
+      "apiVersion": "apps/v1",
+      "kind": "StatefulSet",
+      "metadata": { "name": "cmux-sandbox", "namespace": "cmux-u-alice", "uid": "7c1f0a11-0000-4000-8000-000000000105", "resourceVersion": "5105", "creationTimestamp": "2026-12-19T14:04:00Z", "labels": { "app.kubernetes.io/name": "cmux-sandbox" } },
+      "spec": {
+        "replicas": 2,
+        "serviceName": "cmux-sandbox",
+        "selector": { "matchLabels": { "app.kubernetes.io/name": "cmux-sandbox" } },
+        "template": { "metadata": { "labels": { "app.kubernetes.io/name": "cmux-sandbox" } } }
+      },
+      "status": { "replicas": 2, "readyReplicas": 2, "currentReplicas": 2, "updatedReplicas": 2, "availableReplicas": 2, "currentRevision": "cmux-sandbox-4e5f6a7b8c", "updateRevision": "cmux-sandbox-4e5f6a7b8c" }
     }
   ],
 
@@ -393,7 +557,8 @@
         "admin-role": "YWRtaW4=",
         "admin-password": "ZTJlLWZpeHR1cmUtcGFzc3dvcmQ=",
         "admin-token": "Y214d2ViLWUyZS1iZWFyZXItdG9rZW4=",
-        "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA=="
+        "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA==",
+        "users.json": "W3sidXNlcm5hbWUiOiAiYWRtaW4iLCAicm9sZSI6ICJhZG1pbiIsICJkaXNwbGF5X25hbWUiOiAiRml4dHVyZSBBZG1pbiIsICJwYXNzd29yZF9oYXNoIjogIiQyYSQxMCQ5ekcvY1h2Y2xTMHkuQkhEVEJiS2h1LkF3QzRvSC5XRWVYWS85R3Avc04ySzlFQjc4Z1ROVyJ9LCB7InVzZXJuYW1lIjogImFsaWNlIiwgInJvbGUiOiAibWVtYmVyIiwgImRpc3BsYXlfbmFtZSI6ICJBbGljZSBOZ3V5ZW4iLCAiZW1haWwiOiAiYWxpY2VAZTJlLmludmFsaWQiLCAicGFzc3dvcmRfaGFzaCI6ICIkMmEkMTAkVms1WTlnUWU3ZUlDMjZXQ3lVSDRxZTU0R2RjenhoYWU4ZVVoaWx0TjFCQmlHUnAvcnlRS2UifV0="
       }
     },
     {
@@ -428,6 +593,15 @@
       "data": {
         "host-key": "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUUyZUZpeHR1cmVLZXlGb3JPcmNhTUwgZTJl"
       }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Secret",
+      "metadata": { "name": "cmux-sandbox-auth", "namespace": "cmux-u-alice", "uid": "7c1f0a11-0000-4000-8000-000000000406", "resourceVersion": "8106", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "cmux-sandbox" } },
+      "type": "Opaque",
+      "data": {
+        "host-key": "c3NoLWVkMjU1MTkgQUFBQUMzTnphQzFsWkRJMU5URTVBQUFBSUUyZUZpeHR1cmVLZXlGb3JTYW5kYm94Q211eCBlMmU="
+      }
     }
   ],
 
@@ -452,6 +626,20 @@
       "metadata": { "name": "volume-orca-ml-0", "namespace": "ade-sandbox", "uid": "7c1f0a11-0000-4000-8000-000000000504", "resourceVersion": "9104", "creationTimestamp": "2026-10-01T00:00:00Z", "labels": { "app.kubernetes.io/name": "orca-ml" } },
       "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "100Gi" } }, "volumeName": "pvc-0a0b0c0d-0004", "storageClassName": "local-path", "volumeMode": "Filesystem" },
       "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "100Gi" } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": { "name": "volume-cmux-sandbox-0", "namespace": "cmux-u-alice", "uid": "7c1f0a11-0000-4000-8000-000000000505", "resourceVersion": "9105", "creationTimestamp": "2026-12-19T14:04:00Z", "labels": { "app.kubernetes.io/name": "cmux-sandbox" } },
+      "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "10Gi" } }, "volumeName": "pvc-0a0b0c0d-0005", "storageClassName": "local-path", "volumeMode": "Filesystem" },
+      "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "10Gi" } }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "PersistentVolumeClaim",
+      "metadata": { "name": "volume-cmux-sandbox-1", "namespace": "cmux-u-alice", "uid": "7c1f0a11-0000-4000-8000-000000000506", "resourceVersion": "9106", "creationTimestamp": "2026-12-20T08:21:00Z", "labels": { "app.kubernetes.io/name": "cmux-sandbox" } },
+      "spec": { "accessModes": ["ReadWriteOnce"], "resources": { "requests": { "storage": "5Gi" } }, "volumeName": "pvc-0a0b0c0d-0006", "storageClassName": "local-path", "volumeMode": "Filesystem" },
+      "status": { "phase": "Bound", "accessModes": ["ReadWriteOnce"], "capacity": { "storage": "5Gi" } }
     }
   ],
 

@@ -24,7 +24,7 @@
  */
 
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
-import { credentials, sessionRole } from './fixtures';
+import { credentials, member, sessionRole } from './fixtures';
 import { captureShots } from './screenshots';
 
 /** The cookie internal/auth/session.go:54 issues (name fixed, Path=/). */
@@ -41,6 +41,14 @@ export interface MeBody {
   source: string;
   sub?: string;
   tokenCount?: number;
+  /**
+   * M8's grant set (WP101): the namespaces §9.2's routes bind the subject to, null when nothing is
+   * granted. It is the same field the tenancy list answers, so a spec asserting it is asserting the
+   * thing the panel renders and the session routes scope against. Optional like every other field of
+   * a projection whose absent case is a real answer (null), which is why 17 reads it through
+   * `expect(...).toEqual([...])` and not through a truthiness test.
+   */
+  namespaces?: string[];
 }
 
 /**
@@ -77,11 +85,16 @@ export async function callApi<T>(
   }
   const res = await request.fetch(path, { method, data: options.data, headers });
   const text = await res.text();
-  let body: unknown;
-  try {
-    body = JSON.parse(text) as unknown;
-  } catch {
-    throw new Error(`e2e/lib/session: ${method} ${path} → ${res.status()}, non-JSON body: ${text.slice(0, 200)}`);
+  // An empty body is the answer, not a broken one: §1.1 gives DELETE no response body at all, so a
+  // 204 from DELETE …/namespaces/{ns} parses to null rather than throwing. The throw is for a body
+  // that is there and is not JSON — the case it was written for.
+  let body: unknown = null;
+  if (text !== '') {
+    try {
+      body = JSON.parse(text) as unknown;
+    } catch {
+      throw new Error(`e2e/lib/session: ${method} ${path} → ${res.status()}, non-JSON body: ${text.slice(0, 200)}`);
+    }
   }
   return { status: res.status(), body: body as T, headers: res.headers() };
 }
@@ -114,22 +127,42 @@ export interface LoginResult {
 }
 
 /**
+ * The role the fixture says an account holds. auth.Secret's flat pair gives the admin their role
+ * (`sessionRole`); the second account's comes from the `users.json` block WP103 added, and the two
+ * are separate fixtures rows rather than one derived rule — so the pair is read here instead of each
+ * spec restating which of the two it is logging in as.
+ */
+function fixtureRole(username: string): string {
+  return username === credentials.username ? sessionRole : member.role;
+}
+
+/**
  * POST /api/v1/login/local with the fixture credentials (or `password`, for the negative case) through
  * the page's own request context, so the response's Set-Cookie lands in the browser's jar.
+ *
+ * `username` names the account: the admin by default, `member.username` (alice) for 17-tenancy's
+ * member legs. Either one is an account the auth Secret's users list holds, so the same route
+ * authenticates both — and the login is the mint seedUser re-asserts each account's row and its
+ * `cmux-u-<username>` grant on.
  *
  * A non-200 throws rather than returning: every caller that is not deliberately testing the failure
  * path wants to stop at the first line, and a login that silently failed otherwise shows up as a
  * confusing rendering failure later. 01-login's negative case calls callApi directly.
  */
-export async function logInViaApi(page: Page, password: string = credentials.password): Promise<LoginResult> {
+export async function logInViaApi(
+  page: Page,
+  password: string = credentials.password,
+  username: string = credentials.username,
+): Promise<LoginResult> {
   const { status, body, headers } = await callApi<LoginBody & ErrorBody>(page.request, '/api/v1/login/local', {
     method: 'POST',
-    data: { username: credentials.username, password },
+    data: { username, password },
   });
   if (status !== 200) {
     throw new Error(
-      `e2e/lib/session: POST /api/v1/login/local as ${credentials.username} → ${status}: ` +
-        `${JSON.stringify(body).slice(0, 240)} (credentials come from e2e/fixtures/kube.json's .credentials)`,
+      `e2e/lib/session: POST /api/v1/login/local as ${username} → ${status}: ` +
+        `${JSON.stringify(body).slice(0, 240)} (credentials come from e2e/fixtures/kube.json's ` +
+        `.credentials and .member)`,
     );
   }
   const cookie = await sessionCookie(page.context());
@@ -142,8 +175,8 @@ export async function logInViaApi(page: Page, password: string = credentials.pas
   // The identity the session was issued for, checked here rather than per spec: every leg logs in
   // through this function, so a server that authenticated the wrong user — or the wrong role — fails
   // the leg that noticed, with the fixture's own values in the diff.
-  expect(body.username, 'login body username').toBe(credentials.username);
-  expect(body.role, 'login body role').toBe(sessionRole);
+  expect(body.username, 'login body username').toBe(username);
+  expect(body.role, 'login body role').toBe(fixtureRole(username));
   return { status, body, cookie, setCookie: headers['set-cookie'] };
 }
 
