@@ -37,7 +37,7 @@ assign numbers by counting; the wave file and the README row are the only source
 
 | Package | Branch | Base | State | Tip |
 |---|---|---|---|---|
-| WP104 — M9 cluster core | `wp104-provision-core` | `main` @ `1acd332` | **in flight** — launched in message 1 | — |
+| WP104 — M9 cluster core | `wp104-provision-core` | `main` @ `1acd332` | **merged `5949179`** (tip `925cb43`) — 23 files, +2499/−284: the namespace set across cache/write/informers, the machine bundle, the RBAC triangle, `CMXW_KUBE_NAMESPACES` with the Q4 degenerate default, the `machinetemplates/` embed package and its justified Dockerfile COPY. Two defects the tests caught in inherited code (the `.tmpl`-only trim; the licenses harness's package set) and one spec prediction refuted — mutation 4's "render-check must still pass" dies, and the gate was right. C8 deferred to a cluster check | — |
 | WP105 — M10 the exec hub | `wp105-exec-hub` | `main` @ `1acd332` | **merged `81cd845`** (tip `f2c09bf`) — four files, +821/−110, two commits (implementation, then fixture hygiene: hold-gate release + hub drain under `t.Cleanup`, without which a `t.Fatalf` left a zombie session in the global hub answering later resolves). `pid` is the `ts_` row id, the argv is `tmux -L cmux-<appuser> new-session -A -s <name>` with `history-limit 20000` set via a `-f` config guarded on `[ -r ]`, and the limit counts sessions, not sockets. Verified on the branch and re-verified on the merged tree: build 0, api+dto suites 0, `make -s lint` exit 0 `0 issues.`. All four spec mutations run, each compiled, each failing the named test |
 | WP106 — the API surface | `wp106-provisioning-api` | after WP101 + WP105 merge | **ready and launched** — both dependencies cleared: WP105 merged `81cd845` (C7's prose handoff) and the WP101 review follow-up merged `ded1e5a`, closing the overlap on `openapi.yaml`/`api.md`/`internal/api/**`. Launched on **opus** under the session's model split | — |
 | WP107 — the web half | `wp107-web-m9m10` | after WP102 + WP106 merge | blocked on WP102, WP106 | — |
@@ -117,7 +117,11 @@ second-namespace patch case in `write_test.go` fails. Without this mutation the 
 path that lies about what the manager can actually manage. (3) Drop the `cmux.io/rendered-from` stamp
 from `machine.go` → `machine_test.go`'s fixture assertion fails. (4) Edit only the 00-rbac *comment*
 without re-rendering → `render-check` must still pass; if it fails, the gate is broken, and if a test
-fails on it, a test is testing prose.
+fails on it, a test is testing prose. **Resolution (measured at merge `5949179`):** the prediction
+fails and the gate was right — template comments survive rendering, so the edit genuinely changes the
+manifest. The two directions differ: a hand-edit to *plain-yaml* is repaired by the re-render and the
+gate passes; a comment edit to the *template* flows through the render and fails. No Go test failed
+on it — no test is testing prose.
 
 ## WP105 — M10 the exec hub: 1:N sessions, tmux argv, and the generalized resume token
 
