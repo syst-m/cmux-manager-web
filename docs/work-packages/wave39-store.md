@@ -327,4 +327,4 @@ while the brief's premise is line-exact citation. Corrected here.
 |---|---|---|
 | WP95 | `wp95-store-manifest` | **merged** — tip `0997bd1`, merged `19d8bf6` |
 | WP96 | `wp96-store-go` | in flight |
-| WP97 | — | blocked on WP95 (shared `docs/deployment.md`) |
+| WP97 | `wp97-db-config` | **merged** — tip `b85e1bf`, merged `b968844` |
