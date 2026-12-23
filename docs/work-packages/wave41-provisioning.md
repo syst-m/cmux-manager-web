@@ -37,9 +37,9 @@ assign numbers by counting; the wave file and the README row are the only source
 
 | Package | Branch | Base | State | Tip |
 |---|---|---|---|---|
-| WP104 — M9 cluster core | `wp104-provision-core` | `main` @ `086e2d3` | **ready — launches in message 1** | — |
-| WP105 — M10 the exec hub | `wp105-exec-hub` | `main` @ `086e2d3` | **ready — launches in message 1** | — |
-| WP106 — the API surface | `wp106-provisioning-api` | after WP101 + WP105 merge | blocked on WP101, WP105 | — |
+| WP104 — M9 cluster core | `wp104-provision-core` | `main` @ `1acd332` | **in flight** — launched in message 1 | — |
+| WP105 — M10 the exec hub | `wp105-exec-hub` | `main` @ `1acd332` | **in flight** — launched in message 1 | — |
+| WP106 — the API surface | `wp106-provisioning-api` | after WP101 + WP105 merge | **unblocked by WP101's merge at `3e7d67d`**; still waits on WP105 so its `api.md` prose describes merged code (C7) | — |
 | WP107 — the web half | `wp107-web-m9m10` | after WP102 + WP106 merge | blocked on WP102, WP106 | — |
 | WP108 — the two journeys | `wp108-e2e-provision-terminal` | after WP103 + WP107 merge | blocked on WP103, WP107 | — |
 
