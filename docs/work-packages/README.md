@@ -1678,9 +1678,9 @@ Milestone M8 — tenancy: users, namespace grants, and the server-side scope. Sp
 
 | Package | Branch | Owns | State |
 |---|---|---|---|
-| **WP99** | `wp99-tenancy-core` | `internal/store/` (`store.go`, `memory.go`, `postgres.go`, `schema.go`, `memory_test.go`, `postgres_test.go`, `postgres_integration_test.go`), `internal/auth/` (`auth.go`, `auth_test.go`, `local.go`, `oidc.go`), `cmd/cmxweb/main.go` | **in flight** off `d40da84` — also absorbing six of WP96's seven review findings (F80–F82, F84–F86), all of which live in its three store files |
+| **WP99** | `wp99-tenancy-core` | `internal/store/` (`store.go`, `memory.go`, `postgres.go`, `schema.go`, `memory_test.go`, `postgres_test.go`, `postgres_integration_test.go`), `internal/auth/` (`auth.go`, `auth_test.go`, `local.go`, `oidc.go`), `cmd/cmxweb/main.go` | **merged `5f4b98a`** (tip `8e4c427`) — the briefed tenancy core plus six of WP96's seven review findings (F80–F82, F84–F86), one commit each |
 | **WP100** | `wp100-rbac-clusterrole` | `deploy/templates/00-rbac.yaml.tmpl`, `deploy/plain-yaml/00-rbac.yaml`, `docs/deployment.md` §6.2 | **merged `c85c409`** (tip `1f34a26`) |
-| **WP101** | — | `internal/api/` (`users.go`, `sessions.go`, `login.go`, `router.go`, `users_test.go`, `sessions_test.go`), `api/openapi.yaml`, `internal/api/dto/dto.go` + `spec_contract_test.go`, `docs/api.md` | blocked on WP99 |
+| **WP101** | `wp101-api-tenancy` | `internal/api/` (`users.go`, `sessions.go`, `login.go`, `router.go`, `users_test.go`, `sessions_test.go`), `api/openapi.yaml`, `internal/api/dto/dto.go` + `spec_contract_test.go`, `docs/api.md` | **in flight** off `5f4b98a` |
 | **WP102** | — | `web/src/api/` (all four files), `web/src/state/app.ts`, `web/src/pages/Settings.tsx`, new `web/src/components/NamespaceGrantPanel.tsx` + its test, `web/src/test/fixtures.ts` | blocked on WP101 |
 | **WP103** | — | new `e2e/journeys/17-tenancy.spec.ts`, `e2e/lib/session.ts`, `e2e/lib/fixtures.ts`, `e2e/fixtures/kube.json`, `e2e/COVERAGE.md` | blocked on WP101 + WP102 |
 

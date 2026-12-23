@@ -340,8 +340,8 @@ the check as a FOLLOW-UP.
 
 | Package | Branch | State |
 |---|---|---|
-| WP99 | `wp99-tenancy-core` | **in flight** — launched off `d40da84`; also carrying six of WP96's seven review findings (F80–F82, F84–F86 in [`../FOLLOW-UPS.md`](../FOLLOW-UPS.md) §9), folded into its own pass because all three files they live in are already on its owned list |
+| WP99 | `wp99-tenancy-core` | **merged `5f4b98a`** (tip `8e4c427`) — 12 owned files, 1179 insertions / 44 deletions, seven commits (the briefed work plus the six review fixes, one commit each). Verified: build/vet/gofmt clean, store+auth suites pass, `go vet -tags integration` clean, `make -s lint` exit 0 on both the branch and the merged tree. Two mutations run by the orchestrator, both different from the author's — `grantSub`→`c.Email` failed two tests, dropping `seq DESC` from `ListBySession` failed one. The `namespace_grants_sub_idx` line is the one deliverable not mutation-tested here: no Postgres is reachable from this workspace, so the whole `-tags integration` suite skips |
 | WP100 | `wp100-rbac-clusterrole` | **merged `c85c409`** (tip `1f34a26`) — verified: three owned files, `make render-check` exit 0, `check-doc-copies.py` exit 0 with 15 pairs embedded and 0 missing, ClusterRole rule read off the rendered manifest with `resourceNames` pinned to the three names. Both spec mutations reproduced (widened `resourceNames` fails render-check once committed; a doc block missing one name fails doc-copies) |
-| WP101 | — | blocked on WP99 |
+| WP101 | `wp101-api-tenancy` | **in flight** — unblocked by WP99's merge; launched off `5f4b98a` |
 | WP102 | — | blocked on WP101 |
 | WP103 | — | blocked on WP101 + WP102 |

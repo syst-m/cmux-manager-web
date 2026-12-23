@@ -2480,7 +2480,7 @@ it looks correct, which is the whole reason it survived.
 > an empty namespace `i` is never decremented and every slot of `out` is filled with
 > `s.sessions[len-1]`."
 
-**Status: Open** — assigned to WP99 in flight. Prescribed fix: mirror
+**Status: Closed**, by WP99 commit `2ed442e` (merged `5f4b98a`) — assigned to WP99 in flight. Prescribed fix: mirror
 `MemoryConfigHistory.ListRevisions` (`memory.go:464-478`) — collect `matching` by iterating in
 reverse with a `continue` filter, then `return matching[offset:end], total, nil` — which also removes
 the O(n) inner scan. The generalisation the entry records is that every paginated memory list needs
@@ -2503,7 +2503,7 @@ the same pass.
 > reviewer's finding 2 of 7, *major*: "`terminal_sessions.name` is `UNIQUE`, but `Put` only handles
 > `ON CONFLICT (id)` — memory allows duplicate names, Postgres rejects them."
 
-**Status: Open** — assigned to WP99 in flight. The ruling the entry records is that `schema.go:28-29`
+**Status: Closed**, by WP99 commit `2cb432f` (merged `5f4b98a`) — assigned to WP99 in flight. The ruling the entry records is that `schema.go:28-29`
 declares the DDL to be the spec for these record types, so the resolution is that memory must refuse
 the duplicate — not that the constraint should be dropped. Fix: a `byName` index beside `index` in
 `MemoryUsers`, and `*pgconn.PgError` 23505 mapped to a wrapped sentinel in
@@ -2520,7 +2520,7 @@ pool closed behind it — so the operator reads a DDL error and inspects the DDL
 > reviewer's finding 3 of 7, *minor*: "Two different budgets share one value: a probe's 'must not
 > hang' bound and a boot-time DDL apply that includes the first TCP+TLS+auth connect."
 
-**Status: Open** — assigned to WP99 in flight. Fix: a separate `DefaultSchemaTimeout` (10–30s) in
+**Status: Closed**, by WP99 commit `ee98e59` (merged `5f4b98a`) — assigned to WP99 in flight. Fix: a separate `DefaultSchemaTimeout` (10–30s) in
 `schema.go`. `Open` is a boot path, not a probe, and should not inherit a probe's budget.
 
 ### F83 — `/readyz` may spend 2s pinging while the readiness probe's timeout is kubelet's 1s default
@@ -2557,7 +2557,7 @@ gap the DDL comment promises and the query does not deliver.
 > reviewer's finding 5 of 7, *minor*: "orders by `issued_at DESC` alone — the one list that breaks the
 > `seq` ordering rule the schema states as its own rationale."
 
-**Status: Open** — assigned to WP99 in flight. Fix: `ORDER BY issued_at DESC, seq DESC`.
+**Status: Closed**, by WP99 commit `5ddec84` (merged `5f4b98a`) — assigned to WP99 in flight. Fix: `ORDER BY issued_at DESC, seq DESC`.
 
 ### F85 — the DSN parse error prints the password
 
@@ -2572,7 +2572,7 @@ code-side half of §8.2's "secrets are referenced by path, never by env". `Ping`
 > **Pointed at by** `internal/store/postgres.go:69` — the reviewer's finding 6 of 7, *minor*: "The
 > DSN parse error embeds the password."
 
-**Status: Open** — assigned to WP99 in flight. Fix: name host and database only, or use
+**Status: Closed**, by WP99 commit `de69a12` (merged `5f4b98a`) — assigned to WP99 in flight. Fix: name host and database only, or use
 `cc.Host`/`cc.Database` after `ParseConfig`.
 
 ### F86 — the regex beside the `::timestamptz` cast is a shape guard, not a parse guard
@@ -2588,7 +2588,7 @@ does reject.
 > the reviewer's finding 7 of 7, *minor*: "The regex beside the `::timestamptz` cast is a shape guard,
 > not a parse guard."
 
-**Status: Open** — assigned to WP99 in flight. Fix: wrap the cast in
+**Status: Closed**, by WP99 commit `8e4c427` (merged `5f4b98a`) — assigned to WP99 in flight. Fix: wrap the cast in
 `CASE WHEN "at" ~ '…' THEN "at"::timestamptz >= $N ELSE FALSE END`, which guarantees the cast is
 evaluated only for rows that passed the test — unlike `AND`, whose evaluation order the docs do not
 fix. On PG 16+, `pg_input_is_valid("at", "timestamptz")` is the exact predicate.
