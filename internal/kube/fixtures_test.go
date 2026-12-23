@@ -10,6 +10,12 @@ package kube
 //
 // Two builders and one waiter live here. The objects carry the label set docs/deployment.md §6.1
 // fixes, because that set — not the namespace — is what says an object is a cmux/orca machine.
+//
+// M9 (WP104) made the managed surface a namespace *set* (Config.Namespaces), and the builders
+// needed nothing for it: podWith and its siblings already take the namespace as their first
+// argument, so a second namespace needs no new plumbing — only agreement. The tests below build
+// Config{Namespaces: []string{DefaultNamespace, testSecondNamespace}} and Normalize confirms the
+// order, the manager's own namespace always first.
 
 import (
 	"context"
@@ -58,6 +64,11 @@ func startedTestClient(t *testing.T, cfg Config, objs ...runtime.Object) (*Clien
 	}
 	return client, cs
 }
+
+// testSecondNamespace is the second managed namespace the M9 tests place objects in — the shape
+// every multi-namespace case is built on: the set is [DefaultNamespace, testSecondNamespace], and
+// the fixtures' namespace argument decides which of the two an object lives in.
+const testSecondNamespace = "ade-two"
 
 // withTestNamespace fills the namespace a test did not name, so the fixtures and the client agree
 // without every call site spelling ade-sandbox out.

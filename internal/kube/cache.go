@@ -37,49 +37,101 @@ func IsNotFound(err error) bool {
 // Prometheus collector's 5s.
 const secretReadTimeout = 10 * time.Second
 
-// sortList is the shared tail of every list method: propagate the lister error, then sort by name so
-// two identical reads return byte-identical JSON — the precondition for a stable ETag (api.md §1.5).
+// sortList is the shared tail of every list method: propagate the lister error, then sort by
+// namespace and name so two identical reads return byte-identical JSON — the precondition for a
+// stable ETag (api.md §1.5). Across the namespace set the namespace key comes first; over the
+// degenerate single-namespace set it is constant and the order is the pre-WP104 name-only order.
 func sortList[T metav1.Object](items []T, err error) ([]T, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kube: list: %w", err)
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].GetName() < items[j].GetName() })
+	sort.Slice(items, func(i, j int) bool {
+		if ni, nj := items[i].GetNamespace(), items[j].GetNamespace(); ni != nj {
+			return ni < nj
+		}
+		return items[i].GetName() < items[j].GetName()
+	})
 	return items, nil
 }
 
-// ListPods returns every pod in the namespace from the informer's Indexer — no API call (data-flow.md
-// §2: "No per-request GET in the read path"; GetSecret is the one read that makes one, and by name).
+// ListPods returns every pod across the managed namespace set from the informer's Indexer — no API
+// call (data-flow.md §2: "No per-request GET in the read path"; GetSecret is the one read that makes
+// one, and by name).
 func (c *Client) ListPods() ([]*corev1.Pod, error) {
-	return sortList(c.pods().List(labels.Everything()))
+	var all []*corev1.Pod
+	for _, ns := range c.cfg.Namespaces {
+		pods, err := c.pods(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, pods...)
+	}
+	return sortList(all, nil)
 }
 
-// GetPod fetches one pod by name from the cache. The pod name is the session id: api.md §4 derives
-// the session list from the namespace's pods, so the two strings are the same and a handler can
-// resolve /api/v1/sessions/{id} straight against the cache.
+// GetPod fetches one pod by name from the cache, scanning the namespace set in order and returning
+// the first hit — the manager's own namespace first by construction (Normalize prepends it), so a
+// name collision between namespaces resolves deterministically to the manager's own. The pod name
+// is the session id: api.md §4 derives the session list from the pods, so the two strings are the
+// same and a handler can resolve /api/v1/sessions/{id} straight against the cache.
 func (c *Client) GetPod(name string) (*corev1.Pod, error) {
-	return c.pods().Get(name)
+	for _, ns := range c.cfg.Namespaces {
+		pod, err := c.pods(ns).Get(name)
+		if err == nil {
+			return pod, nil
+		}
+	}
+	return nil, fmt.Errorf("kube: get pod %s: %w", name, ErrNotFound)
 }
 
-// ListServices lists the namespace's services from the cache.
+// ListServices lists the services across the managed namespace set from the cache.
 func (c *Client) ListServices() ([]*corev1.Service, error) {
-	return sortList(c.services().List(labels.Everything()))
+	var all []*corev1.Service
+	for _, ns := range c.cfg.Namespaces {
+		svcs, err := c.services(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, svcs...)
+	}
+	return sortList(all, nil)
 }
 
-// GetService fetches one service by name.
+// GetService fetches one service by name across the namespace set, first hit in order.
 func (c *Client) GetService(name string) (*corev1.Service, error) {
-	return c.services().Get(name)
+	for _, ns := range c.cfg.Namespaces {
+		svc, err := c.services(ns).Get(name)
+		if err == nil {
+			return svc, nil
+		}
+	}
+	return nil, fmt.Errorf("kube: get service %s: %w", name, ErrNotFound)
 }
 
-// ListConfigMaps lists the namespace's config maps — ade-agent-env and ade-agent-files among them,
-// which are api.md §5's config endpoints read directly (the endpoints project them, they do not
-// re-fetch them).
+// ListConfigMaps lists the config maps across the managed namespace set — ade-agent-env and
+// ade-agent-files among them, which are api.md §5's config endpoints read directly (the endpoints
+// project them, they do not re-fetch them).
 func (c *Client) ListConfigMaps() ([]*corev1.ConfigMap, error) {
-	return sortList(c.configMaps().List(labels.Everything()))
+	var all []*corev1.ConfigMap
+	for _, ns := range c.cfg.Namespaces {
+		cms, err := c.configMaps(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, cms...)
+	}
+	return sortList(all, nil)
 }
 
-// GetConfigMap fetches one config map by name.
+// GetConfigMap fetches one config map by name across the namespace set, first hit in order.
 func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
-	return c.configMaps().Get(name)
+	for _, ns := range c.cfg.Namespaces {
+		cm, err := c.configMaps(ns).Get(name)
+		if err == nil {
+			return cm, nil
+		}
+	}
+	return nil, fmt.Errorf("kube: get configmap %s: %w", name, ErrNotFound)
 }
 
 // GetSecret reads one secret by name. It is the only Secret accessor in this file: ListSecrets went
@@ -130,57 +182,105 @@ func (c *Client) GetConfigMap(name string) (*corev1.ConfigMap, error) {
 // Start() never returned, and the pod sat at /readyz 503 with the probe failing — while the old
 // v0.1.0 pod stayed Ready on its already-established watch, which is never re-authorised.
 func (c *Client) GetSecret(ctx context.Context, name string) (*corev1.Secret, error) {
-	if informer, ok := c.secretInformers[name]; ok && informer.HasSynced() {
-		// The informer holds exactly one object; a miss means the Secret was deleted after the
-		// last watch event — the same 404 the GET path reports, so both answers wrap ErrNotFound.
+	// The watch path answers first: every synced informer holds exactly one object, and the first
+	// hit across the set wins. This is the shape the single-namespace version had — a synced
+	// informer decides the read — repeated across the set: with one namespace, a hit returns here
+	// and a miss falls through to the GET path only when that informer was not synced, which is
+	// byte-for-byte the pre-WP104 behaviour.
+	for _, ns := range c.cfg.Namespaces {
+		informer, ok := c.secretInformers[secretTarget{namespace: ns, name: name}]
+		if !ok || !informer.HasSynced() {
+			continue
+		}
 		// The typed lister deep-copies the stored object, exactly as a GET would hand back a fresh
 		// one, so a caller that mutates what it read cannot corrupt the watch's Indexer.
-		secret, err := corev1listers.NewSecretLister(informer.GetIndexer()).
-			Secrets(c.cfg.Namespace).Get(name)
-		if err != nil {
-			return nil, fmt.Errorf("kube: get secret %s: %w", name, ErrNotFound)
+		if secret, err := corev1listers.NewSecretLister(informer.GetIndexer()).
+			Secrets(ns).Get(name); err == nil {
+			return secret, nil
 		}
-		return secret, nil
 	}
 
+	// The GET path covers every namespace whose informer is missing or not synced yet — the
+	// pre-sync window and the unwatched name alike — under one timeout for the whole sweep.
 	ctx, cancel := context.WithTimeout(ctx, secretReadTimeout)
 	defer cancel()
 
-	secret, err := c.clientset.CoreV1().Secrets(c.cfg.Namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("kube: get secret %s: %w", name, ErrNotFound)
+	for _, ns := range c.cfg.Namespaces {
+		secret, err := c.clientset.CoreV1().Secrets(ns).Get(ctx, name, metav1.GetOptions{})
+		if err == nil {
+			return secret, nil
 		}
-		return nil, fmt.Errorf("kube: get secret %s: %w", name, err)
+		if !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("kube: get secret %s: %w", name, err)
+		}
 	}
-	return secret, nil
+	// A miss here after a synced-informer miss above means the Secret was deleted after the last
+	// watch event — the same 404 the GET path reports, so both answers wrap ErrNotFound.
+	return nil, fmt.Errorf("kube: get secret %s: %w", name, ErrNotFound)
 }
 
-// ListPersistentVolumeClaims lists the namespace's PVCs (data-flow.md §3: "PVC name / size / storage
-// class | PVC informer").
+// ListPersistentVolumeClaims lists the PVCs across the managed namespace set (data-flow.md §3:
+// "PVC name / size / storage class | PVC informer").
 func (c *Client) ListPersistentVolumeClaims() ([]*corev1.PersistentVolumeClaim, error) {
-	return sortList(c.pvcs().List(labels.Everything()))
+	var all []*corev1.PersistentVolumeClaim
+	for _, ns := range c.cfg.Namespaces {
+		pvcs, err := c.pvcs(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, pvcs...)
+	}
+	return sortList(all, nil)
 }
 
-// GetPersistentVolumeClaim fetches one PVC by name.
+// GetPersistentVolumeClaim fetches one PVC by name across the namespace set, first hit in order.
 func (c *Client) GetPersistentVolumeClaim(name string) (*corev1.PersistentVolumeClaim, error) {
-	return c.pvcs().Get(name)
+	for _, ns := range c.cfg.Namespaces {
+		pvc, err := c.pvcs(ns).Get(name)
+		if err == nil {
+			return pvc, nil
+		}
+	}
+	return nil, fmt.Errorf("kube: get persistentvolumeclaim %s: %w", name, ErrNotFound)
 }
 
-// ListStatefulSets lists the namespace's stateful sets — the workloads the scale and rollout
-// endpoints mutate (api.md §4: restart deletes the pod, scale patches the stateful set).
+// ListStatefulSets lists the stateful sets across the managed namespace set — the workloads the
+// scale and rollout endpoints mutate (api.md §4: restart deletes the pod, scale patches the stateful
+// set).
 func (c *Client) ListStatefulSets() ([]*appsv1.StatefulSet, error) {
-	return sortList(c.statefulSets().List(labels.Everything()))
+	var all []*appsv1.StatefulSet
+	for _, ns := range c.cfg.Namespaces {
+		sts, err := c.statefulSets(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, sts...)
+	}
+	return sortList(all, nil)
 }
 
-// GetStatefulSet fetches one stateful set by name.
+// GetStatefulSet fetches one stateful set by name across the namespace set, first hit in order.
 func (c *Client) GetStatefulSet(name string) (*appsv1.StatefulSet, error) {
-	return c.statefulSets().Get(name)
+	for _, ns := range c.cfg.Namespaces {
+		sts, err := c.statefulSets(ns).Get(name)
+		if err == nil {
+			return sts, nil
+		}
+	}
+	return nil, fmt.Errorf("kube: get statefulset %s: %w", name, ErrNotFound)
 }
 
-// ListEvents lists the namespace's events from the cache.
+// ListEvents lists the events across the managed namespace set from the cache.
 func (c *Client) ListEvents() ([]*corev1.Event, error) {
-	return sortList(c.events().List(labels.Everything()))
+	var all []*corev1.Event
+	for _, ns := range c.cfg.Namespaces {
+		evts, err := c.events(ns).List(labels.Everything())
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, evts...)
+	}
+	return sortList(all, nil)
 }
 
 // EventsForPod returns the events whose involvedObject is the named pod — data-flow.md §3's "Event
@@ -210,29 +310,34 @@ func (c *Client) EventsForPod(pod string) ([]*corev1.Event, error) {
 // The lister accessors exist so every read goes through the informer's Indexer through one named
 // path: a handler that wants a lister reaches for c.pods(), and cannot accidentally build one off a
 // fresh clientset call.
+//
+// M9 (WP104) made all six take the namespace: the factory watches the whole set, so the lister is
+// per (namespace, resource) and the *public* read methods above decide which namespaces to sweep.
+// The argument is what keeps the pin honest — a call site that hardcodes c.cfg.Namespace here is
+// exactly the regression the parameterised signature exists to make visible.
 
-func (c *Client) pods() corev1listers.PodNamespaceLister {
-	return c.informers.Pods.Lister().Pods(c.cfg.Namespace)
+func (c *Client) pods(ns string) corev1listers.PodNamespaceLister {
+	return c.fan.sets[ns].Pods.Lister().Pods(ns)
 }
 
-func (c *Client) services() corev1listers.ServiceNamespaceLister {
-	return c.informers.Services.Lister().Services(c.cfg.Namespace)
+func (c *Client) services(ns string) corev1listers.ServiceNamespaceLister {
+	return c.fan.sets[ns].Services.Lister().Services(ns)
 }
 
-func (c *Client) configMaps() corev1listers.ConfigMapNamespaceLister {
-	return c.informers.ConfigMaps.Lister().ConfigMaps(c.cfg.Namespace)
+func (c *Client) configMaps(ns string) corev1listers.ConfigMapNamespaceLister {
+	return c.fan.sets[ns].ConfigMaps.Lister().ConfigMaps(ns)
 }
 
-func (c *Client) events() corev1listers.EventNamespaceLister {
-	return c.informers.Events.Lister().Events(c.cfg.Namespace)
+func (c *Client) events(ns string) corev1listers.EventNamespaceLister {
+	return c.fan.sets[ns].Events.Lister().Events(ns)
 }
 
-func (c *Client) pvcs() corev1listers.PersistentVolumeClaimNamespaceLister {
-	return c.informers.PersistentVolumeClaims.Lister().PersistentVolumeClaims(c.cfg.Namespace)
+func (c *Client) pvcs(ns string) corev1listers.PersistentVolumeClaimNamespaceLister {
+	return c.fan.sets[ns].PersistentVolumeClaims.Lister().PersistentVolumeClaims(ns)
 }
 
-func (c *Client) statefulSets() appsv1listers.StatefulSetNamespaceLister {
-	return c.informers.StatefulSets.Lister().StatefulSets(c.cfg.Namespace)
+func (c *Client) statefulSets(ns string) appsv1listers.StatefulSetNamespaceLister {
+	return c.fan.sets[ns].StatefulSets.Lister().StatefulSets(ns)
 }
 
 // Fingerprint is the SHA-256 of a secret value, hex — api.md §12.3's redaction primitive: the

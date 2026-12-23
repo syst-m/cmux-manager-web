@@ -1,5 +1,5 @@
-# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, Role, RoleBinding, ClusterRole,
-# ClusterRoleBinding.
+# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, ClusterRole, RoleBinding, provisioner
+# ClusterRole + ClusterRoleBinding, impersonation ClusterRole + ClusterRoleBinding.
 #
 # Source of truth: docs/deployment.md §6.2. Rendered to deploy/plain-yaml/00-rbac.yaml by
 # `make render` (scripts/render-manifests.py), which substitutes four render inputs:
@@ -8,7 +8,7 @@
 # others never appear here. The rendered file is committed; `make render-check` fails when a
 # template edit is committed without re-rendering.
 #
-# ServiceAccount + Role + RoleBinding for the cmux-manager-web manager.
+# ServiceAccount + ClusterRole + RoleBinding for the cmux-manager-web manager.
 #
 # The manager gets its OWN identity rather than borrowing serviceaccount/cmux-dev, which the
 # pod it would otherwise run beside already has. Three reasons, in the order they matter:
@@ -44,10 +44,18 @@ metadata:
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 ---
-# Role for the cmux-manager-web manager, namespaced to ade-sandbox.
+# ClusterRole for the cmux-manager-web manager — the big per-namespace rules, bound per-namespace
+# through RoleBindings.
+#
+# WP104 (M9) renamed it from the Role it used to be. The manager now watches a *set* of
+# namespaces (CMXW_KUBE_NAMESPACES), and a ClusterRole bound per-namespace is the shape that
+# covers a set while every grant stays namespace-scoped: each namespace in the set carries one
+# RoleBinding to this ClusterRole, exactly as ade-sandbox's did when this was a Role. The read
+# verbs and the resourceNames narrowing below are unchanged from the Role; M9 adds one rule pair
+# (create/delete, below) and widens the scope from one namespace to the configured set.
 #
 # Read verbs cover the inventory, health, config-drift and log views. The write verbs are the
-# small allowlist plan.md Q3 settles:
+# small allowlist plan.md Q3 settles, plus M9's machine bundle:
 #
 #   pods/log (get)          the live-log viewer and the terminal's history pane
 #   pods/exec (create)      the browser terminal. THE dangerous one — exec runs arbitrary
@@ -62,18 +70,27 @@ metadata:
 #   statefulsets (patch)    the roll action — rewrite the image and the annotations
 #   statefulsets/scale      hibernate / wake, replicas 1 -> 0 -> 1. A separate rule because
 #                           the scale subresource is not covered by `statefulsets: patch`.
+#   statefulsets, services  the M9 machine bundle (create/delete): internal/kube/machine.go
+#                           renders and applies StatefulSets and Services into any managed
+#                           namespace — apply creates, teardown deletes. The pair rides on the
+#                           existing statefulsets rule and a new services rule.
 #
-# Deliberately absent: `deployments`, `daemonsets`, `jobs`, `nodes`, `namespaces`,
-# `clusterroles`, `clusterrolebindings`, `certificates`. The manager does not create the
-# Certificate (cert-manager does, from §6.5) and it does not list nodes in v1 — `kubectl get
-# nodes` is Forbidden for the current identity today and nothing in v1 needs it; the node
-# name comes from pod spec.nodeName. v2 widens this by namespace opt-in label, not by going
-# cluster-wide.
+# Deliberately absent: `deployments`, `daemonsets`, `jobs`, `nodes`, `clusterroles`,
+# `clusterrolebindings`, `certificates`. The manager does not create the Certificate
+# (cert-manager does, from §6.5) and it does not list nodes in v1 — `kubectl get nodes` is
+# Forbidden for the current identity today and nothing in v1 needs it; the node name comes from
+# pod spec.nodeName. The old note predicted the widening: "v2 widens this by namespace opt-in
+# label, not by going cluster-wide." WP104 took exactly that path — the provisioner grant below
+# and the per-namespace bindings widen the set, and this ClusterRole still only bites where a
+# binding says.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+kind: ClusterRole
 metadata:
-  name: cmux-manager-web
-  namespace: ade-sandbox
+  # The -namespaced suffix exists because the rename gave up the bare name: `cmux-manager-web`
+  # alone is the name of the ServiceAccount, the RoleBinding, the Deployment and more, and the
+  # bindings below — this file ships the ade-sandbox one, EnsureNamespace ships the rest —
+  # have to point the role at a name that is only the role's.
+  name: cmux-manager-web-namespaced
   labels:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
@@ -119,12 +136,13 @@ rules:
   # get secret/cmux-ssh-key -n ade-sandbox → yes, and get secret/ade-agent-keys -n ade-sandbox →
   # no (the namespace holds a fourth Secret the rules do not name — the narrowing bites even
   # inside its own namespace); get secret and create pods/exec in kube-system, monitoring and
-  # freeidp → no; and no ClusterRoleBinding anywhere references the SA. So the Role is
-  # ade-sandbox-only at both levels — and the app's own read path agrees: every informer and
-  # GetSecret is scoped to the one namespace cfg.Kube.Namespace names, so a session in a second
-  # namespace never enters the list the handlers resolve {id} against. Single-namespace is the
-  # intended v1 scoping, not an oversight; v2 widens by namespace opt-in label, as the "Deliberately
-  # absent" note above already says.
+  # freeidp → no; and no ClusterRoleBinding anywhere references the SA. So the Role was
+  # ade-sandbox-only at both levels — and the app's own read path agreed: every informer and
+  # GetSecret was scoped to the one namespace cfg.Kube.Namespace names, so a session in a second
+  # namespace never entered the list the handlers resolve {id} against. Single-namespace was the
+  # intended v1 scoping, not an oversight; WP104 (M9) is the widening that note predicted — the
+  # set now comes from cfg.Namespaces, and the rules bite in exactly the namespaces the set's
+  # RoleBindings cover.
   - apiGroups: [""]
     resources: ["pods", "services", "events", "persistentvolumeclaims",
                 "configmaps", "statefulsets"]
@@ -138,6 +156,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]
+  # M9 (WP104): the machine bundle's write pair on services — apply creates and replaces
+  # StatefulSets/Services (internal/kube/machine.go), teardown deletes them.
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["create", "delete"]
   - apiGroups: [""]
     resources: ["secrets"]
     resourceNames: ["cmux-manager-web-auth"]
@@ -148,11 +171,16 @@ rules:
     verbs: ["get", "list", "watch", "patch", "update"]
   - apiGroups: ["apps"]
     resources: ["statefulsets"]
-    verbs: ["get", "list", "watch", "patch", "update"]
+    verbs: ["get", "list", "watch", "patch", "update", "create", "delete"]
   - apiGroups: ["apps"]
     resources: ["statefulsets/scale"]
     verbs: ["get", "patch", "update"]
 ---
+# The per-namespace leg of the M9 triangle (WP104): one RoleBinding per managed namespace,
+# binding the manager's SA to the ClusterRole above. This file ships the ade-sandbox binding;
+# every namespace CMXW_KUBE_NAMESPACES adds arrives through internal/kube/machine.go's
+# EnsureNamespace, which writes the identical shape. The binding is what turns the ClusterRole's
+# cluster-wide text into namespace-wide authority — unbound namespaces grant nothing.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -168,10 +196,69 @@ metadata:
 roleRef:
   # No version in the group: the API server rejects `rbac.authorization.k8s.io/v1` here
   # ("roleRef.apiGroup: Unsupported value") — the §6.2 block in the doc carries the version
-  # and is wrong; the fix was found by the wave-1 server dry-run and stays fixed here.
+  # and is wrong; the fix was found by the wave-1 server dry-run and stays fixed here. The kind
+  # says ClusterRole since WP104: the rename from the Role carried the binding's reference with it.
   apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: cmux-manager-web
+  kind: ClusterRole
+  name: cmux-manager-web-namespaced
+subjects:
+  - kind: ServiceAccount
+    name: cmux-manager-web
+    namespace: ade-sandbox
+---
+# ClusterRole + ClusterRoleBinding — the M9 provisioner (WP104).
+#
+# Two rules, both deliberately minimum: EnsureNamespace (internal/kube/machine.go) creates the
+# Namespace object and the per-namespace RoleBinding that admits it to the set, and re-applies
+# both idempotently — so get/create/update on namespaces and rolebindings is the whole ask. No
+# delete: a namespace leaves the set by removing its binding, an operator's job, not the
+# manager's.
+#
+# The rolebindings rule is name-pinned, in the file's own established style: the manager only
+# ever writes a binding called cmux-manager-web, so resourceNames: ["cmux-manager-web"] bites
+# exactly as the secrets pin does. The residual it does NOT close: a pinned-name binding can
+# reference any roleRef, so the pin narrows the *objects* the manager can write and nothing
+# about which grant lands in them — the same honesty the impersonation ClusterRole's comment
+# one section down records for the grant table.
+#
+# It is a ClusterRole because namespaces are cluster-scoped and the set can name namespaces the
+# manager has never been bound in — the bootstrap write can only come from above.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cmux-manager-web-provisioner
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "create", "update"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    resourceNames: ["cmux-manager-web"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cmux-manager-web-provisioner
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "__VERSION__"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+roleRef:
+  # Same group quirk as the bindings above: no version in the group.
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cmux-manager-web-provisioner
 subjects:
   - kind: ServiceAccount
     name: cmux-manager-web
@@ -180,11 +267,12 @@ subjects:
 # ClusterRole + ClusterRoleBinding — D3's impersonation grant, shipped by wave 40's M8 spec
 # (docs/work-packages/wave40-tenancy.md, WP100).
 #
-# Why these two documents live HERE and not in a `NN-rbac-cluster.yaml.tmpl` of their own:
-# scripts/render-manifests.py maps one template to one plain-yaml file by basename, and all
-# three deploy/kustomize/*/kustomization.yaml files (base, dev/, prod/) list the plain-yaml
-# files by name. A separate template file would force an edit to all three kustomizations
-# into the blast radius; documents appended to an existing file keep them out of it.
+# Why the cluster-scoped documents live HERE and not in `NN-rbac-cluster.yaml.tmpl` files of
+# their own — the M9 provisioner pair and this pair alike: scripts/render-manifests.py maps one
+# template to one plain-yaml file by basename, and all three deploy/kustomize/*/kustomization.yaml
+# files (base, dev/, prod/) list the plain-yaml files by name. A separate template file would
+# force an edit to all three kustomizations into the blast radius; documents appended to an
+# existing file keep them out of it. (WP104 added its provisioner pair the same way.)
 #
 # The guard — the actual deliverable of WP100. The ClusterRole has exactly ONE rule:
 # impersonate on users and groups, with resourceNames pinned to the three M8 groups —

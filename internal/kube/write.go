@@ -33,6 +33,25 @@ import (
 // a write cannot be answered from it — and each one bumps nothing: the informer's delete/add events
 // are what move the generation counter, so a write's effect on an ETag arrives through the watch
 // rather than from the caller's optimism.
+//
+// M9 (WP104) stopped the write path from assuming one namespace. A write names its object, not its
+// namespace: writeNamespace asks the cache where the object lives and the manager's own namespace is
+// the fallback when the cache cannot answer. The sessions read path no longer assumes one namespace
+// and the write path follows it through the same resolution.
+
+// writeNamespace resolves the namespace one write targets. The object's own namespace — where the
+// cache last saw it — wins over the manager's own; when the cache has not synced or the object is
+// unknown to it (the API server can still answer for an object the watch has not delivered), the
+// manager's own namespace is the answer, which is the pre-WP104 behaviour in exactly the cases the
+// cache cannot speak for.
+func (c *Client) writeNamespace(get func() (metav1.Object, error)) string {
+	if obj, err := get(); err == nil {
+		if ns := obj.GetNamespace(); ns != "" {
+			return ns
+		}
+	}
+	return c.cfg.Namespace
+}
 
 // DefaultGracePeriod is the terminationGracePeriodSeconds a pod delete uses when the caller does not
 // name one — the pod spec's own value, which is what kubectl's default also resolves to.
@@ -52,7 +71,8 @@ func (c *Client) DeletePod(ctx context.Context, name string, graceSeconds *int64
 		g := DefaultGracePeriod
 		opts.GracePeriodSeconds = &g
 	}
-	err := c.clientset.CoreV1().Pods(c.cfg.Namespace).Delete(ctx, name, opts)
+	ns := c.writeNamespace(func() (metav1.Object, error) { return c.GetPod(name) })
+	err := c.clientset.CoreV1().Pods(ns).Delete(ctx, name, opts)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return fmt.Errorf("kube: delete pod %s: %w", name, ErrNotFound)
@@ -74,7 +94,8 @@ func (c *Client) PatchStatefulSet(ctx context.Context, name string, patch []byte
 }
 
 func (c *Client) patchStatefulSet(ctx context.Context, name string, pt types.PatchType, patch []byte) (*appsv1.StatefulSet, error) {
-	out, err := c.clientset.AppsV1().StatefulSets(c.cfg.Namespace).
+	ns := c.writeNamespace(func() (metav1.Object, error) { return c.GetStatefulSet(name) })
+	out, err := c.clientset.AppsV1().StatefulSets(ns).
 		Patch(ctx, name, pt, patch, metav1.PatchOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -132,7 +153,8 @@ func RestartAnnotationPatch(at time.Time) ([]byte, error) {
 // Merge patch, not strategic: ConfigMap has no merge-key lists, so a merge patch is both cheaper and
 // exactly the semantics wanted — `data` keys not named in the patch are left alone.
 func (c *Client) PatchConfigMap(ctx context.Context, name string, patch []byte) (*corev1.ConfigMap, error) {
-	out, err := c.clientset.CoreV1().ConfigMaps(c.cfg.Namespace).
+	ns := c.writeNamespace(func() (metav1.Object, error) { return c.GetConfigMap(name) })
+	out, err := c.clientset.CoreV1().ConfigMaps(ns).
 		Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -146,7 +168,8 @@ func (c *Client) PatchConfigMap(ctx context.Context, name string, patch []byte) 
 // PatchSecret applies a JSON merge patch to a secret — api.md §7's `PUT /sessions/{id}/keys/authorized`
 // and `POST /sessions/{id}/keys/host:regenerate`.
 func (c *Client) PatchSecret(ctx context.Context, name string, patch []byte) (*corev1.Secret, error) {
-	out, err := c.clientset.CoreV1().Secrets(c.cfg.Namespace).
+	ns := c.writeNamespace(func() (metav1.Object, error) { return c.GetSecret(ctx, name) })
+	out, err := c.clientset.CoreV1().Secrets(ns).
 		Patch(ctx, name, types.MergePatchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
@@ -216,7 +239,8 @@ func (c *Client) PodLogs(ctx context.Context, req PodLogsRequest) (io.ReadCloser
 		limit := req.LimitBytes
 		opts.LimitBytes = &limit
 	}
-	stream, err := c.clientset.CoreV1().Pods(c.cfg.Namespace).GetLogs(req.Pod, &opts).Stream(ctx)
+	ns := c.writeNamespace(func() (metav1.Object, error) { return c.GetPod(req.Pod) })
+	stream, err := c.clientset.CoreV1().Pods(ns).GetLogs(req.Pod, &opts).Stream(ctx)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("kube: logs for pod %s: %w", req.Pod, ErrNotFound)
@@ -283,6 +307,7 @@ var defaultExecutorFactory executorFactory = remotecommand.NewSPDYExecutor
 // options are the only thing the dial depends on.
 type execTarget struct {
 	pod       string
+	namespace string
 	container string
 	actor     string
 	opts      corev1.PodExecOptions
@@ -299,6 +324,7 @@ func (c *Client) resolveExec(req ExecRequest) (execTarget, error) {
 	}
 	return execTarget{
 		pod:       req.Pod,
+		namespace: c.writeNamespace(func() (metav1.Object, error) { return c.GetPod(req.Pod) }),
 		container: container,
 		actor:     req.Actor,
 		opts: corev1.PodExecOptions{
@@ -323,7 +349,7 @@ func (c *Client) dial(t execTarget) (remotecommand.Executor, error) {
 		return nil, err
 	}
 	execURL := builder.Get().
-		Namespace(c.cfg.Namespace).
+		Namespace(t.namespace).
 		Resource("pods").
 		Name(t.pod).
 		SubResource("exec").

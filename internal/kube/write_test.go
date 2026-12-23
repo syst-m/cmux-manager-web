@@ -293,6 +293,148 @@ func TestPatchesOfAMissingObjectAreNotFound(t *testing.T) {
 	}
 }
 
+// TestWritesResolveTheirNamespaceAcrossTheSet is C9's gate. WP104 parameterised the read path; the
+// write path follows it through writeNamespace — the object's own namespace wins, the manager's own
+// is the fallback. Each case places its object in the second namespace *only*, so a write whose
+// namespace resolution stayed pinned to c.cfg.Namespace targets ade-sandbox and misses.
+//
+// This is the C9 mutation's gate: parameterise cache.go, leave write.go's StatefulSets
+// call pinned to c.cfg.Namespace, and the ScaleStatefulSet case fails — the shipped wave could
+// list a machine in namespace B and could not restart, roll, scale, read the logs of, or exec
+// into it.
+func TestWritesResolveTheirNamespaceAcrossTheSet(t *testing.T) {
+	two := testSecondNamespace
+	ctx := context.Background()
+
+	client, cs := startedTestClient(t, Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace, two},
+	},
+		podWith(two, "sess-two", nil),
+		podWith(two, "sess-three", nil),
+		stsWith(two, "cmux-dev-two"),
+		cmWith(two, "ade-agent-env"),
+		secretWith(two, "ade-agent-env"),
+	)
+
+	t.Run("DeletePod reaches the second namespace", func(t *testing.T) {
+		if err := client.DeletePod(ctx, "sess-two", nil); err != nil {
+			t.Fatalf("DeletePod: %v — a delete pinned to the manager's own namespace 404s here, "+
+				"the pod exists only in %s", err, two)
+		}
+		if ns := recordedNamespace(t, cs, "delete", "pods", "sess-two"); ns != two {
+			t.Errorf("the delete went to namespace %q, want %q", ns, two)
+		}
+		if _, err := cs.CoreV1().Pods(two).Get(ctx, "sess-two", metav1.GetOptions{}); err == nil {
+			t.Errorf("the pod survived the delete in %s", two)
+		}
+	})
+
+	t.Run("the StatefulSet patches land in the second namespace", func(t *testing.T) {
+		scaled, err := client.ScaleStatefulSet(ctx, "cmux-dev-two", 3)
+		if err != nil {
+			t.Fatalf("ScaleStatefulSet: %v — the C9 mutation: the patch went to %s and missed, "+
+				"because the object lives only in %s", err, DefaultNamespace, two)
+		}
+		if scaled.Spec.Replicas == nil || *scaled.Spec.Replicas != 3 {
+			t.Errorf("replicas after scaling = %v, want 3", scaled.Spec.Replicas)
+		}
+		if ns := recordedNamespace(t, cs, "patch", "statefulsets", "cmux-dev-two"); ns != two {
+			t.Errorf("the patch went to namespace %q, want %q", ns, two)
+		}
+	})
+
+	t.Run("PatchConfigMap reaches the second namespace", func(t *testing.T) {
+		patch, err := ConfigMapDataPatch(map[string]string{"k": "v"})
+		if err != nil {
+			t.Fatalf("ConfigMapDataPatch: %v", err)
+		}
+		if _, err := client.PatchConfigMap(ctx, "ade-agent-env", patch); err != nil {
+			t.Fatalf("PatchConfigMap: %v", err)
+		}
+		if ns := recordedNamespace(t, cs, "patch", "configmaps", "ade-agent-env"); ns != two {
+			t.Errorf("the config map patch went to namespace %q, want %q", ns, two)
+		}
+	})
+
+	t.Run("PatchSecret reaches the second namespace", func(t *testing.T) {
+		patch, err := SecretStringDataPatch(map[string]string{"authorized_keys": "x"})
+		if err != nil {
+			t.Fatalf("SecretStringDataPatch: %v", err)
+		}
+		if _, err := client.PatchSecret(ctx, "ade-agent-env", patch); err != nil {
+			t.Fatalf("PatchSecret: %v", err)
+		}
+		if ns := recordedNamespace(t, cs, "patch", "secrets", "ade-agent-env"); ns != two {
+			t.Errorf("the secret patch went to namespace %q, want %q", ns, two)
+		}
+	})
+
+	t.Run("PodLogs streams the second namespace's pod", func(t *testing.T) {
+		stream, err := client.PodLogs(ctx, PodLogsRequest{Pod: "sess-three"})
+		if err != nil {
+			t.Fatalf("PodLogs: %v", err)
+		}
+		body, err := io.ReadAll(stream)
+		if err != nil {
+			t.Fatalf("read the log stream: %v", err)
+		}
+		if string(body) != "fake logs" {
+			t.Errorf("the stream served %q, want the fake clientset's log body", body)
+		}
+		if err := stream.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if ns := recordedLogNamespace(t, cs); ns != two {
+			t.Errorf("the log read went to namespace %q, want %q", ns, two)
+		}
+	})
+}
+
+// recordedNamespace is the action inspector the cross-namespace cases need: the namespace the
+// fake recorded for one action of the given verb and resource, matched by object name. The
+// informers' own LIST/WATCH actions are in the log too, so verb and resource pin the write under
+// test; an assertion the fake recorded none fails here rather than returning "".
+func recordedNamespace(t *testing.T, cs *fake.Clientset, verb, resource, name string) string {
+	t.Helper()
+	for _, action := range cs.Actions() {
+		if action.GetVerb() != verb || action.GetResource().Resource != resource {
+			continue
+		}
+		if verb == "get" {
+			// The fake records a pods/log read as a nameless generic get on the log
+			// subresource — the request names no object, the stream does — so the
+			// subresource, not the name, pins it. One subtest reads one pod's log; the
+			// match is unambiguous. (No GetAction assertion: GetLogs goes through the REST
+			// client's Get and the fake records a GenericActionImpl, which carries only the
+			// base Action interface.)
+			if action.GetSubresource() == "log" {
+				return action.GetNamespace()
+			}
+			continue
+		}
+		switch a := action.(type) {
+		case k8stesting.DeleteAction:
+			if a.GetName() == name {
+				return a.GetNamespace()
+			}
+		case k8stesting.PatchAction:
+			if a.GetName() == name {
+				return a.GetNamespace()
+			}
+		}
+	}
+	t.Fatalf("the fake recorded no %s of %s %q", verb, resource, name)
+	return ""
+}
+
+// recordedLogNamespace reads the namespace off the fake's recorded pods/log GET — the same scan,
+// spelled out so the log case above reads as the log case.
+func recordedLogNamespace(t *testing.T, cs *fake.Clientset) string {
+	t.Helper()
+	return recordedNamespace(t, cs, "get", "pods", "")
+}
+
 // TestPodLogsCountsItsStreamAndRetiresItOnClose is observability.md §1.2's cmxweb_log_streams — "in-
 // flight pods/log followers" — and the claim in PodLogs' docstring that the count is only truthful
 // when it goes down on Close. A gauge decremented when PodLogs returned would report zero for every

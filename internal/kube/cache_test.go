@@ -143,8 +143,11 @@ func TestListIsSortedByNameAndStaysThatWay(t *testing.T) {
 	}
 }
 
-// TestTheCacheIsScopedToOneNamespace is the hard edge: an object of the same type in another
-// namespace — even one with a colliding name — must never enter the Indexer.
+// TestTheCacheIsScopedToOneNamespace is the hard edge — in the degenerate configuration the set
+// still has: with Namespaces unset, the set is [DefaultNamespace] (Normalize's default) and an
+// object of the same type in another namespace — even one with a colliding name — never enters
+// the Indexer. This is the pre-WP104 shape and the rollback shape; the test below is the set
+// doing its M9 job.
 func TestTheCacheIsScopedToOneNamespace(t *testing.T) {
 	client, _ := startedTestClient(t, Config{},
 		podWith(DefaultNamespace, "sess-one", nil),
@@ -183,6 +186,83 @@ func TestTheCacheIsScopedToOneNamespace(t *testing.T) {
 	if got.Namespace != DefaultNamespace {
 		t.Errorf("GetPod(\"sess-one\") resolved to namespace %q, want %q — the colliding object in "+
 			"kube-system shadowed the managed one", got.Namespace, DefaultNamespace)
+	}
+}
+
+// TestTheCacheSpansTheNamespacesSet is M9's read-path case: with the managed set holding two
+// namespaces, every lister resolves per namespace and the public reads sweep both. The second
+// namespace's objects enter the list — sorted with the namespace key first — a name collision
+// resolves to the manager's own namespace (Normalize prepends it), and a namespace *outside* the
+// set stays invisible.
+//
+// This is also the mutation's gate: restore `.Pods(c.cfg.Namespace)` inside the lister accessors
+// and the second namespace's pods silently stop entering the list, because the pinned lister reads
+// one namespace's Indexer for every sweep.
+func TestTheCacheSpansTheNamespacesSet(t *testing.T) {
+	two := testSecondNamespace
+	client, _ := startedTestClient(t, Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace, two},
+	},
+		podWith(DefaultNamespace, "sess-one", nil),
+		podWith(two, "sess-two", nil),
+		podWith(two, "sess-one", nil), // the collision: same name, other namespace
+		svcWith(DefaultNamespace, "cmux-manager-web"),
+		svcWith(two, "orca-dev"),
+		stsWith(two, "cmux-dev"),
+		podWith("kube-system", "coredns", nil), // outside the set entirely
+	)
+
+	pods, err := client.ListPods()
+	if err != nil {
+		t.Fatalf("ListPods: %v", err)
+	}
+	got := []string{}
+	for _, pod := range pods {
+		got = append(got, pod.Namespace+"/"+pod.Name)
+	}
+	want := []string{DefaultNamespace + "/sess-one", two + "/sess-one", two + "/sess-two"}
+	if !equal(got, want) {
+		t.Errorf("ListPods across [%s %s] = %v, want %v — the second namespace's pods must enter "+
+			"the list, namespace key first", DefaultNamespace, two, got, want)
+	}
+
+	// The collision resolves deterministically: the manager's own namespace is first in the set.
+	collided, err := client.GetPod("sess-one")
+	if err != nil {
+		t.Fatalf("GetPod(\"sess-one\"): %v", err)
+	}
+	if collided.Namespace != DefaultNamespace {
+		t.Errorf("GetPod(\"sess-one\") resolved to namespace %q, want %q — the collision resolved "+
+			"the wrong way round", collided.Namespace, DefaultNamespace)
+	}
+	other, err := client.GetPod("sess-two")
+	if err != nil {
+		t.Fatalf("GetPod(\"sess-two\"): %v", err)
+	}
+	if other.Namespace != two {
+		t.Errorf("GetPod(\"sess-two\") resolved to namespace %q, want %q", other.Namespace, two)
+	}
+
+	// A namespace the set does not name is not watched: no informer holds it, so it misses.
+	if _, err := client.GetPod("coredns"); !IsNotFound(err) {
+		t.Errorf("GetPod(\"coredns\") = %v, want a miss — kube-system is outside the managed set", err)
+	}
+
+	// The other listers sweep the set the same way.
+	services, err := client.ListServices()
+	if err != nil {
+		t.Fatalf("ListServices: %v", err)
+	}
+	if svc := services[len(services)-1]; svc.Namespace != two || svc.Name != "orca-dev" {
+		t.Errorf("the second namespace's service did not enter the list: %v", objectNamesAll(services))
+	}
+	sts, err := client.ListStatefulSets()
+	if err != nil {
+		t.Fatalf("ListStatefulSets: %v", err)
+	}
+	if len(sts) != 1 || sts[0].Namespace != two || sts[0].Name != "cmux-dev" {
+		t.Errorf("ListStatefulSets = %v, want the one in %s", objectNamesAll(sts), two)
 	}
 }
 
@@ -301,7 +381,7 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 		// Events is the one type the list/get set covers on the list side only — there is no
 		// GetEvent accessor — so its two rows go through the lister the other accessors are built
 		// from, which is the same Indexer read.
-		{"events", "ev-one", func(c *Client) (metav1.Object, error) { return c.events().Get("ev-one") }},
+		{"events", "ev-one", func(c *Client) (metav1.Object, error) { return c.events(c.cfg.Namespace).Get("ev-one") }},
 	}
 
 	misses := []struct {
@@ -317,7 +397,7 @@ func TestGetAccessorsFindAndMiss(t *testing.T) {
 			return err
 		}},
 		{"statefulsets", func(c *Client) error { _, err := c.GetStatefulSet("nope"); return err }},
-		{"events", func(c *Client) error { _, err := c.events().Get("nope"); return err }},
+		{"events", func(c *Client) error { _, err := c.events(c.cfg.Namespace).Get("nope"); return err }},
 	}
 
 	for _, tc := range hits {

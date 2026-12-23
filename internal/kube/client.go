@@ -2,10 +2,13 @@
 // resource type, and the synced cache that serves every read.
 //
 // The shape is docs/data-flow.md §2 and docs/architecture.md §3's first "decision worth its salt":
-// one SharedInformerFactory scoped to a single namespace, one informer per type, and an Indexer
-// behind every read. A per-request GET is the failure that pattern exists to prevent — N browsers ×
-// M polls × K types rate-limits the ServiceAccount and makes the first user's page slow for the
-// second one — so even in scaffold form the read path goes through the cache and not the API.
+// one SharedInformerFactory scoped to the managed namespace *set*, one informer per type, and an
+// Indexer behind every read. A per-request GET is the failure that pattern exists to prevent — N
+// browsers × M polls × K types rate-limits the ServiceAccount and makes the first user's page slow
+// for the second one — so even in scaffold form the read path goes through the cache and not the API.
+// M9 (WP104) widened the scope from one namespace to Config.Namespaces: the factory watches the
+// set, the read path reads across it, and the degenerate one-namespace configuration — the shape
+// every release before WP104 ran — falls out of the same code.
 //
 // One read is the exception, and it is by name: GetSecret. It was a collection-informer read until
 // WP32 took it out, and its informer was the one the Role's resourceNames rules could never
@@ -34,21 +37,23 @@ import (
 	"sync/atomic"
 	"time"
 
-	"k8s.io/client-go/informers"
 	appsv1informers "k8s.io/client-go/informers/apps/v1"
 	corev1informers "k8s.io/client-go/informers/core/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/tools/remotecommand"
 
 	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
 
-// DefaultNamespace is the namespace the app manages. data-flow.md §2 makes namespace scoping "a hard
+// DefaultNamespace is the app's own namespace. data-flow.md §2 makes namespace scoping "a hard
 // edge, not a config nicety": the identity in use (system:serviceaccount:ade-sandbox:cmux-dev) is
 // namespace-scoped, so a cluster-scoped factory returns Forbidden and the pod sits at /readyz 503
-// forever. Multi-namespace management is v2 and needs a Role/RoleBinding per namespace.
+// forever. Multi-namespace management needs a Role/RoleBinding per namespace — and WP104's RBAC
+// triangle (ClusterRole cmux-manager-web-namespaced plus a per-namespace RoleBinding, the shape
+// EnsureNamespace reproduces for every new namespace) is exactly that.
 const DefaultNamespace = "ade-sandbox"
 
 // DefaultResync is data-flow.md §2's resync period (10m — "re-delivers known state so a missed
@@ -70,8 +75,21 @@ const (
 
 // Config is the `kube:` block of config.yaml plus the flags that override it.
 type Config struct {
-	// Namespace scopes every informer and every request. Empty means DefaultNamespace.
+	// Namespace is the manager's own namespace — the namespace the Deployment's informers watch
+	// first and the one a write falls back to when the object's own namespace is unknown. Empty
+	// means DefaultNamespace.
 	Namespace string
+	// Namespaces is the full set the client manages: M9's multi-namespace widening. Every
+	// informer watches the set (informers.go: one factory per namespace), every List is a union
+	// over it, and every Get scans it in order.
+	//
+	// The set's *default* is Namespace's own value — unset degenerate back to the single
+	// namespace pre-WP104 ran on, byte-identical to the 086e2d3 shape. The key is therefore an
+	// extension and never a requirement: unsetting CMXW_KUBE_NAMESPACES must always restore the
+	// one-namespace behavior, which is what makes the rollback lever the env key itself and not a
+	// flag somewhere. Normalize is where the default is built, so every entry path (env, config
+	// file, flag, InCluster) converges on the same rule.
+	Namespaces []string
 	// API is the API server URL. Empty means in-cluster (rest.InClusterConfig), which is what the
 	// Deployment uses; set it together with TokenFile to run against a cluster from a workstation.
 	API string
@@ -85,17 +103,42 @@ type Config struct {
 	Resync time.Duration
 }
 
-// InCluster returns the config the Deployment runs with: namespace ade-sandbox, credentials from the
-// mounted service-account volume, default resync.
+// InCluster returns the config the Deployment runs with: namespace ade-sandbox (the one
+// single-namespace deployment M9 still permits by default), credentials from the mounted
+// service-account volume, default resync.
 func InCluster() Config {
-	return Config{Namespace: DefaultNamespace, Resync: DefaultResync}
+	return Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace},
+		Resync:     DefaultResync,
+	}
 }
 
 // Normalize fills the defaults so callers can pass a partially-filled Config.
+//
+// Namespaces is normalised to the watched set: Namespace first, then every named entry, blanks
+// and duplicates dropped. With Namespaces unset — the pre-WP104 shape and the rollback shape —
+// the set is exactly [Namespace], which is the degenerate single-namespace default the Config
+// docblock promises. The set is never empty: it always contains at least Namespace.
 func (c Config) Normalize() Config {
 	if c.Namespace == "" {
 		c.Namespace = DefaultNamespace
 	}
+	set := make([]string, 0, len(c.Namespaces)+1)
+	seen := make(map[string]bool, len(c.Namespaces)+1)
+	add := func(ns string) {
+		ns = strings.TrimSpace(ns)
+		if ns == "" || seen[ns] {
+			return
+		}
+		seen[ns] = true
+		set = append(set, ns)
+	}
+	add(c.Namespace)
+	for _, ns := range c.Namespaces {
+		add(ns)
+	}
+	c.Namespaces = set
 	if c.Resync <= 0 {
 		c.Resync = DefaultResync
 	}
@@ -271,16 +314,20 @@ type Client struct {
 	newExecutor executorFactory
 
 	clientset kubernetes.Interface
-	factory   informers.SharedInformerFactory
-	informers Informers
 
-	// secretInformers holds one name-scoped Secret informer per name in watchedSecretNames
-	// (informers.go), built beside the factory rather than through it: the factory dedupes one
-	// informer per Go type, and three differently-filtered Secret informers sharing a factory
-	// collapse into one. They are deliberately not in Informers — /readyz keeps the six — so a
-	// Forbidden on the scoped set degrades GetSecret to its by-name GET instead of re-running
-	// WP32's hang. See wireSecretInformers.
-	secretInformers map[string]corev1informers.SecretIndexInformer
+	// fan is the informer set across the managed namespace set: one factory per namespace, the six
+	// typed informers of each as an Informers struct, and the flat store list Start waits on
+	// (informers.go:newFan). c.fan.sets[c.cfg.Namespace] is the manager's own namespace's set.
+	fan informerFan
+
+	// secretInformers holds one name-scoped Secret informer per (namespace, name) pair — the
+	// watchedSecretNames set (informers.go) crossed with the managed namespace set — built beside
+	// the factory rather than through it: the factory dedupes one informer per Go type, and three
+	// differently-filtered Secret informers sharing a factory collapse into one. They are
+	// deliberately not in Informers — /readyz keeps the six — so a Forbidden on the scoped set
+	// degrades GetSecret to its by-name GET instead of re-running WP32's hang. See
+	// wireSecretInformers.
+	secretInformers map[secretTarget]corev1informers.SecretIndexInformer
 
 	// names maps each informer's Go type onto the resource name used by cmxweb_cache_objects and
 	// the /readyz body, so client-go's WaitForCacheSync result can be reported in the app's own
@@ -353,8 +400,7 @@ func newClient(cfg Config, restCfg *rest.Config, cs kubernetes.Interface) (*Clie
 
 // newClientWithExecutor is newClient with the exec dialer supplied rather than defaulted.
 func newClientWithExecutor(cfg Config, restCfg *rest.Config, cs kubernetes.Interface, exec executorFactory) (*Client, error) {
-	factory := newFactory(cs, cfg)
-	inf, names, err := wireInformers(factory)
+	fan, names, err := newFan(cs, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -363,8 +409,7 @@ func newClientWithExecutor(cfg Config, restCfg *rest.Config, cs kubernetes.Inter
 		restCfg:         restCfg,
 		newExecutor:     exec,
 		clientset:       cs,
-		factory:         factory,
-		informers:       inf,
+		fan:             fan,
 		secretInformers: wireSecretInformers(cs, cfg),
 		names:           names,
 		log:             logx.Named(nil, logx.LoggerKube),
@@ -390,8 +435,10 @@ func (c *Client) RESTConfig() *rest.Config { return c.restCfg }
 // a name the scoped watch does not cover or has not synced yet.
 func (c *Client) Clientset() kubernetes.Interface { return c.clientset }
 
-// Informers exposes the six informers, and through them their Listers and Indexers.
-func (c *Client) Informers() Informers { return c.informers }
+// Informers exposes the six informers of the manager's own namespace, and through them their
+// Listers and Indexers. The whole set — every namespace Config.Namespaces names — is the fan
+// behind them; this accessor is the single-namespace view the M8-era callers were written against.
+func (c *Client) Informers() Informers { return c.fan.sets[c.cfg.Namespace] }
 
 // Generation returns the informer delta counter — the first half of an ETag (api.md §1.5).
 func (c *Client) Generation() uint64 { return c.generation.Load() }
@@ -409,10 +456,13 @@ func (c *Client) Start(ctx context.Context) error {
 	c.mu.Unlock()
 
 	// StartWithContext does not block, and client-go warns that calling it from a goroutine races
-	// with the wait below — so it runs inline here and the wait follows it in program order.
-	c.factory.StartWithContext(ctx)
+	// with the wait below — so each factory runs inline here and the wait follows it in program
+	// order. One factory per namespace (newFan), each started the same way.
+	for _, factory := range c.fan.factories {
+		factory.StartWithContext(ctx)
+	}
 
-	// The scoped Secret informers run beside the factory, not inside it: one goroutine each, and
+	// The scoped Secret informers run beside the factories, not inside them: one goroutine each, and
 	// the wait below does not include them. That exclusion is the graceful-degradation path —
 	// GetSecret answers from the by-name GET until each informer syncs, so a slow or Forbidden
 	// scoped watch delays the cache, never the readiness gate.
@@ -421,35 +471,44 @@ func (c *Client) Start(ctx context.Context) error {
 		go func() { secretInf.RunWithContext(ctx) }()
 	}
 
-	res := c.factory.WaitForCacheSyncWithContext(ctx)
-	if err := res.AsError(); err != nil {
-		for kind, ok := range res.Synced {
-			if !ok {
-				return fmt.Errorf("kube: informer %s did not sync: %w", c.informerName(kind), err)
+	syncs := make([]cache.InformerSynced, 0, len(c.fan.stores))
+	for _, ni := range c.fan.stores {
+		syncs = append(syncs, ni.informer.HasSynced)
+	}
+	if !cache.WaitForCacheSync(ctx.Done(), syncs...) {
+		for _, ni := range c.fan.stores {
+			if !ni.informer.HasSynced() {
+				return fmt.Errorf("kube: informer %s did not sync: %w", ni.name, ctx.Err())
 			}
 		}
-		return fmt.Errorf("kube: informers did not sync: %w", err)
+		return fmt.Errorf("kube: informers did not sync: %w", ctx.Err())
 	}
-	c.log.Info("informers synced", slog.String("namespace", c.cfg.Namespace),
+	c.log.Info("informers synced", slog.Any("namespaces", c.cfg.Namespaces),
 		slog.Duration("resync", c.cfg.Resync))
 	return ctx.Err()
 }
 
-// HasSynced is the /readyz condition.
-func (c *Client) HasSynced() bool { return c.informers.AllSynced() }
-
-// Synced is the per-type breakdown for the /readyz body and the cmxweb_cache_objects gauge.
-func (c *Client) Synced() map[string]bool { return c.informers.Synced() }
-
-// informerName maps a WaitForCacheSync key onto the resource name the metrics and the probe body
-// use, so the two agree. Unknown types fall back to the Go type name rather than "unknown", because
-// a name in a log line is the difference between a diagnosis and a guess.
-func (c *Client) informerName(t reflect.Type) string {
-	if n, ok := c.names[t]; ok {
-		return n
+// HasSynced is the /readyz condition: every informer of every namespace in the set has synced.
+func (c *Client) HasSynced() bool {
+	for _, set := range c.fan.sets {
+		if !set.AllSynced() {
+			return false
+		}
 	}
-	if t == nil {
-		return "unknown"
+	return true
+}
+
+// Synced is the per-type breakdown for the /readyz body and the cmxweb_cache_objects gauge. Across
+// the set a type is synced when every namespace's informer for it has synced.
+func (c *Client) Synced() map[string]bool {
+	out := c.fan.sets[c.cfg.Namespace].Synced()
+	for ns, set := range c.fan.sets {
+		if ns == c.cfg.Namespace {
+			continue
+		}
+		for resource, ok := range out {
+			out[resource] = ok && set.Synced()[resource]
+		}
 	}
-	return t.String()
+	return out
 }

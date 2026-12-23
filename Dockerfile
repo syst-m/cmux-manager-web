@@ -42,6 +42,11 @@ COPY api/ ./api/
 # Omitting this directory fails the build with "pattern all:dist: no matching files found".
 # No node toolchain is needed in this stage because the bundle is a committed artifact.
 COPY web/ ./web/
+# And again for machinetemplates/ (WP104): the M9 embed package — a top-level Go package
+# carrying the mirror of deploy/machine-templates/ that internal/kube/machine.go renders.
+# go:embed cannot cross `..`, and .dockerignore excludes deploy/ from this context, so the
+# mirror is the payload. Omitting it fails the build on the import in internal/kube.
+COPY machinetemplates/ ./machinetemplates/
 
 # The ldflags-injected Version/Commit are the same values `make build` injects locally, and
 # they surface in cmxweb_build_info, /api/v1/version, and the OCI labels below. CGO off — the

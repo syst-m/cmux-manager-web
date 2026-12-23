@@ -1,0 +1,433 @@
+package kube
+
+// machine.go is M9's cluster core: the machine bundle. A *machine* is the StatefulSet and its two
+// Services — the cmux dev shell or the orca workspace — rendered from D8's template, stamped with
+// the two annotations deploy/machine-templates' header names, and applied into any namespace of the
+// managed set.
+//
+// The render pipeline is the whole file's argument, so it goes slowly:
+//
+//  1. the template is read from the embedded tree (the machinetemplates/ package — go:embed
+//     cannot cross `..`, which is why the mirror lives under the top level like api/ and web/);
+//  2. seven placeholders are substituted; any leftover __PLACEHOLDER__ fails the render rather
+//     than shipping a manifest with a hole in it;
+//  3. every document is stamped: cmux.io/rendered-from carries the sha256 of the template's raw
+//     bytes, so an audit can say exactly which template produced a running machine, and
+//     cmux.io/owner names the user who asked for it (D8);
+//  4. the stamped documents are decoded — gopkg.in/yaml.v3 into a generic map, a JSON round trip
+//     into the typed k8s structs whose json tags match the YAML keys — and applied.
+//
+// The round trip is why yaml.v3 and not sigs.k8s.io/yaml: the latter would promote an indirect
+// dependency in go.mod, and go.mod is owned by the dependency gate (tidy-check), not by this work
+// package.
+//
+// Apply is create-or-update, never blind create: a machine that already exists is fetched, its
+// ResourceVersion carried onto the new object, and the update replaces it. That is what makes
+// ApplyMachine idempotent — the same spec applied twice lands the same cluster.
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"regexp"
+	"sort"
+	"strings"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"gopkg.in/yaml.v3"
+
+	machinetemplates "github.com/syst-m/cmux-manager-web/machinetemplates"
+)
+
+// The two stamps D8 puts on every document the bundle renders. renderedFrom is the provenance:
+// sha256 of the template file's raw bytes. owner is the human — the machine belongs to someone.
+const (
+	renderedFromAnnotation = "cmux.io/rendered-from"
+	ownerAnnotation        = "cmux.io/owner"
+)
+
+// The ClusterRole names of the RBAC triangle (deploy/templates/00-rbac.yaml.tmpl): the per-
+// namespace rules every managed namespace binds through a RoleBinding, and the provisioner grant
+// EnsureNamespace acts through. EnsureNamespace binds the first in every namespace it creates; the
+// second is what lets it.
+const (
+	namespacedClusterRole  = "cmux-manager-web-namespaced"
+	provisionerClusterRole = "cmux-manager-web-provisioner"
+)
+
+// Machine defaults. The spec is the caller's except these: a machine is one replica unless told
+// otherwise, sized like the dev shell's committed defaults, and storage is the data volume.
+const (
+	defaultMachineCPU     = "500m"
+	defaultMachineMemory  = "1Gi"
+	defaultMachineStorage = "20Gi"
+)
+
+// leftoverPlaceholder catches a __PLACEHOLDER__ the substitution table did not cover — the same
+// shape scripts/render-manifests.py's LEFTOVER check fails on, at runtime.
+var leftoverPlaceholder = regexp.MustCompile(`__[A-Z0-9_]+__`)
+
+// MachineSpec is one machine request: the name it gets, the namespace it lands in, the human who
+// owns it, which of D8's templates renders it (cmux or orca), the image it runs, and the shape of
+// its workload.
+//
+// Namespace, CPU, Memory and Storage have defaults — the manager's own namespace and the
+// constants above. Name, Template, Owner and Image are required: an unnamed machine, an
+// untemplated one, an unowned one and an image-less one are four different caller bugs, and each
+// says so by name below rather than silently landing something.
+type MachineSpec struct {
+	Name      string
+	Namespace string
+	Owner     string
+	Template  string
+	Image     string
+	Replicas  int32
+	CPU       string
+	Memory    string
+	Storage   string
+}
+
+// MachineResult is what an apply produced: the identity the spec resolved to, the provenance
+// stamp both documents carry, and the "kind/name" list of the objects applied — sorted, so two
+// identical applies produce byte-identical results and the list can be diffed.
+type MachineResult struct {
+	Name         string
+	Namespace    string
+	RenderedFrom string
+	Applied      []string
+}
+
+// machineDefaults fills the spec's defaulted fields. It is a method so the namespace default is the
+// manager's own — the first entry of the watched set — and not a free-floating guess.
+func (c *Client) machineDefaults(spec MachineSpec) MachineSpec {
+	if spec.Namespace == "" {
+		spec.Namespace = c.cfg.Namespace
+	}
+	if spec.Replicas <= 0 {
+		spec.Replicas = 1
+	}
+	if spec.CPU == "" {
+		spec.CPU = defaultMachineCPU
+	}
+	if spec.Memory == "" {
+		spec.Memory = defaultMachineMemory
+	}
+	if spec.Storage == "" {
+		spec.Storage = defaultMachineStorage
+	}
+	return spec
+}
+
+// validateMachine is the four required fields and the template membership test. The template name
+// is checked against the embedded tree itself — a template that renders but is not in the embed is
+// a file the image build dropped, which is the failure this check is for.
+func validateMachine(spec MachineSpec) error {
+	for _, req := range []struct{ field, value string }{
+		{"Name", spec.Name},
+		{"Template", spec.Template},
+		{"Owner", spec.Owner},
+		{"Image", spec.Image},
+	} {
+		if strings.TrimSpace(req.value) == "" {
+			return fmt.Errorf("kube: machine %q: %s is required", spec.Name, req.field)
+		}
+	}
+	known, err := MachineTemplates()
+	if err != nil {
+		return err
+	}
+	for _, name := range known {
+		if spec.Template == name {
+			return nil
+		}
+	}
+	return fmt.Errorf("kube: machine %q: unknown template %q (have: %s)",
+		spec.Name, spec.Template, strings.Join(known, ", "))
+}
+
+// renderMachine runs the pipeline's steps 1-3: template, substitution, stamp. The returned map is
+// the generic-YAML form every document decodes from, and the string is the rendered-from value.
+func renderMachine(spec MachineSpec) (docs []map[string]any, renderedFrom string, err error) {
+	raw, err := fs.ReadFile(mustTemplates(), spec.Template+".yaml.tmpl")
+	if err != nil {
+		return nil, "", fmt.Errorf("kube: machine %q: read template %q: %w", spec.Name, spec.Template, err)
+	}
+	sum := sha256.Sum256(raw)
+	renderedFrom = "sha256:" + hex.EncodeToString(sum[:])
+
+	text := strings.NewReplacer(
+		"__NAME__", spec.Name,
+		"__NAMESPACE__", spec.Namespace,
+		"__IMAGE__", spec.Image,
+		"__REPLICAS__", fmt.Sprint(spec.Replicas),
+		"__CPU__", spec.CPU,
+		"__MEMORY__", spec.Memory,
+		"__STORAGE__", spec.Storage,
+	).Replace(string(raw))
+
+	if leftover := leftoverPlaceholder.FindString(text); leftover != "" {
+		return nil, "", fmt.Errorf("kube: machine %q: template %q left the placeholder %s unsubstituted",
+			spec.Name, spec.Template, leftover)
+	}
+
+	// Step 3: stamp every document. The annotations go on the generic map before decoding, so the
+	// stamps survive the round trip and cannot be lost by a template that forgets the keys — the
+	// templates deliberately carry no annotations block at all.
+	// yaml.v3's Decoder returns io.EOF at end of stream; anything else is a parse failure.
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	for {
+		var doc map[string]any
+		if err := dec.Decode(&doc); err != nil {
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			return nil, "", fmt.Errorf("kube: machine %q: template %q: %w", spec.Name, spec.Template, err)
+		}
+		if doc == nil {
+			continue
+		}
+		stamp(doc, renderedFrom, spec.Owner)
+		docs = append(docs, doc)
+	}
+	if len(docs) == 0 {
+		return nil, "", fmt.Errorf("kube: machine %q: template %q rendered no documents", spec.Name, spec.Template)
+	}
+	return docs, renderedFrom, nil
+}
+
+// stamp sets the two D8 annotations on one generic document's metadata, creating the blocks it
+// needs. It writes through the map, so a template that already carries either annotation is
+// overwritten rather than merged — the render's stamps are the truth.
+func stamp(doc map[string]any, renderedFrom, owner string) {
+	meta, _ := doc["metadata"].(map[string]any)
+	if meta == nil {
+		meta = map[string]any{}
+		doc["metadata"] = meta
+	}
+	ann, _ := meta["annotations"].(map[string]any)
+	if ann == nil {
+		ann = map[string]any{}
+		meta["annotations"] = ann
+	}
+	ann[renderedFromAnnotation] = renderedFrom
+	ann[ownerAnnotation] = owner
+}
+
+// MachineTemplates lists D8's templates — the embedded file names without their .tmpl suffix,
+// sorted: "cmux", "orca".
+func MachineTemplates() ([]string, error) {
+	entries, err := fs.ReadDir(mustTemplates(), ".")
+	if err != nil {
+		return nil, fmt.Errorf("kube: read the embedded machine templates: %w", err)
+	}
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".yaml.tmpl") {
+			// The name minus the *whole* suffix: renderMachine reads spec.Template+".yaml.tmpl",
+			// so the names this returns are "cmux" and "orca" — stripping only ".tmpl" would
+			// leave "cmux.yaml", which no valid spec.Template can ever name and validateMachine
+			// would reject every request for.
+			out = append(out, strings.TrimSuffix(e.Name(), ".yaml.tmpl"))
+		}
+	}
+	sort.Strings(out)
+	if len(out) == 0 {
+		return nil, fmt.Errorf("kube: the embedded machine templates are empty")
+	}
+	return out, nil
+}
+
+// ApplyMachine renders the spec's machine and applies every document it produced. The write is
+// create-or-update: an object that already exists is fetched and its ResourceVersion carried onto
+// the replacement, so applying the same spec twice — a retry, a re-render after a template edit —
+// converges instead of colliding.
+func (c *Client) ApplyMachine(ctx context.Context, spec MachineSpec) (*MachineResult, error) {
+	spec = c.machineDefaults(spec)
+	if err := validateMachine(spec); err != nil {
+		return nil, err
+	}
+	docs, renderedFrom, err := renderMachine(spec)
+	if err != nil {
+		return nil, err
+	}
+
+	result := &MachineResult{Name: spec.Name, Namespace: spec.Namespace, RenderedFrom: renderedFrom}
+	for _, doc := range docs {
+		ref, err := applyDocument(ctx, c, spec.Namespace, doc)
+		if err != nil {
+			return nil, err
+		}
+		result.Applied = append(result.Applied, ref)
+	}
+	sort.Strings(result.Applied)
+	return result, nil
+}
+
+// applyDocument decodes one generic document into its typed object and creates or updates it. The
+// kind decides the type: the bundle is StatefulSets and Services and nothing else, and a document
+// claiming another kind is a template bug the message names.
+func applyDocument(ctx context.Context, c *Client, namespace string, doc map[string]any) (string, error) {
+	kind, _ := doc["kind"].(string)
+	meta, _ := doc["metadata"].(map[string]any)
+	name, _ := meta["name"].(string)
+	if name == "" {
+		return "", fmt.Errorf("kube: apply a %s document with no metadata.name", kind)
+	}
+	ref := kind + "/" + name
+
+	// The JSON round trip: the generic map (yaml.v3's vocabulary) becomes JSON (the typed structs'
+	// json tags' vocabulary), and the typed structs parse it natively.
+	asJSON, err := json.Marshal(doc)
+	if err != nil {
+		return "", fmt.Errorf("kube: %s %s: re-encode: %w", kind, name, err)
+	}
+
+	switch kind {
+	case "StatefulSet":
+		var sts appsv1.StatefulSet
+		if err := json.Unmarshal(asJSON, &sts); err != nil {
+			return "", fmt.Errorf("kube: %s %s: decode: %w", kind, name, err)
+		}
+		sts.Namespace = namespace
+		return ref, applyStatefulSet(ctx, c, &sts)
+	case "Service":
+		var svc corev1.Service
+		if err := json.Unmarshal(asJSON, &svc); err != nil {
+			return "", fmt.Errorf("kube: %s %s: decode: %w", kind, name, err)
+		}
+		svc.Namespace = namespace
+		return ref, applyService(ctx, c, &svc)
+	default:
+		return "", fmt.Errorf("kube: apply %s: the document carries no kind a machine bundle knows", ref)
+	}
+}
+
+// applyStatefulSet and applyService are the create-or-update the two kinds share: Create first,
+// and an AlreadyExists fetches the live object so the update carries the ResourceVersion the API
+// server will optimistically-concurrency-check.
+func applyStatefulSet(ctx context.Context, c *Client, sts *appsv1.StatefulSet) error {
+	_, err := c.clientset.AppsV1().StatefulSets(sts.Namespace).Create(ctx, sts, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		live, getErr := c.clientset.AppsV1().StatefulSets(sts.Namespace).
+			Get(ctx, sts.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return fmt.Errorf("kube: apply statefulset %s: %w", sts.Name, getErr)
+		}
+		sts.ResourceVersion = live.ResourceVersion
+		_, err = c.clientset.AppsV1().StatefulSets(sts.Namespace).
+			Update(ctx, sts, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("kube: apply statefulset %s: %w", sts.Name, err)
+	}
+	return nil
+}
+
+func applyService(ctx context.Context, c *Client, svc *corev1.Service) error {
+	_, err := c.clientset.CoreV1().Services(svc.Namespace).Create(ctx, svc, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		live, getErr := c.clientset.CoreV1().Services(svc.Namespace).
+			Get(ctx, svc.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return fmt.Errorf("kube: apply service %s: %w", svc.Name, getErr)
+		}
+		svc.ResourceVersion = live.ResourceVersion
+		_, err = c.clientset.CoreV1().Services(svc.Namespace).
+			Update(ctx, svc, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return fmt.Errorf("kube: apply service %s: %w", svc.Name, err)
+	}
+	return nil
+}
+
+// EnsureNamespace admits one namespace to the managed set: the Namespace object itself, plus the
+// RoleBinding binding the CMXW_KUBE_NAMESPACES member to the manager's ClusterRole. This is the
+// per-namespace leg of the RBAC triangle (00-rbac.yaml.tmpl ships the ade-sandbox one; every
+// namespace added later arrives through this helper), and it is why the provisioner ClusterRole —
+// create/update on namespaces and rolebindings — exists at all.
+//
+// Both writes are create-or-update on the same rule ApplyMachine uses, so ensuring the same
+// namespace twice converges.
+func (c *Client) EnsureNamespace(ctx context.Context, namespace string) (*MachineResult, error) {
+	if strings.TrimSpace(namespace) == "" {
+		return nil, fmt.Errorf("kube: EnsureNamespace: the namespace is required")
+	}
+
+	result := &MachineResult{Name: namespace, Namespace: namespace}
+
+	ns := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: namespace,
+			Labels: map[string]string{
+				"app.kubernetes.io/part-of": "ade-sandbox",
+			},
+		},
+	}
+	_, err := c.clientset.CoreV1().Namespaces().Create(ctx, ns, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		live, getErr := c.clientset.CoreV1().Namespaces().Get(ctx, namespace, metav1.GetOptions{})
+		if getErr != nil {
+			return nil, fmt.Errorf("kube: ensure namespace %s: %w", namespace, getErr)
+		}
+		ns.ResourceVersion = live.ResourceVersion
+		_, err = c.clientset.CoreV1().Namespaces().Update(ctx, ns, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kube: ensure namespace %s: %w", namespace, err)
+	}
+	result.Applied = append(result.Applied, "Namespace/"+namespace)
+
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "cmux-manager-web", Namespace: namespace},
+		RoleRef: rbacv1.RoleRef{
+			APIGroup: rbacv1.GroupName,
+			Kind:     "ClusterRole",
+			Name:     namespacedClusterRole,
+		},
+		Subjects: []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      "cmux-manager-web",
+			Namespace: c.cfg.Namespace,
+		}},
+	}
+	_, err = c.clientset.RbacV1().RoleBindings(namespace).Create(ctx, binding, metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		live, getErr := c.clientset.RbacV1().RoleBindings(namespace).
+			Get(ctx, binding.Name, metav1.GetOptions{})
+		if getErr != nil {
+			return nil, fmt.Errorf("kube: ensure namespace %s: %w", namespace, getErr)
+		}
+		binding.ResourceVersion = live.ResourceVersion
+		_, err = c.clientset.RbacV1().RoleBindings(namespace).
+			Update(ctx, binding, metav1.UpdateOptions{})
+	}
+	if err != nil {
+		return nil, fmt.Errorf("kube: ensure namespace %s: %w", namespace, err)
+	}
+	result.Applied = append(result.Applied, "RoleBinding/"+binding.Name)
+	sort.Strings(result.Applied)
+	return result, nil
+}
+
+// mustTemplates is Templates() for the call sites that cannot fail — the embed is compiled in, so
+// the fs.Sub error is a programming error, and the one it would be is named here.
+func mustTemplates() fs.FS {
+	templates, err := machinetemplates.Templates()
+	if err != nil {
+		// Reached only if the embed pattern stops matching, which no build of this tree survives
+		// unnoticed anyway — the name says which side broke.
+		panic("kube: deploy/machine-templates is missing from the embed: " + err.Error())
+	}
+	return templates
+}

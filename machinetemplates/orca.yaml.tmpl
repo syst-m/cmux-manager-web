@@ -1,0 +1,96 @@
+# orca machine bundle — D8's template, WP104.
+#
+# The same contract as cmux.yaml.tmpl (see its header for the full account): rendered at runtime
+# by internal/kube/machine.go, stamped with cmux.io/rendered-from and cmux.io/owner, gated by
+# internal/kube/machine_test.go. Placeholders: __NAME__, __NAMESPACE__, __IMAGE__, __REPLICAS__,
+# __CPU__, __MEMORY__, __STORAGE__.
+#
+# The orca machine is the workspace: one process, one port — 6768, the orca web endpoint. It has
+# no web terminal of its own; a session into it goes through cmux.
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: orca
+spec:
+  replicas: __REPLICAS__
+  serviceName: __NAME__-headless
+  selector:
+    matchLabels:
+      app: __NAME__
+  template:
+    metadata:
+      labels:
+        app: __NAME__
+        app.kubernetes.io/name: __NAME__
+        app.kubernetes.io/instance: __NAME__
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/component: orca
+    spec:
+      containers:
+        - name: workspace
+          image: __IMAGE__
+          ports:
+            - name: orca
+              containerPort: 6768
+          resources:
+            requests:
+              cpu: __CPU__
+              memory: __MEMORY__
+          volumeMounts:
+            - name: data
+              mountPath: /home/dev
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: __STORAGE__
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__-headless
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: orca
+spec:
+  clusterIP: None
+  selector:
+    app: __NAME__
+  ports:
+    - name: orca
+      port: 6768
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: orca
+spec:
+  type: ClusterIP
+  selector:
+    app: __NAME__
+  ports:
+    - name: orca
+      port: 6768

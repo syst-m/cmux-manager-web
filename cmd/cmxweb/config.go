@@ -62,13 +62,19 @@ type listenConfig struct {
 // kubeSection is the `kube:` block. api/token/ca come from the projected volume in the manifest
 // (deployment.md §8.2: per-pod, 1-hour bound), which is why the ConfigMap carries only namespace and
 // resync while the manifest's env block supplies the other three.
+//
+// WP104 (M9): namespaces is the managed *set*. It is the list shape in this block — and the only
+// one, setList notwithstanding being shared with auth.TrustedProxies — and its env form is
+// CMXW_KUBE_NAMESPACES. It never has to be set: kube.Config.Normalize folds Namespace's own value
+// in first, so an unset key degenerates the set to the single pre-WP104 namespace.
 type kubeSection struct {
-	Namespace  string `yaml:"namespace"`
-	API        string `yaml:"api"`
-	TokenFile  string `yaml:"token_file"`
-	CAFile     string `yaml:"ca_file"`
-	Kubeconfig string `yaml:"kubeconfig"`
-	Resync     string `yaml:"resync"`
+	Namespace  string   `yaml:"namespace"`
+	Namespaces []string `yaml:"namespaces"`
+	API        string   `yaml:"api"`
+	TokenFile  string   `yaml:"token_file"`
+	CAFile     string   `yaml:"ca_file"`
+	Kubeconfig string   `yaml:"kubeconfig"`
+	Resync     string   `yaml:"resync"`
 }
 
 // authSection is the `auth:` block: the app group's mode, the metrics group's, the local floor, and the
@@ -280,6 +286,7 @@ func applyEnv(cfg *config) {
 	set("CMXW_AUTH_OIDC_CLIENT_ID", &cfg.Auth.OIDC.ClientID)
 	set("CMXW_AUTH_OIDC_CA_FILE", &cfg.Auth.OIDC.CAFile)
 	set("CMXW_KUBE_NAMESPACE", &cfg.Kube.Namespace)
+	setList("CMXW_KUBE_NAMESPACES", &cfg.Kube.Namespaces)
 	set("CMXW_KUBE_API", &cfg.Kube.API)
 	set("CMXW_KUBE_TOKEN_FILE", &cfg.Kube.TokenFile)
 	set("CMXW_KUBE_CA_FILE", &cfg.Kube.CAFile)
@@ -357,6 +364,7 @@ func (c config) kubeConfig() (kube.Config, error) {
 	}
 	return kube.Config{
 		Namespace:  c.Kube.Namespace,
+		Namespaces: c.Kube.Namespaces,
 		API:        c.Kube.API,
 		TokenFile:  c.Kube.TokenFile,
 		CAFile:     c.Kube.CAFile,
