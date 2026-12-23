@@ -1,7 +1,9 @@
 /**
  * Settings — the personal and deployment page: who you are and with what
- * authority, the build's own version (the binary serves this SPA, so the
- * version shown is the version running), the theme switch the mockups use,
+ * authority (WP102 added the namespace grants — M8's tenancy seam — as a card
+ * of its own below the grid, so the three cards above stay the three cards the
+ * e2e journey pins), the build's own version (the binary serves this SPA, so
+ * the version shown is the version running), the theme switch the mockups use,
  * and the metrics proxy's health as the deployment reads it.
  */
 
@@ -12,6 +14,7 @@ import { useStore } from '../state/store';
 import { sessionStore, setTheme, themeStore } from '../state/app';
 import { Card, CardHead } from '../components/Card';
 import { ErrorPanel } from '../components/EmptyState';
+import { NamespaceGrantPanel } from '../components/NamespaceGrantPanel';
 
 export function Settings() {
   const me = useStore(sessionStore).me;
@@ -78,6 +81,9 @@ export function Settings() {
             deployment's own Grafana.
           </p>
         </Card>
+      </div>
+      <div style={{ marginTop: 'var(--s-4)' }}>
+        <NamespaceGrantPanel />
       </div>
       {promErr && <div style={{ marginTop: 'var(--s-4)' }}><ErrorPanel err={promErr} /></div>}
       {prom?.degraded && (

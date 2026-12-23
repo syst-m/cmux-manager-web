@@ -41,6 +41,8 @@ const KEY = 'LOG_LEVEL';
 /** A secret name (§12) — not the same namespace as the config-map key above. */
 const SECRET = fx.revealResult.key!;
 const FILE = fx.configFiles.files![0].name;
+/** The user's first namespace grant (§9.2) — the DELETE path template's parameter. */
+const NS = fx.user.namespaces![0];
 
 interface SpecParam {
   name: string;
@@ -184,6 +186,10 @@ const EXPECT: Expectation[] = [
   { method: 'listUserTokens', verb: 'GET', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'TokenListResponse', idem: false, dry: false, confirm: false },
   { method: 'createUserToken', verb: 'POST', specPath: '/api/v1/users/{id}/tokens', path: `/api/v1/users/${USER}/tokens`, ts: 'WriteResult<TokenCreateResult>', idem: true, dry: true, confirm: true },
   { method: 'deleteUserToken', verb: 'DELETE', specPath: '/api/v1/users/{id}/tokens/{tokenId}', path: `/api/v1/users/${USER}/tokens/${TOK}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
+  // §9.2 index rows 41–43 — M8's tenancy seam (WP101's routes, WP102's mirror).
+  { method: 'namespaces', verb: 'GET', specPath: '/api/v1/users/{id}/namespaces', path: `/api/v1/users/${USER}/namespaces`, ts: 'NamespaceListResponse', idem: false, dry: false, confirm: false },
+  { method: 'addNamespace', verb: 'POST', specPath: '/api/v1/users/{id}/namespaces', path: `/api/v1/users/${USER}/namespaces`, ts: 'WriteResult<NamespaceGrant>', idem: true, dry: true, confirm: true },
+  { method: 'deleteNamespace', verb: 'DELETE', specPath: '/api/v1/users/{id}/namespaces/{namespace}', path: `/api/v1/users/${USER}/namespaces/${NS}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
   // §10 row 33, §11 row 34, §12 row 35.
   { method: 'audit', verb: 'GET', specPath: '/api/v1/audit', path: '/api/v1/audit', ts: 'AuditListResponse', idem: false, dry: false, confirm: false },
   { method: 'query', verb: 'GET', specPath: '/api/v1/query', path: '/api/v1/query', ts: 'QueryResult', idem: false, dry: false, confirm: false },
@@ -237,6 +243,9 @@ const CALLS: Record<keyof typeof api, () => Promise<unknown>> = {
   listUserTokens: () => api.listUserTokens(USER),
   createUserToken: () => api.createUserToken(USER, { name: 'ci', role: 'member', expiresAt: '2027-01-01T00:00:00Z' }),
   deleteUserToken: () => api.deleteUserToken(USER, TOK),
+  namespaces: () => api.namespaces(USER),
+  addNamespace: () => api.addNamespace(USER, { namespace: NS }),
+  deleteNamespace: () => api.deleteNamespace(USER, NS),
   audit: () => api.audit(),
   query: () => api.query('up'),
   queryRange: () => api.queryRange('up', '2026-12-18T08:00:00Z', '2026-12-18T09:00:00Z'),
@@ -257,6 +266,18 @@ function specArms(schema: string): string[] {
   if (schema.startsWith('[')) return schema.slice(1, -1).split('|');
   return [schema];
 }
+
+/**
+ * The three §9.2 routes the default route table (harness.tsx) does not carry —
+ * WP102 owns the client half, not the harness. The full-methods loops below
+ * install these so the tenancy rows answer instead of 404ing; the DELETE stub
+ * is a bare 204, exactly what the spec's DELETE answers.
+ */
+const TENANCY_STUBS: Record<string, unknown> = {
+  [`GET /api/v1/users/${USER}/namespaces`]: fx.namespaceGrantList,
+  [`POST /api/v1/users/${USER}/namespaces`]: fx.namespaceGrant,
+  [`DELETE /api/v1/users/${USER}/namespaces/${NS}`]: res(null, { status: 204 }),
+};
 
 describe('api/client.ts against api/openapi.yaml', () => {
   it('covers every method the client exports, and nothing it does not', () => {
@@ -295,7 +316,7 @@ describe('api/client.ts against api/openapi.yaml', () => {
   });
 
   it('every method requests the URL, verb and params that row says', async () => {
-    const calls = installFetch(tableWith({}));
+    const calls = installFetch(tableWith(TENANCY_STUBS));
     for (const e of EXPECT) {
       const before = calls.length;
       await CALLS[e.method]();
@@ -328,7 +349,7 @@ describe('api/client.ts against api/openapi.yaml', () => {
   });
 
   it('sends X-Cmxweb on every write and never on a read (§2.5)', async () => {
-    const calls = installFetch(tableWith({}));
+    const calls = installFetch(tableWith(TENANCY_STUBS));
     for (const e of EXPECT) {
       if (e.noFetch) continue;
       const before = calls.length;
@@ -343,7 +364,7 @@ describe('api/client.ts against api/openapi.yaml', () => {
   });
 
   it('sends the declared request bodies', async () => {
-    const calls = installFetch(tableWith({}));
+    const calls = installFetch(tableWith(TENANCY_STUBS));
     await api.loginLocal('sam', 'hunter2');
     expect(JSON.parse(calls[0].body!)).toEqual({ username: 'sam', password: 'hunter2' });
     await api.scale(S, { replicas: 0 });
@@ -355,6 +376,8 @@ describe('api/client.ts against api/openapi.yaml', () => {
     await api.putConfigEnv(KEY, { value: 'info', message: 'quiet it down' }, { etag: 'W/"env-1"' });
     expect(JSON.parse(calls[4].body!)).toEqual({ value: 'info', message: 'quiet it down' });
     expect(calls[4].headers['if-match']).toBe('W/"env-1"');
+    await api.addNamespace(USER, { namespace: NS, message: 'grant one' });
+    expect(JSON.parse(calls[5].body!)).toEqual({ namespace: NS, message: 'grant one' });
   });
 
   it('serialises the spec\'s repeatable array filter (§4.1)', async () => {

@@ -1,7 +1,8 @@
 /**
  * The typed API client — one method per row of api/openapi.yaml's path catalog
- * (the spec's 49 paths / 51 operations — 46 / 48 before WP40 declared the three routes it
- * omitted and `confirm` — and the §3 index's 39 rows). Every method spells its URL
+ * (the spec's 52 paths / 55 operations — 46 / 48 before WP40 declared the three routes it
+ * omitted and `confirm`, 50 / 52 after WP61 declared the logout, 52 / 55 after WP101
+ * declared the three M8 tenancy routes — and the §3 index's 43 rows). Every method spells its URL
  * out in full, so this file is readable as the endpoint index M3's Go handlers
  * are built against: method → URL → params → response type.
  *
@@ -50,6 +51,9 @@ import type {
   LeaseWithToken,
   LoginResult,
   LogPage,
+  NamespaceGrant,
+  NamespaceGrantRequest,
+  NamespaceListResponse,
   QueryResult,
   RevealResult,
   RoleChangeRequest,
@@ -450,6 +454,24 @@ export const api = {
   /** DELETE /api/v1/users/{id}/tokens/{tokenId} → 204 */
   deleteUserToken: (id: string, tokenId: string, opts: WriteBodyOptions = {}) =>
     write<void>(`/api/v1/users/${encodeURIComponent(id)}/tokens/${encodeURIComponent(tokenId)}`, {
+      method: 'DELETE',
+      ...opts,
+    }),
+
+  // ── Namespace grants (§9.2, index rows 41–43) — M8's tenancy seam ────────
+  /**
+   * GET /api/v1/users/{id}/namespaces?limit&cursor → NamespaceListResponse.
+   * The grant rows store.Namespaces() holds for the user — the same set
+   * `/api/v1/me` answers as `User.namespaces`, projected row by row.
+   */
+  namespaces: (id: string, params: { limit?: number; cursor?: string } = {}) =>
+    request<NamespaceListResponse>(`/api/v1/users/${encodeURIComponent(id)}/namespaces`, { query: params }),
+  /** POST /api/v1/users/{id}/namespaces {namespace, message} → WriteResult<NamespaceGrant> — grant one (idempotent Upsert). */
+  addNamespace: (id: string, body: NamespaceGrantRequest, opts: WriteBodyOptions = {}) =>
+    write<NamespaceGrant>(`/api/v1/users/${encodeURIComponent(id)}/namespaces`, { method: 'POST', json: body, ...opts }),
+  /** DELETE /api/v1/users/{id}/namespaces/{namespace} → 204 — revoke one. */
+  deleteNamespace: (id: string, namespace: string, opts: WriteBodyOptions = {}) =>
+    write<void>(`/api/v1/users/${encodeURIComponent(id)}/namespaces/${encodeURIComponent(namespace)}`, {
       method: 'DELETE',
       ...opts,
     }),

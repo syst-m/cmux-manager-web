@@ -43,6 +43,8 @@ import type {
   LeaseWithToken,
   LogPage,
   LoginResult,
+  NamespaceGrant,
+  NamespaceListResponse,
   QueryResult,
   RevealResult,
   SessionActionResult,
@@ -136,6 +138,12 @@ export type Declared = {
   listUserTokens: TokenListResponse;
   createUserToken: WriteResult<TokenCreateResult>;
   deleteUserToken: WriteResult<void>;
+  // §9.2 rows 41–43 — M8's tenancy seam (WP101's routes, WP102's mirror). The
+  // list answers the spec's NamespaceListResponse; add answers the single row
+  // granted, delete answers nothing (§9.2's DELETE has no content body).
+  namespaces: NamespaceListResponse;
+  addNamespace: WriteResult<NamespaceGrant>;
+  deleteNamespace: WriteResult<void>;
   // §10 row 33, §11 row 34, §12 row 35.
   audit: AuditListResponse;
   query: QueryResult;
@@ -149,6 +157,16 @@ export type Declared = {
 export type Methods = Expect<Equals<keyof Declared, keyof typeof api>>;
 
 /**
+ * The one field `Declared` cannot pin by itself: `User` is referenced *by name*,
+ * so deleting a field from it moves `Declared['me']` and the assertion still
+ * passes. This is the structural inverse — `Pick`'s keyof constraint fails the
+ * moment `User.namespaces` stops existing, so the WP102 mutation ("delete the
+ * field from types.ts") surfaces here as a TS error even though every other
+ * `Equals` assertion in the file is name-based.
+ */
+export type UserGrantSet = Expect<Equals<Required<Pick<User, 'namespaces'>>['namespaces'], string[]>>;
+
+/**
  * The per-method assertions — one line per row of the table above, and `Methods`
  * is what guarantees the list matches `api` so no method can be skipped.
  *
@@ -159,7 +177,7 @@ export type Methods = Expect<Equals<keyof Declared, keyof typeof api>>;
  * A mapped type (`{ [K in keyof typeof api]: Expect<Equals<Actual<K>, Declared[K]>> }`)
  * looks shorter, but `Equals` inside a *generic* mapped type defers to `boolean`
  * instead of resolving per method — every method then fails, and none of them
- * correctly. The 45 explicit lines are the form that actually checks 45 things.
+ * correctly. The 49 explicit lines are the form that actually checks 49 things.
  */
 
 test('probes, metrics and auth (§2–§3)', () => {
@@ -218,7 +236,7 @@ test('leases (§8 rows 26–29)', () => {
   expectTypeOf(api.rotateLease(LEASE, { ttl: '1h' })).resolves.toEqualTypeOf<Declared['rotateLease']>();
 });
 
-test('users and tokens (§9 rows 30–32)', () => {
+test('users, tokens and the tenancy seam (§9 rows 30–32, 41–43)', () => {
   expectTypeOf(api.listUsers()).resolves.toEqualTypeOf<Declared['listUsers']>();
   expectTypeOf(api.putUserRole(USER, { role: 'admin', message: 'promote' })).resolves.toEqualTypeOf<Declared['putUserRole']>();
   expectTypeOf(api.listUserTokens(USER)).resolves.toEqualTypeOf<Declared['listUserTokens']>();
@@ -226,6 +244,9 @@ test('users and tokens (§9 rows 30–32)', () => {
     Declared['createUserToken']
   >();
   expectTypeOf(api.deleteUserToken(USER, TOK)).resolves.toEqualTypeOf<Declared['deleteUserToken']>();
+  expectTypeOf(api.namespaces(USER)).resolves.toEqualTypeOf<Declared['namespaces']>();
+  expectTypeOf(api.addNamespace(USER, { namespace: 'ade-sandbox' })).resolves.toEqualTypeOf<Declared['addNamespace']>();
+  expectTypeOf(api.deleteNamespace(USER, 'ade-sandbox')).resolves.toEqualTypeOf<Declared['deleteNamespace']>();
 });
 
 test('audit, metrics proxy and the audited reveal (§10–§12)', () => {

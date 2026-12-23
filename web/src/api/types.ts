@@ -97,15 +97,23 @@ export interface SessionConnectInline {
   ws?: string | null;
 }
 /**
- * `SessionSummary` — required `[id, runtime, state, ready, restarts, drift]`.
- * Everything else the spec leaves optional stays optional here; that is the
- * difference between a type that lies and one that guards.
+ * `SessionSummary` — required `[id, runtime, state, ready, namespace, restarts,
+ * drift]` since WP101 (C5) added the tenancy field. Everything else the spec
+ * leaves optional stays optional here — and so does `namespace`, kept optional
+ * in the mirror so every pre-M8 literal (fixtures included) still compiles.
+ * That is the difference between a type that lies and one that guards.
  */
 export interface SessionSummary {
   id: string;
   runtime: string;
   state: PodState;
   ready: boolean;
+  /**
+   * The pod's namespace — the M8 tenancy field. Every machine lives in
+   * `cmux-u-<username>` except the manager's own namespace, and a member's
+   * session list is intersected with the namespaces their grant set carries.
+   */
+  namespace?: string;
   restarts: number;
   drift: boolean;
   readyContainers?: number;
@@ -519,6 +527,12 @@ export interface User {
   groups?: string[];
   role?: Role;
   tokenCount?: number;
+  /**
+   * M8's grant set (§9.2): the namespaces the namespace routes bind to the
+   * user. `/api/v1/me` and the user list answer the same field, so the two
+   * cannot disagree about who holds what.
+   */
+  namespaces?: string[];
   lastSeenAt?: Timestamp;
 }
 export interface UserListResponse {
@@ -560,6 +574,31 @@ export interface TokenCreateResult extends ApiToken {
 }
 export interface TokenListResponse {
   tokens: ApiToken[];
+  nextCursor: string | null;
+  totalCount: number;
+}
+
+// ─── Namespace grants (§9.2, M8 / WP101) — the per-user grant rows ─────────
+
+/**
+ * `NamespaceGrant` — one namespace↔user binding (D2), keyed on the OIDC sub
+ * claim. Required: `[namespace, sub, username, grantedAt]`.
+ */
+export interface NamespaceGrant {
+  namespace: string;
+  sub: string;
+  username: string;
+  grantedAt: Timestamp;
+}
+/** `NamespaceGrantRequest` — the body of `POST /api/v1/users/{id}/namespaces`; `namespace` required. */
+export interface NamespaceGrantRequest {
+  namespace: string;
+  /** Feeds the audit entry. */
+  message?: string;
+}
+/** `NamespaceListResponse` — `GET /api/v1/users/{id}/namespaces`; the array is `namespaces`, not `items`. */
+export interface NamespaceListResponse {
+  namespaces: NamespaceGrant[];
   nextCursor: string | null;
   totalCount: number;
 }

@@ -83,6 +83,17 @@ export async function loadSession(): Promise<void> {
   });
 }
 
+/**
+ * Write a confirmed grant change back into the signed-in user's grant set —
+ * the same field `loadSession` put there from `/api/v1/me`. The panel reads its
+ * rows from here rather than re-fetching on mount (§9.2's answer to the user
+ * read and the tenancy list are the same fact); after a write it re-syncs from
+ * `api.namespaces(id)`, so the mirror never drifts from the server's rows.
+ */
+export function setMyNamespaces(namespaces: string[]): void {
+  sessionStore.set((prev) => (prev.me ? { ...prev, me: { ...prev.me, namespaces } } : prev));
+}
+
 // ─── Machines ───────────────────────────────────────────────────────────────
 
 export interface MachinesState {
