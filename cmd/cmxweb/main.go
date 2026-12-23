@@ -214,7 +214,7 @@ func serve(argv []string) error {
 // buildDeps assembles api.Deps from the config — the whole dependency graph in one function, so the
 // question "what does the router get?" has one answer in one place.
 func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.Logger) (api.Deps, error) {
-	st, err := store.Open(cfg.storeConfig(logger))
+	st, err := store.Open(ctx, cfg.storeConfig(logger))
 	if err != nil {
 		return api.Deps{}, err
 	}

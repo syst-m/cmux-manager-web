@@ -1,24 +1,26 @@
 // Package store is the persistence seam architecture.md §3 draws as
 // "internal/store/  Postgres (cnpg) — audit log, config history, leases  (v1.1+)".
 //
-// plan.md Q6 puts the database in v1.1 and leaves v1 stateless ("v1 is read-mostly and DB-free; the
-// DB waits for v1.1"), and the contract is explicit about what that means for this package:
-// "Declare both packages with their v1 surface and no Postgres dependency; a `store` that opens a
-// connection in v1 contradicts plan.md." So the v1 surface is the three repository interfaces plus an
-// in-memory implementation, and **no driver in go.mod** — not pgx, not lib/pq. Open answers a
-// postgres DSN with ErrUnsupportedDriver rather than pretending to connect.
+// It began as v1's read-mostly half: plan.md Q6 left v1 stateless, so the package declared its
+// three repositories and an in-memory implementation, with no driver in go.mod and Open answering a
+// postgres DSN with ErrUnsupportedDriver rather than pretending to connect. **M7 (plan.md §9) made
+// it real** — postgres.go carries the Postgres implementation behind the same seam, go.mod carries
+// pgx, and Open switches on the `db:` config block. The deployed pod still runs memory until WP97
+// gives the parsed config a `db:` section (cmd/cmxweb/config.go hardcodes DriverMemory); until
+// then the postgres branch is code that exists and a config that cannot yet reach it.
 //
-// The three repositories are the three things api.md §2.1 says v1 does not read live from
-// Kubernetes ("everything except audit, config history, and leases is read live from the cluster"):
+// The six repositories:
 //
-//   - Leases()        — lease.Repository, implemented here and consumed by internal/lease.Issuer.
-//   - Audit()         — the audit log api.md §10 specifies; the record type is logx.AuditEvent, which
-//     is documented as "the same struct" the v1.1 Postgres writer takes, so a call site does not
-//     change when the sink is added.
-//   - ConfigHistory() — the revision/diff surface behind api.md §4.11's history and diff endpoints.
-//
-// Users and API tokens are deliberately absent: v1 keeps them in internal/auth (auth.LocalUsers,
-// auth.MemoryTokenStore), and moving them here is v1.1's migration, not a v1 signature to freeze now.
+//   - Leases()           — lease.Repository, implemented here and consumed by internal/lease.Issuer.
+//   - Audit()            — the audit log api.md §10 specifies; the record type is logx.AuditEvent, which
+//     is documented as "the same struct" the Postgres writer takes, so a call site does not change
+//     when the sink moves from the log line to the table.
+//   - ConfigHistory()    — the revision/diff surface behind api.md §4.11's history and diff endpoints.
+//   - Users()            — M7 defines the repository (api.md §9.1's list, §9.2's role write); M8
+//     migrates auth.LocalUsers' accounts into the table. It has no reader for one release, and that
+//     is the honest cost of migrations being atomic per endpoint rather than per package.
+//   - Namespaces()       — D2's namespace↔user binding rows, keyed on the OIDC sub claim.
+//   - TerminalSessions() — D4/D5's terminal metadata; D6's /api/v1/terminals/* routes read it in M10.
 package store
 
 import (
@@ -38,10 +40,11 @@ import (
 type Driver string
 
 const (
-	// DriverMemory is v1's implementation: the in-process repositories in memory.go.
+	// DriverMemory is the default implementation: the in-process repositories in memory.go.
 	DriverMemory Driver = "memory"
-	// DriverPostgres is v1.1's (cnpg, deployment.md §6.3). Declared now so main.go can carry the
-	// config key forward and Open can name the gap instead of hiding it.
+	// DriverPostgres is M7's (cnpg, deployment.md §6.3): postgres.go's implementation, selected by
+	// the `db:` config block. The branch existed since wave 1 only so main.go could carry the config
+	// key forward and Open could name the gap; M7 filled it in.
 	DriverPostgres Driver = "postgres"
 )
 
@@ -53,10 +56,14 @@ type Config struct {
 	// URL is the Postgres DSN (secret-referenced in the manifest). Required for DriverPostgres,
 	// ignored for DriverMemory.
 	URL string
-	// PoolSize is the connection pool size; 0 means the driver's default.
+	// PoolSize is the connection pool size; 0 means the driver's default (DefaultPoolSize).
 	PoolSize int
-	// MigrationsDir is where the v1.1 schema lives, so the app can run migrations at startup the way
-	// the manifest's initContainer pattern implies.
+	// MigrationsDir is the filesystem path the M7 row promised a schema would live at. The
+	// container is readOnlyRootFilesystem with only an emptyDir /tmp (30-deployment.yaml.tmpl:109),
+	// so a migrations *directory* would need a volume the app does not have: M7 ships the schema as
+	// schema.go's consts instead, and the field stays unused. The //go:embed migrations/*.sql
+	// conversion arrives when the first column change lands, and the schema_migrations table makes
+	// that conversion a code change rather than a schema change.
 	MigrationsDir string
 	// Now is the clock the in-memory repositories stamp records with — the same seam internal/lease
 	// uses, so a test can pin a timestamp instead of sleeping.
@@ -88,7 +95,9 @@ func (c Config) Normalize() Config {
 	return c
 }
 
-// Validate reports whether the config describes a store this build can open.
+// Validate reports whether the config describes a store this build can open. Both drivers are
+// openable — a postgres config is valid once it carries a DSN, and whether the DSN parses is
+// OpenPostgres' answer, not Validate's.
 func (c Config) Validate() error {
 	switch c.Driver {
 	case DriverMemory:
@@ -97,18 +106,20 @@ func (c Config) Validate() error {
 		if c.URL == "" {
 			return fmt.Errorf("store: %s requires a url: %w", DriverPostgres, ErrInvalidConfig)
 		}
-		return ErrUnsupportedDriver
+		return nil
 	default:
 		return fmt.Errorf("store: unknown driver %q: %w", c.Driver, ErrInvalidConfig)
 	}
 }
 
-// Store is the v1 surface: the three repositories behind one object, plus the two lifecycle methods
+// Store is the surface: the six repositories behind one object, plus the two lifecycle methods
 // every datastore has whether or not it needs them.
 //
 // The repository methods return interface types rather than concrete ones so main.go's wiring is
-// identical for the memory store and the v1.1 Postgres one — the swap is Open's decision, made from
-// config, and not something every handler re-compiles against.
+// identical for the memory store and the Postgres one — the swap is Open's decision, made from
+// config, and not something every handler re-compiles against. No second "extended" interface
+// exists: a tokenStore()-style type assertion on a narrower interface is exactly the smell M7
+// set out to remove.
 type Store interface {
 	// Leases returns the lease repository internal/lease.Issuer stores its documents in.
 	Leases() lease.Repository
@@ -116,6 +127,13 @@ type Store interface {
 	Audit() AuditRepository
 	// ConfigHistory returns the config revision repository (api.md §4.11).
 	ConfigHistory() ConfigRepository
+	// Users returns the user repository (api.md §9.1's list, §9.2's role write).
+	Users() UsersRepository
+	// Namespaces returns the namespace-grant repository (D2's binding rows).
+	Namespaces() NamespaceRepository
+	// TerminalSessions returns the terminal-session metadata repository (D4/D5; D6's routes read
+	// it in M10).
+	TerminalSessions() TerminalSessionRepository
 	// Driver names the implementation in use, so a handler or a support endpoint can say which store
 	// answered — the difference between "the audit log is empty" and "the audit log is in-memory".
 	Driver() Driver
@@ -128,24 +146,32 @@ type Store interface {
 
 // Open returns the store cfg names.
 //
-// v1 has exactly one implementation, and the function still exists as a seam rather than a
-// constructor call in main.go: M3 adds the Postgres branch by adding a case here, and the call site
-// in cmd/cmxweb does not move.
-func Open(cfg Config) (Store, error) {
+// M7 filled in the branch M3 left as a seam: the Postgres case calls OpenPostgres, and both
+// return a Store, so the call site in cmd/cmxweb changes by the ctx argument and nothing else.
+// The default keeps the memory branch's behaviour — every deployed pod runs it until WP97's `db:`
+// config can select the driver.
+//
+// ctx bounds the open: the postgres branch caps the schema apply with it, so a wedged server at
+// boot fails the process instead of hanging before the first listener. The memory branch ignores
+// it. (The parameter is also what contextcheck asks for: a ctx-less Open that opens connections is
+// the shape that gets flagged, and it is the right shape anyway.)
+func Open(ctx context.Context, cfg Config) (Store, error) {
 	cfg = cfg.Normalize()
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return NewMemoryWithConfig(cfg), nil
+	switch cfg.Driver {
+	case DriverPostgres:
+		return OpenPostgres(ctx, cfg)
+	default:
+		return NewMemoryWithConfig(cfg), nil
+	}
 }
 
-// ErrUnsupportedDriver names a backend the config asks for and this build does not have. In v1 that
-// is DriverPostgres, and the error is the honest version of plan.md Q6 rather than a silent fallback
-// to memory: a deployment that asks for Postgres and gets a process-local map should know it.
-var ErrUnsupportedDriver = errors.New("store: driver not implemented in v1 (the database lands in v1.1, plan.md Q6)")
-
 // ErrInvalidConfig is a store config that describes no openable backend — an unknown driver, or
-// postgres with no DSN.
+// postgres with no DSN. (ErrUnsupportedDriver lived here until M7: Open() returns on any Validate
+// error, so the sentinel it returned for a DSN-bearing postgres config became dead the moment the
+// switch below made that config openable. It has no producer; M7 deleted it.)
 var ErrInvalidConfig = errors.New("store: invalid config")
 
 // ErrNotFound is the package-wide "no such record" sentinel, so a caller can test any repository's

@@ -1,16 +1,18 @@
 package store
 
-// memory_test.go — WP11's internal/store tests. v1.1 is Postgres; **v1 is memory**, so this is
-// the driver the binary actually runs today: the three repositories api.md §2.1 says v1 does not
-// read from the cluster (leases, audit, config history), the Open() seam that decides which one,
-// and the pagination contract the router's list endpoints read.
+// memory_test.go — WP11's internal/store tests, extended by WP96. v1 is memory and M7 made
+// Postgres real: this file drives the memory implementation — the three repositories api.md §2.1
+// says v1 does not read from the cluster (leases, audit, config history) plus M7's three (users,
+// namespace grants, terminal sessions), the Open() seam that decides which one, and the pagination
+// contract the router's list endpoints read. The Postgres driver's own round-trip tests live in
+// postgres_integration_test.go, behind the integration tag.
 //
 // The properties pinned here are the silent-regression kind: the pagination default (a wrong
 // DefaultPageSize is a real bug class — api.md §1.3 fixes it at 50), the MaxPageSize guard
-// against `?limit=1000000`, the ErrInvalidConfig/ErrNotFound/ErrUnsupportedDriver sentinels the
-// handlers map to status codes, and the audit record's field set (actor, action, target, the
-// dry_run flag the confirm gate depends on). Plus the "no Postgres dep in v1" boundary, checked
-// against go.mod itself so the package's own contract statement is the thing under test.
+// against `?limit=1000000`, the ErrInvalidConfig/ErrNotFound sentinels the handlers map to status
+// codes, and the audit record's field set (actor, action, target, the dry_run flag the confirm
+// gate depends on). The go.mod boundary test moved with M7: from "no Postgres dep" to "exactly
+// the driver postgres.go names" — see TestGoModCarriesExactlyTheDriversItsNamed.
 
 import (
 	"context"
@@ -45,45 +47,60 @@ var (
 // ——— Open and the v1 boundary ———
 
 // TestOpenDrivers: Open answers the driver the config names. Empty means memory; an unknown
-// string is invalid config; postgres with or without a DSN is the honest ErrUnsupportedDriver —
-// the v1.1 gap stated by the package rather than a silent fallback to a process-local map.
+// string is invalid config. The postgres cases are M7's: without a DSN, invalid config; with one,
+// the store opens — and since stdlib.OpenDB is lazy, a DSN nobody answers is a *successful* Open
+// whose failure surfaces at the first query. So the row asserts the failure that can happen
+// before any query: the malformed-DSN parse, and nothing else. (A DSN that parses but points at
+// 127.0.0.1:1 is the untagged TestOpenPostgresBadDSN's territory: it must fail *at* OpenPostgres,
+// through the schema apply, not at Validate.)
 func TestOpenDrivers(t *testing.T) {
 	cases := []struct {
 		name string
 		cfg  Config
-		want error // nil when the store opens
+		// want is the expected error identity for rows that must fail. For the malformed-DSN
+		// row, wantErr says the failure must not be ErrInvalidConfig — the config is valid;
+		// the DSN is not.
+		want    error
+		wantErr bool
 	}{
-		{"empty driver defaults to memory", Config{}, nil},
-		{"memory", Config{Driver: DriverMemory}, nil},
-		{"postgres without a DSN", Config{Driver: DriverPostgres}, ErrInvalidConfig},
-		{"postgres with a DSN", Config{Driver: DriverPostgres, URL: "postgres://u@h/db"}, ErrUnsupportedDriver},
-		{"unknown driver", Config{Driver: "etcd"}, ErrInvalidConfig},
-		{"typo'd memory", Config{Driver: "Memory"}, ErrInvalidConfig},
+		{"empty driver defaults to memory", Config{}, nil, false},
+		{"memory", Config{Driver: DriverMemory}, nil, false},
+		{"postgres without a DSN", Config{Driver: DriverPostgres}, ErrInvalidConfig, false},
+		{"postgres with a malformed DSN", Config{Driver: DriverPostgres, URL: "://not-a-dsn"}, nil, true},
+		{"unknown driver", Config{Driver: "etcd"}, ErrInvalidConfig, false},
+		{"typo'd memory", Config{Driver: "Memory"}, ErrInvalidConfig, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			st, err := Open(tc.cfg)
-			if tc.want == nil {
+			st, err := Open(context.Background(), tc.cfg)
+			if tc.want == nil && !tc.wantErr {
 				if err != nil {
 					t.Fatalf("Open(%q): %v", tc.cfg.Driver, err)
 				}
-				mem, ok := st.(*Memory)
-				if !ok {
-					t.Fatalf("Open(%q) = %T, want *Memory", tc.cfg.Driver, st)
-				}
-				if got := mem.Driver(); got != DriverMemory {
+				// The assertion is on the interface, not on *Memory: Open may answer with
+				// either driver's implementation, and the contract a handler sees is Store.
+				if got := st.Driver(); got != DriverMemory {
 					t.Errorf("Driver() = %q, want memory", got)
 				}
-				if err := mem.Ping(context.Background()); err != nil {
+				if err := st.Ping(context.Background()); err != nil {
 					t.Errorf("Ping: %v", err)
 				}
-				if err := mem.Close(); err != nil {
+				if err := st.Close(); err != nil {
 					t.Errorf("Close: %v", err)
 				}
 				return
 			}
 			if st != nil {
 				t.Errorf("Open(%q) = %v, want nil store", tc.cfg.Driver, st)
+			}
+			if err == nil {
+				t.Fatalf("Open(%q) = %v, want an error", tc.cfg.Driver, st)
+			}
+			if tc.wantErr {
+				if errors.Is(err, ErrInvalidConfig) {
+					t.Errorf("Open(%q) err = %v — the malformed DSN must fail at parse/schema time, not at Validate", tc.cfg.Driver, err)
+				}
+				return
 			}
 			if !errors.Is(err, tc.want) {
 				t.Errorf("Open(%q) err = %v, not errors.Is %v", tc.cfg.Driver, err, tc.want)
@@ -92,17 +109,23 @@ func TestOpenDrivers(t *testing.T) {
 	}
 }
 
-// TestNoPostgresDependencyInV1 is plan.md Q6's boundary made checkable: the module carries no
-// pgx and no lib/pq, because v1's store opens a connection in nothing. The day go.mod gains a
-// driver this test is what says the v1 boundary moved — on purpose.
-func TestNoPostgresDependencyInV1(t *testing.T) {
+// TestGoModCarriesExactlyTheDriversItsNamed is the go.mod boundary test M7 replaced
+// TestNoPostgresDependencyInV1 with (plan.md Q6 → plan.md §9): v1 carried no driver because the
+// store opened a connection in nothing; M7 (WP96) made the postgres branch real, so the
+// boundary is now narrower and load-bearing the other way — go.mod carries the driver postgres.go
+// names, and exactly one driver: pgx/v5 is the dependency, and a second driver library appearing
+// alongside it is the drift this catches.
+func TestGoModCarriesExactlyTheDriversItsNamed(t *testing.T) {
 	b, err := os.ReadFile("../../go.mod")
 	if err != nil {
 		t.Fatalf("read go.mod: %v", err)
 	}
-	for _, banned := range []string{"jackc/pgx", "lib/pq", "jackc/pgconn", "go.opentelemetry.io/otel"} {
+	if !strings.Contains(string(b), "github.com/jackc/pgx/v5") {
+		t.Error("go.mod lacks github.com/jackc/pgx/v5 — postgres.go's driver dependency (M7/WP96)")
+	}
+	for _, banned := range []string{"lib/pq", "jackc/pgconn/v", "go.opentelemetry.io/otel"} {
 		if strings.Contains(string(b), banned) {
-			t.Errorf("go.mod carries %q — the v1 store must have no Postgres driver dependency (plan.md Q6)", banned)
+			t.Errorf("go.mod carries %q alongside pgx/v5 — postgres.go names exactly one driver; a second is drift", banned)
 		}
 	}
 }

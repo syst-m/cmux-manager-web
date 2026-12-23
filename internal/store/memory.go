@@ -14,22 +14,27 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/logx"
 )
 
-// memory.go is v1's implementation of Store: three in-process repositories behind the same
-// interfaces the v1.1 Postgres implementation will satisfy.
+// memory.go is Store's in-process implementation: six repositories behind the same interfaces the
+// Postgres implementation in postgres.go satisfies.
 //
-// It is not a fake. api.md §2.1 makes audit, config history and leases the three things v1 does not
-// read from the cluster, and plan.md Q6 says the database that would hold them is v1.1 — so the
-// choices are "an in-process store with the real interface" or "three endpoints that always answer
-// empty". The first keeps M3 from inventing a second API surface when the driver lands, and it lets
-// the lease issuer, the audit reader and the config-history endpoints be exercised today.
+// It is not a fake. api.md §2.1 makes audit, config history and leases the three things v1 did not
+// read from the cluster, and M7 added users, namespace grants and terminal-session metadata. The
+// choices are "an in-process store with the real interface" or "endpoints that always answer
+// empty"; the first let the lease issuer, the audit reader and the config-history endpoints be
+// exercised before the driver landed. Postgres is now the default deployment target and memory is
+// what runs until WP97's `db:` config selects the driver — and what every `go test ./...` run
+// exercises, because postgres_test.go sits behind the integration build tag.
 
-// Memory is the v1 Store. Every repository is a mutex over a slice or a map — the same shape a
+// Memory is the default Store. Every repository is a mutex over a slice or a map — the same shape a
 // single-replica internal tool needs and nothing more.
 type Memory struct {
-	cfg     Config
-	leases  *MemoryLeases
-	audit   *MemoryAudit
-	history *MemoryConfigHistory
+	cfg        Config
+	leases     *MemoryLeases
+	audit      *MemoryAudit
+	history    *MemoryConfigHistory
+	users      *MemoryUsers
+	namespaces *MemoryNamespaceGrants
+	terminals  *MemoryTerminalSessions
 }
 
 // NewMemory returns a memory store on DefaultConfig.
@@ -39,10 +44,13 @@ func NewMemory() *Memory { return NewMemoryWithConfig(DefaultConfig()) }
 func NewMemoryWithConfig(cfg Config) *Memory {
 	cfg = cfg.Normalize()
 	return &Memory{
-		cfg:     cfg,
-		leases:  newMemoryLeases(cfg),
-		audit:   newMemoryAudit(cfg),
-		history: newMemoryConfigHistory(cfg),
+		cfg:        cfg,
+		leases:     newMemoryLeases(cfg),
+		audit:      newMemoryAudit(cfg),
+		history:    newMemoryConfigHistory(cfg),
+		users:      newMemoryUsers(cfg),
+		namespaces: newMemoryNamespaceGrants(cfg),
+		terminals:  newMemoryTerminalSessions(cfg),
 	}
 }
 
@@ -55,11 +63,20 @@ func (m *Memory) Audit() AuditRepository { return m.audit }
 // ConfigHistory returns the config-revision repository.
 func (m *Memory) ConfigHistory() ConfigRepository { return m.history }
 
+// Users returns the user repository.
+func (m *Memory) Users() UsersRepository { return m.users }
+
+// Namespaces returns the namespace-grant repository.
+func (m *Memory) Namespaces() NamespaceRepository { return m.namespaces }
+
+// TerminalSessions returns the terminal-session metadata repository.
+func (m *Memory) TerminalSessions() TerminalSessionRepository { return m.terminals }
+
 // Driver reports DriverMemory.
 func (m *Memory) Driver() Driver { return DriverMemory }
 
-// Ping always succeeds for a memory store; it exists so the readiness check can call the store
-// unconditionally once v1.1 makes it conditional.
+// Ping always succeeds for a memory store — /readyz calls it unconditionally (probes.go), and the
+// gate costs the memory driver nothing.
 func (m *Memory) Ping(_ context.Context) error { return nil }
 
 // Close is a no-op: there is no pool to drain.
@@ -501,6 +518,359 @@ func ConfigDiffDTO(rev ConfigRevision) dto.ConfigDiffResponse {
 	}
 	return out
 }
+
+// ——— users ———
+
+// Role is a stored user role (api.md §9.1). The store owns the type rather than aliasing dto.Role:
+// the domain type exists whether or not the wire type does, and UserDTO is the only bridge between
+// the two.
+type Role string
+
+const (
+	// RoleReadOnly reads everything and acts nothing (api.md §9.1's load-bearing split).
+	RoleReadOnly Role = "read-only"
+	// RoleMember is read-only plus lifecycle actions and the terminal.
+	RoleMember Role = "member"
+	// RoleAdmin is everything.
+	RoleAdmin Role = "admin"
+)
+
+// Valid reports whether r is one of the three documented roles — the same guard shape
+// lease.State.Valid gives: a typo'd role write is a row no query can classify.
+func (r Role) Valid() bool {
+	switch r {
+	case RoleReadOnly, RoleMember, RoleAdmin:
+		return true
+	default:
+		return false
+	}
+}
+
+// User is one account row. M7 defines the type; M8 migrates auth.LocalUsers' accounts and the
+// OIDC first-login seeding into the table. PasswordHash is why the table can hold both: a
+// local account carries a bcrypt hash, an OIDC-only account carries the empty string — the shape
+// LocalUsers structurally refuses to index, which is exactly the migration M8 performs.
+type User struct {
+	ID           string
+	Username     string
+	DisplayName  string
+	Email        string
+	Source       string // oidc | local | both (api.md §9.2)
+	Sub          string
+	Groups       []string
+	Role         Role
+	PasswordHash string
+	LastSeenAt   time.Time
+}
+
+// UsersRepository is the user surface: api.md §9.1's list and §9.2's role write. M7 defines the
+// repository and moves no read onto it — "handleUsers becomes store-driven" is M8's deliverable,
+// and a repository with no reader for one release is the honest cost of role writes migrating
+// atomically per endpoint rather than per package.
+type UsersRepository interface {
+	// List returns a page of users newest-first, plus the total.
+	List(ctx context.Context, limit int, cursor string) ([]User, int, error)
+	// Get returns one user by id, or ErrNotFound.
+	Get(ctx context.Context, id string) (User, error)
+	// SetRole writes §9.2's role change. An invalid role is ErrInvalidConfig.
+	SetRole(ctx context.Context, id string, role Role) error
+}
+
+// MemoryUsers is the in-memory UsersRepository.
+type MemoryUsers struct {
+	cfg   Config
+	mu    sync.RWMutex
+	users []User
+	index map[string]int
+}
+
+func newMemoryUsers(cfg Config) *MemoryUsers {
+	return &MemoryUsers{cfg: cfg, index: map[string]int{}}
+}
+
+// List returns a page of users newest-first, and the number of users in total.
+func (u *MemoryUsers) List(_ context.Context, limit int, cursor string) ([]User, int, error) {
+	n, offset, err := page(limit, cursor)
+	if err != nil {
+		return nil, 0, err
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	total := len(u.users)
+	if offset >= total {
+		return []User{}, total, nil
+	}
+	end := offset + n
+	if end > total {
+		end = total
+	}
+	// Newest-first, the same contract the audit and config-history lists carry.
+	out := make([]User, end-offset)
+	for i := range out {
+		out[i] = u.users[total-1-offset-i]
+	}
+	return out, total, nil
+}
+
+// Get returns one user by id, or ErrNotFound.
+func (u *MemoryUsers) Get(_ context.Context, id string) (User, error) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	i, ok := u.index[id]
+	if !ok {
+		return User{}, fmt.Errorf("store: user %s: %w", id, ErrNotFound)
+	}
+	return u.users[i], nil
+}
+
+// SetRole writes the role. The validation mirrors the write path M8 gives it: an empty or unknown
+// role is a corrupt write, not a clamp.
+func (u *MemoryUsers) SetRole(_ context.Context, id string, role Role) error {
+	if !role.Valid() {
+		return fmt.Errorf("store: set role %q on user %s: %w", role, id, ErrInvalidConfig)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	i, ok := u.index[id]
+	if !ok {
+		return fmt.Errorf("store: user %s: %w", id, ErrNotFound)
+	}
+	u.users[i].Role = role
+	return nil
+}
+
+var _ UsersRepository = (*MemoryUsers)(nil)
+
+// UserDTO projects a user onto its wire type (dto.User, api.md §9.1). It lives in the store for the
+// same reason AuditDTO and ConfigRevisionDTO do: the projection is one function shared by the list
+// and any future single-user endpoint. TokenCount has no domain counterpart — the count belongs to
+// the token store — and DisplayName/Email/PasswordHash have no dto.User fields: a repository
+// returning a DTO would have to pick one shape and lose the other, so the DTO carries the domain
+// type and the projection drops what the wire does not (the ConfigRevision precedent).
+func UserDTO(u User) dto.User {
+	out := dto.User{
+		ID:       u.ID,
+		Username: u.Username,
+		Source:   u.Source,
+		Sub:      u.Sub,
+		Groups:   u.Groups,
+		Role:     dto.Role(u.Role),
+	}
+	if !u.LastSeenAt.IsZero() {
+		out.LastSeenAt = u.LastSeenAt.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+// ——— namespace grants ———
+
+// NamespaceGrant is one namespace↔user binding (D2): one namespace per user, cmux-u-<name>,
+// labelled cmux.io/tenant. Seeded from the freeidp groups claim at first login and **keyed on
+// sub** — F64 pins the claim: a binding keyed on the wrong one moves a user's entire namespace set
+// the day freeidp renames them.
+type NamespaceGrant struct {
+	Namespace string
+	Sub       string
+	Username  string
+	GrantedAt time.Time
+}
+
+// NamespaceRepository is D2's binding rows.
+type NamespaceRepository interface {
+	// Put inserts or replaces a binding. An empty namespace or sub is ErrInvalidConfig.
+	Put(ctx context.Context, g NamespaceGrant) error
+	// ListForSub returns every binding for a subject — the set M8's /api/v1/me answers with —
+	// sorted by namespace.
+	ListForSub(ctx context.Context, sub string) ([]NamespaceGrant, error)
+	// Delete removes a binding; a missing one is ErrNotFound.
+	Delete(ctx context.Context, sub, namespace string) error
+}
+
+// MemoryNamespaceGrants is the in-memory NamespaceRepository.
+type MemoryNamespaceGrants struct {
+	cfg   Config
+	mu    sync.RWMutex
+	byKey map[string]NamespaceGrant // sub\x00namespace → grant
+}
+
+func newMemoryNamespaceGrants(cfg Config) *MemoryNamespaceGrants {
+	return &MemoryNamespaceGrants{cfg: cfg, byKey: map[string]NamespaceGrant{}}
+}
+
+// grantKey is the map key: NUL-separated so no username can forge another's key.
+func grantKey(sub, namespace string) string { return sub + "\x00" + namespace }
+
+// Put inserts or replaces a binding, stamping the clock when the caller left GrantedAt empty.
+func (g *MemoryNamespaceGrants) Put(_ context.Context, grant NamespaceGrant) error {
+	if grant.Namespace == "" || grant.Sub == "" {
+		return fmt.Errorf("store: namespace grant %q/%q: %w", grant.Namespace, grant.Sub, ErrInvalidConfig)
+	}
+	if grant.GrantedAt.IsZero() {
+		grant.GrantedAt = g.cfg.Now()
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.byKey[grantKey(grant.Sub, grant.Namespace)] = grant
+	return nil
+}
+
+// ListForSub returns every binding for a subject, sorted by namespace.
+func (g *MemoryNamespaceGrants) ListForSub(_ context.Context, sub string) ([]NamespaceGrant, error) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]NamespaceGrant, 0, len(g.byKey))
+	for _, grant := range g.byKey {
+		if grant.Sub == sub {
+			out = append(out, grant)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Namespace < out[j].Namespace })
+	return out, nil
+}
+
+// Delete removes a binding; a missing one is ErrNotFound.
+func (g *MemoryNamespaceGrants) Delete(_ context.Context, sub, namespace string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	key := grantKey(sub, namespace)
+	if _, ok := g.byKey[key]; !ok {
+		return fmt.Errorf("store: namespace grant %s/%s: %w", namespace, sub, ErrNotFound)
+	}
+	delete(g.byKey, key)
+	return nil
+}
+
+var _ NamespaceRepository = (*MemoryNamespaceGrants)(nil)
+
+// ——— terminal sessions ———
+
+// TerminalSession is one named tmux session's index row (D4/D5): tmux holds the bytes, the store
+// holds this metadata, and D6's /api/v1/terminals/* routes read it in M10. Socket is the tmux
+// socket (`-L cmux-<appuser>`) the session lives on, so sessions are scoped per app-user and one
+// user cannot attach to another's on a shared machine.
+type TerminalSession struct {
+	ID         string
+	Name       string
+	Socket     string
+	Machine    string
+	Namespace  string
+	Owner      string
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+}
+
+// TerminalSessionRepository is D4/D5's metadata surface.
+type TerminalSessionRepository interface {
+	// Put inserts or replaces an index row. An empty name is ErrInvalidConfig; the id is minted
+	// when the caller left it empty.
+	Put(ctx context.Context, s TerminalSession) error
+	// Get returns one row by id, or ErrNotFound.
+	Get(ctx context.Context, id string) (TerminalSession, error)
+	// List returns a page of sessions newest-first — filtered by namespace when non-empty — plus
+	// the total.
+	List(ctx context.Context, namespace string, limit int, cursor string) ([]TerminalSession, int, error)
+	// Delete removes a row; a missing one is ErrNotFound.
+	Delete(ctx context.Context, id string) error
+}
+
+// MemoryTerminalSessions is the in-memory TerminalSessionRepository.
+type MemoryTerminalSessions struct {
+	cfg      Config
+	mu       sync.RWMutex
+	sessions []TerminalSession
+	index    map[string]int
+}
+
+func newMemoryTerminalSessions(cfg Config) *MemoryTerminalSessions {
+	return &MemoryTerminalSessions{cfg: cfg, index: map[string]int{}}
+}
+
+// Put inserts or replaces an index row.
+func (s *MemoryTerminalSessions) Put(_ context.Context, ts TerminalSession) error {
+	if ts.Name == "" {
+		return fmt.Errorf("store: terminal session with an empty name: %w", ErrInvalidConfig)
+	}
+	if ts.ID == "" {
+		ts.ID = NewID("ts")
+	}
+	if ts.CreatedAt.IsZero() {
+		ts.CreatedAt = s.cfg.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i, ok := s.index[ts.ID]; ok {
+		s.sessions[i] = ts
+		return nil
+	}
+	s.index[ts.ID] = len(s.sessions)
+	s.sessions = append(s.sessions, ts)
+	return nil
+}
+
+// Get returns one row by id, or ErrNotFound.
+func (s *MemoryTerminalSessions) Get(_ context.Context, id string) (TerminalSession, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	i, ok := s.index[id]
+	if !ok {
+		return TerminalSession{}, fmt.Errorf("store: terminal session %s: %w", id, ErrNotFound)
+	}
+	return s.sessions[i], nil
+}
+
+// List returns a page of sessions newest-first, filtered by namespace when non-empty, plus the
+// total matching the filter.
+func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit int, cursor string) ([]TerminalSession, int, error) {
+	n, offset, err := page(limit, cursor)
+	if err != nil {
+		return nil, 0, err
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	// Count the matches first, then allocate the result at the page window's size — the F-08
+	// shape MemoryAudit.List uses: never allocate at len(s.sessions).
+	total := 0
+	for i := range s.sessions {
+		if namespace == "" || s.sessions[i].Namespace == namespace {
+			total++
+		}
+	}
+	if offset >= total {
+		return []TerminalSession{}, total, nil
+	}
+	end := offset + n
+	if end > total {
+		end = total
+	}
+	out := make([]TerminalSession, end-offset)
+	i := len(s.sessions) - 1
+	for k := end - offset; k > 0; k-- {
+		for namespace != "" && s.sessions[i].Namespace != namespace {
+			i--
+		}
+		out[(end-offset)-k] = s.sessions[i]
+	}
+	return out, total, nil
+}
+
+// Delete removes a row; a missing one is ErrNotFound.
+func (s *MemoryTerminalSessions) Delete(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.index[id]
+	if !ok {
+		return fmt.Errorf("store: terminal session %s: %w", id, ErrNotFound)
+	}
+	delete(s.index, id)
+	s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
+	// Re-index what moved: the index stores positions, and the drop shifted everything after i.
+	for j := i; j < len(s.sessions); j++ {
+		s.index[s.sessions[j].ID] = j
+	}
+	return nil
+}
+
+var _ TerminalSessionRepository = (*MemoryTerminalSessions)(nil)
 
 // ——— shared helpers ———
 
