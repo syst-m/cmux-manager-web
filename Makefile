@@ -133,7 +133,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check coverage-check doc-copies-check scripts-test web typecheck dist-check palette-check first-paint-check e2e \
+        licenses licenses-check coverage-check doc-copies-check scripts-test shell-test web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy verify \
         clean help
@@ -168,10 +168,17 @@ image:
 # `FAIL: no digest parsed from job/... logs` on a build that had in fact pushed cleanly — the
 # v0.1.1 run produced the image and then exited 2. `@` is now an accepted delimiter alongside
 # whitespace, which is the only form the log line has ever had.
+#
+# F79: a failing wait must not exit silently. `kubectl wait` prints nothing on failure, so a wrong
+# NODE used to cost the full 900s and yield no build log and no event, while the FailedAttachVolume
+# event that names the cause sat on the pod unreachable from the recipe. The event dump rides on
+# `|| { …; exit 1; }` — the braces are load-bearing because the recipe runs under set -eu: a bare
+# `;` after a failing wait exits the shell before anything else in the line runs.
 push-local: kaniko-job
 	@set -eu; \
 	echo "waiting for job/$(KANIKO_JOB) ..."; \
-	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s; \
+	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s \
+	    || { kubectl -n ade-sandbox get events --sort-by=.lastTimestamp | tail -20; exit 1; }; \
 	DIGEST=$$(kubectl -n ade-sandbox logs "job/$(KANIKO_JOB)" \
 	          | sed -n 's/.*[[:space:]@]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
 	test $${#DIGEST} -eq 71 || { echo "FAIL: no digest parsed from job/$(KANIKO_JOB) logs"; exit 1; }; \
@@ -194,7 +201,7 @@ vet:
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
 ## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
 ## doc-copies-check grades manifests→docs, and lint now runs both halves)
-lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check scripts-test
+lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check scripts-test shell-test
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -267,6 +274,19 @@ coverage-check:
 ## byte-stability of the diff-graded artefact.
 scripts-test:
 	python3 scripts/test_gen_licenses.py
+
+## shell-test: the shell-script suite (WP98 — F78). scripts/test_kaniko_build.sh.
+## F78: scripts-test grades exactly one script of seven, so `make -s lint` exiting 0
+## said nothing about a change to kaniko-build.sh — which is exactly what WP94 shipped.
+## This target parses every scripts/*.sh and runs kaniko-build.sh against a stub kubectl
+## on PATH: empty/whitespace NODE must exit 1 with the FAIL line, a resolved NODE must
+## exit 0 with `nodeName: <node>` in the manifest the stub captured off stdin. The stub
+## scans all its arguments (not just $1) and tees stdin; it self-tests both, so the
+## suite can't pass the way the earlier $1-only stub passed every guard case by
+## coincidence. Joined to the lint umbrella and the .PHONY list the way scripts-test:
+## is in both — fail, not warn. The stub is reusable for the other five scripts.
+shell-test:
+	bash scripts/test_kaniko_build.sh
 
 ## openapi: regenerate api/openapi.yaml from its inputs.
 # No generator exists in wave 1: WP4 authors the document by hand against docs/api.md,
