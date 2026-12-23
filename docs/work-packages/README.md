@@ -1621,6 +1621,21 @@ instrument for a docs-only change. All three commits are orchestrator-direct.
 | `1d91ad2` | **F77 filed** in `FOLLOW-UPS.md`, `plan.md` §10 rewritten to mark v0.1.6 shipped, this section added, and the live `cmux-mockups-lb` Service committed as `deploy/mockups-lb.yaml` — closing the §10 row that had it applied-but-uncommitted. |
 | this commit | **F78 and F79 filed**, both from reviewing WP94's F77 fix rather than from new code: `make lint` tests one of seven scripts, and `push-local` still prints no events for a *wrong* node. Also corrects F77's own census — the entry said the stale node value existed twice, the reviewer counted four, and `grep -rn um760-1` finds six files / nine occurrences once the entry's own quotation is excluded. The three counts differ because each was scoped to what its author thought the finding covered, which is the failure mode the file's own "a count nobody re-measures decays into a claim" rule names. |
 
+## Wave 39 packages
+
+Milestone M7 — the store becomes real. Spec: [`wave39-store.md`](wave39-store.md).
+
+| Package | Branch | Owns | State |
+|---|---|---|---|
+| **WP95** | `wp95-store-manifest` | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, the three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` §6.7 | in flight |
+| **WP96** | — | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/` | awaiting the architect's schema |
+
+WP96 is not launched yet, and the reason is on the record in the spec rather than being an
+oversight: D1 names the three new repositories but specifies no table columns for two of them,
+and §8.1 D1 and §9's M7 row disagree on whether the terminal one is called `Sessions()` or
+`TerminalSessions()`. A method name on the `Store` interface is a compile-time contract, so that
+gets settled before a deep-coder writes it rather than during.
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the
