@@ -2794,6 +2794,42 @@ the guard fails exactly `TestFiftyOneLoginWritesNothing`.
 
 ---
 
+### F96 — the pen proof suite went red at `3e7d67d`, and `make lint` does not run it
+
+`go test ./...` failed on `main` from the WP101 merge onward:
+`TestF02_OpenRedirectAndAdminSessionFromUnsignedToken` asserted `GET /api/v1/users` with the
+forged admin session = 200 and got **501 — "handler not implemented (M2 scaffold)"**. WP101 moved
+`handleUsers`' read from `auth.LocalUsers` onto `store.Users().List`, and the proof harness built
+its router with `api.Deps{Auth: …, Kube: …}` and **no `Store` at all** — every one of the harness's
+four `api.Deps` literals carried none. With a nil Store the route answers the scaffold guard, so
+the proof asserted the privilege gained reached a route that answered 501 instead of 200, and the
+proof was vacuous rather than failing loudly.
+
+It stayed invisible because **`make lint` does not include `go test ./...`** — that is the separate
+`test:` target. `lint-go` runs the linter over the tree, `coverage-check` grades the component
+matrix, and none of them executes the proof suite. So the one gate that catches a handler moving
+under a test fixture is the one gate nobody had run since M8 started.
+
+Two things make the entry worth keeping beyond the fix. The detection was not a failing gate: it was
+a **number that moved** — the api suite ran 17.66s against the pre-wave tree's 4.7s, which sent a
+bisect that found WP104's start-polling regression (F95) and then the whole-tree run that found
+this. And a report's "not mine" claim needed checking against `main`, not against its own branch:
+the WP106 agent verified F96 reproduced on clean `40836e9` and filed it as pre-existing, which was
+true of its branch and false of the tree — it passes at `1acd332` and fails at every commit from
+`3e7d67d` on.
+
+> **Pointed at by** `go test ./...` on `94b7885` — found while gating the WP103 merge, the first
+> full-tree run since M8's first package landed.
+
+**Status: Closed** — fixed by the commit carrying this entry. `proofStore(t, cfg)` seeds the users
+table the way `cmd/cmxweb`'s `buildDeps` does, one row per local user with the row id equal to the
+username (F89's shape), and all four `api.Deps` literals pass it. The proof suite is green again:
+`go test ./pen/... -count=1` ok, and `go test ./...` exit 0 across the whole tree. Mutated at its
+own site by dropping the `Store:` — F02 fails with the same 501 and the same envelope, which is
+what proves the fix load-bearing rather than incidental.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the

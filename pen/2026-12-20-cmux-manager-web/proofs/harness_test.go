@@ -54,6 +54,7 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/collector"
 	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // ns is kube.DefaultNamespace, the only namespace v1 manages (deploy/templates/00-rbac.yaml.tmpl
@@ -79,6 +80,38 @@ func testKube(t *testing.T, objs ...k8sruntime.Object) *kube.Client {
 	return kc
 }
 
+// proofStore seeds the users table the way cmd/cmxweb's buildDeps does: one row per local user,
+// with the row id equal to the username — F89's shape, the id the subject carries and the one the
+// route family resolves. The proofs predate M8: handleUsers read auth.LocalUsers, so Deps carried
+// no Store at all and /api/v1/users answered from the bcrypt index. WP101 moved the read onto
+// store.Users(), and a nil Store answers the M2 scaffold guard's 501 — which is why F02's
+// forged-admin-session proof started failing at 3e7d67d without a single gate turning red, the
+// proof suite being the one go-test target `make lint` does not run. Mirroring the seed here makes
+// the proof assert what it always meant to: that the session reaches a route answering 200 with a
+// real list, rather than 501 with a scaffold error.
+func proofStore(t *testing.T, cfg auth.Config) *store.Memory {
+	t.Helper()
+	st := store.NewMemory()
+	ctx := context.Background()
+	for _, u := range cfg.Local.Users {
+		if u.Username == "" {
+			continue
+		}
+		if err := st.Users().Upsert(ctx, store.User{
+			ID:           u.Username,
+			Username:     u.Username,
+			DisplayName:  u.DisplayName,
+			Email:        u.Email,
+			Source:       "local",
+			Role:         store.Role(u.Role),
+			PasswordHash: u.PasswordHash,
+		}); err != nil {
+			t.Fatalf("seed user %q: %v", u.Username, err)
+		}
+	}
+	return st
+}
+
 // mustRouter assembles the real router the way cmd/cmxweb does: auth.Config → auth.New →
 // api.NewRouter. OnAuthError is set because that is the wiring main.go uses; leaving it nil makes
 // auth write its own error body and hides api's envelope from the proof.
@@ -88,7 +121,7 @@ func mustRouter(t *testing.T, cfg auth.Config, objs ...k8sruntime.Object) *api.R
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
-	r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t, objs...)})
+	r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t, objs...), Store: proofStore(t, cfg)})
 	if err != nil {
 		t.Fatalf("api.NewRouter: %v", err)
 	}
@@ -218,7 +251,7 @@ func TestF02_OpenRedirectAndAdminSessionFromUnsignedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
 	}
-	r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t)})
+	r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t), Store: proofStore(t, cfg)})
 	if err != nil {
 		t.Fatalf("api.NewRouter: %v", err)
 	}
@@ -425,7 +458,7 @@ func TestF03_XFFDefeatsLoginRateLimit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("auth.New: %v", err)
 		}
-		r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t), TrustedProxies: []string{"10.9.9.9/32"}})
+		r, err := api.NewRouter(api.Deps{Auth: a, Kube: testKube(t), TrustedProxies: []string{"10.9.9.9/32"}, Store: proofStore(t, cfg)})
 		if err != nil {
 			t.Fatalf("api.NewRouter: %v", err)
 		}
@@ -904,7 +937,8 @@ func TestF09_RequestIDReflection(t *testing.T) {
 	// same id.
 	t.Run("access log carries request_id", func(t *testing.T) {
 		var logBuf bytes.Buffer
-		a, err := auth.New(auth.Config{Auth: "token", AuthMetrics: "none", Tokens: ts})
+		cfgLocalToken := auth.Config{Auth: "token", AuthMetrics: "none", Tokens: ts}
+		a, err := auth.New(cfgLocalToken)
 		if err != nil {
 			t.Fatalf("auth.New: %v", err)
 		}
@@ -912,6 +946,7 @@ func TestF09_RequestIDReflection(t *testing.T) {
 			Auth:   a,
 			Kube:   testKube(t),
 			Logger: slog.New(slog.NewJSONHandler(&logBuf, nil)),
+			Store:  proofStore(t, cfgLocalToken),
 		})
 		if err != nil {
 			t.Fatalf("api.NewRouter: %v", err)
