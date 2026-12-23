@@ -31,6 +31,7 @@ resources:
   - ../plain-yaml/20-service.yaml
   - ../plain-yaml/30-deployment.yaml
   - ../plain-yaml/40-monitoring.yaml
+  - ../plain-yaml/50-store.yaml
 
 # Redundant with the per-object `namespace:` (which is load-bearing for `kubectl apply -f`),
 # but it makes the base's intent legible and keeps `apply -k deploy/kustomize -n ade-sandbox`

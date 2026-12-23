@@ -25,6 +25,7 @@ resources:
   - ../../plain-yaml/20-service.yaml
   - ../../plain-yaml/30-deployment.yaml
   - ../../plain-yaml/40-monitoring.yaml
+  - ../../plain-yaml/50-store.yaml
 
 namespace: ade-sandbox
 

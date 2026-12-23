@@ -372,9 +372,9 @@ is the only thing that moves the three digests in the Dockerfile after M2.
 its cost only when there are profiles to lint. The link-manager precedent is the closer one:
 hand-written manifests, a dedicated SA, `secretKeyRef` auth, small resources.
 
-The five blocks in §6.2–§6.6 are verbatim copies of the rendered manifests — the bytes of
-`deploy/plain-yaml/00-rbac.yaml`, `10-config.yaml`, `30-deployment.yaml`, `20-service.yaml` and
-`40-monitoring.yaml`, comments included. That is what makes them gradeable: `make
+The six blocks in §6.2–§6.7 are verbatim copies of the rendered manifests — the bytes of
+`deploy/plain-yaml/00-rbac.yaml`, `10-config.yaml`, `30-deployment.yaml`, `20-service.yaml`,
+`40-monitoring.yaml` and `50-store.yaml`, comments included. That is what makes them gradeable: `make
 doc-copies-check` (in `make lint`) parses each block and compares it against the rendered
 manifest it is attributed to by the `kind` / `metadata.name` of its documents, so comments and
 formatting drift freely while any *value* difference fails. When `make render` moves a manifest,
@@ -1298,6 +1298,111 @@ spec:
 # *point* fact — a restart storm, a blob mismatch — rather than a trend; those should fire on
 # the first observation and the alert is the record.
 ```
+### 6.7 The store: the CloudNativePG Cluster
+
+The `Cluster` is the M7 object — the manager's own Postgres. It is the only manifest here whose
+API group is cluster-scoped (`postgresql.cnpg.io/v1`) while still living namespaced in
+`ade-sandbox`: the app's RBAC is namespaced there, and the namespaced Role is `*.* [*]`, so
+`create clusters.postgresql.cnpg.io` was permitted before this file existed. Sizing is
+deliberately minimal, because [architecture.md §6](architecture.md) pins the shape — `Cluster` +
+`bootstrap.initdb` + the generated `<name>-pg-app` Secret, consumed by `secretKeyRef` — and pins
+no numbers: one instance, 5Gi, single-writer by construction. `storageClass: iscsi-ext4` is
+written explicitly because it is the one StorageClass this identity can prove — the class
+`freeidp-pg`'s PVCs provision on. What would make it grow: `instances: 2` plus `enablePDB` the
+moment the lease issuer cannot tolerate a failover window; more storage the moment the audit
+table's retention is set by data rather than by guesswork.
+
+The name is `cmux-manager-web-pg`: the app's `cmux-manager-web-*` object naming, plus the `-pg`
+suffix of the siblings it pattern-matches (`freeidp-pg`, `open-webui-pg`) — and since cnpg names
+the app Secret `<cluster>-app`, that name makes architecture.md's "`<name>-pg-app` Secret"
+literally true. Two fields carry the non-obvious weight. `spec.imageName` is a literal in the
+template, not a render placeholder — the five placeholders are app-release inputs and a Postgres
+image is not one — and the value was verified, not guessed: ghcr.io's tag list for
+`cloudnative-pg/postgresql` includes `17`, and its index digest resolves to
+`sha256:70664ebc…`, byte-identical to the digest the live `freeidp-pg` cluster pins. The digest
+is pinned for the same discipline as the app image on `main`: a future retag of `17` cannot move
+this cluster under it. `component: store` is the seventh value of §6.1's component enum — the
+way `metrics` was added when §6.5 split the scrape Service. Monitoring is left at operator
+defaults: nothing scrapes this DB yet, and the first alert that earns a PrometheusRule group
+brings the ServiceMonitor with it. The block below is a true copy under the same rule as
+§6.2–§6.6.
+
+```yaml
+# deploy/templates/50-store.yaml.tmpl — the cnpg Cluster for the manager's own Postgres.
+#
+# Source of truth: plan.md §9 (M7) and docs/architecture.md §6 — "v1.1 adds Postgres via
+# CloudNativePG … a Cluster with bootstrap.initdb, and the generated <name>-pg-app Secret
+# (username/password/dbname) wired by secretKeyRef." Rendered to deploy/plain-yaml/50-store.yaml
+# by `make render`.
+#
+# The name: cmux-manager-web-pg. The app's objects are named cmux-manager-web-*; the `-pg`
+# suffix follows the two clusters architecture.md §6 names as the precedent — freeidp-pg and
+# open-webui-pg. The suffix also makes architecture.md's sentence literally true: cnpg
+# generates `<cluster>-app`, so a Cluster named cmux-manager-web-pg yields exactly the
+# `<name>-pg-app` Secret that section says the app consumes.
+#
+# spec.imageName is a LITERAL, and deliberately not a render placeholder: render-manifests.py
+# substitutes exactly five placeholders (VERSION, IMAGE, IMAGE_DIGEST, LB_IP, FREEIDP_CA_PEM)
+# and all five are app-release inputs. A Postgres image is not one, so it is written here and
+# render-check reproduces it. The registry cannot be asked either: the cluster-scoped
+# clusterimagecatalogs.postgresql.cnpg.io that would supply a default is Forbidden to
+# system:serviceaccount:ade-sandbox:cmux-dev, and the operator Deployment's
+# OPERATOR_IMAGE_NAME is the operator's own image, not a Postgres one. So the value was
+# verified to exist, not guessed: ghcr.io's tag list for cloudnative-pg/postgresql includes
+# `17`, and the OCI index digest of `17` is sha256:70664ebc… — byte-identical to the digest
+# the live freeidp-pg Cluster pins. Proven twice: once against the registry, once against
+# the workload this cluster will sit beside. The digest pin also means a future retag of
+# `17` cannot move this cluster under it — the same discipline as the app image on main.
+#
+# Namespace: ade-sandbox, hardcoded like every other template — there is no namespace
+# placeholder. The `databases` namespace exists and is empty, but M7 is the manager's OWN
+# store and the app's RBAC is namespaced there; the namespaced Role is *.* [*], so
+# `create clusters.postgresql.cnpg.io` in ade-sandbox is already permitted.
+#
+# Sizing is deliberately minimal, because architecture.md §6 specifies no numbers: ONE
+# instance, 5Gi. This is the manager's audit/config/lease DB, single-writer by construction —
+# not the fleet datastore freeidp-pg (two instances) backs. storageClass is written
+# explicitly as iscsi-ext4 because that is the one class provable from this identity — the
+# class freeidp-pg's PVCs actually provision on. What would make it grow: instances 2 plus
+# enablePDB the moment the lease issuer cannot tolerate a failover window; more storage the
+# moment the audit table's retention is set by data rather than by guesswork.
+#
+# bootstrap.initdb: database and owner cmux_manager_web — underscores per Postgres convention,
+# and the name is WP96's schema contract: the three tables M8–M10 all read. encoding and
+# locale follow freeidp-pg: UTF8, C collation.
+#
+# The house label set (deployment.md §6.1) carries `component: store` — the seventh value the
+# enum has grown, the same way `metrics` was added when §6.5 split the scrape Service. And
+# monitoring is left at operator defaults: no PodMonitor, no custom queries. Nothing scrapes
+# this DB yet; a ServiceMonitor comes with the first alert that earns a group.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: cmux-manager-web-pg
+  namespace: ade-sandbox
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: store
+spec:
+  imageName: ghcr.io/cloudnative-pg/postgresql:17@sha256:70664ebcfa1100361b5bdc28bbf06fdbe08db2dc4ad7bd14de33c5e05fe8ea8e
+  description: cmux-manager-web's own store — audit log, config history/diffs, leases (M7)
+  instances: 1
+  storage:
+    storageClass: iscsi-ext4
+    size: 5Gi
+  bootstrap:
+    initdb:
+      database: cmux_manager_web
+      owner: cmux_manager_web
+      encoding: UTF8
+      localeCType: C
+      localeCollate: C
+```
+
 
 ---
 
