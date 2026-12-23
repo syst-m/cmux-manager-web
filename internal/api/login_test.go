@@ -188,14 +188,16 @@ func newSeedFixture(t *testing.T) *seedFixture {
 			n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
 			e := base64.RawURLEncoding.EncodeToString(new(big.Int).SetInt64(int64(key.PublicKey.E)).Bytes())
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":%q,"use":"sig","alg":"RS256","n":%q,"e":%q}]}`,
+			// The recorder's writes cannot fail; the explicit discard satisfies errcheck, which
+			// lint-go runs over the test files too.
+			_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":%q,"use":"sig","alg":"RS256","n":%q,"e":%q}]}`,
 				seedFixtureKid, n, e)
 		case "/token":
 			f.mu.Lock()
 			tok := f.idToken
 			f.mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"access_token":"seed-test-access","token_type":"Bearer","expires_in":3600,"id_token":%q}`, tok)
+			_, _ = fmt.Fprintf(w, `{"access_token":"seed-test-access","token_type":"Bearer","expires_in":3600,"id_token":%q}`, tok)
 		default:
 			http.NotFound(w, req)
 		}
