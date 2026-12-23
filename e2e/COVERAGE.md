@@ -13,11 +13,11 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 
 | Measure | Count |
 |---|---|
-| components found | 44 |
-| interactive (incl. both) | 28 |
-| data-presenting (incl. both) | 44 |
+| components found | 45 |
+| interactive (incl. both) | 29 |
+| data-presenting (incl. both) | 45 |
 | asserted by e2e | 44 |
-| asserted by vitest only | 0 |
+| asserted by vitest only | 1 |
 | asserted by nothing | 0 |
 
 ## The matrix
@@ -41,6 +41,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | MachineCard | `web/src/components/MachineCard.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .chip |
 | Meter | `web/src/components/Meter.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .meter |
 | MeterRow | `web/src/components/Meter.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .k |
+| NamespaceGrantPanel | `web/src/components/NamespaceGrantPanel.tsx` | both | vitest-only | Vitest only (`NamespaceGrantPanel.test.tsx`) |
 | SkelRows | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `05-logs.spec.ts` — .skel |
 | SkelCards | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .grid; `03-machines.spec.ts` — .grid; `05-logs.spec.ts` — .skel |
 | SkelStats | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .statgrid; `05-logs.spec.ts` — .skel |
