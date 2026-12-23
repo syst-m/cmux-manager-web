@@ -1608,6 +1608,18 @@ did not fix — the `## licenses:` docblock claims the target "needs no toolchai
 `go-licenses` path contradicted first — filed as F76 rather than folded into a one-line diff.
 
 
+## Wave 38 packages
+
+No packages, and the reason is the carve-out F76's entry used rather than an oversight: with
+nothing in flight there is no file ownership to violate, and a branch + PR + CI cycle is the wrong
+instrument for a docs-only change. All three commits are orchestrator-direct.
+
+| Commit | What |
+|---|---|
+| `ef3716a` | **Plan: expand to M7–M11.** The three post-M6 requirements (multi-tenancy with RBAC, persistent terminal sessions, the manager as proxy/broker with a state store) folded into `docs/plan.md` as §8.1 D1–D8, §9 rows M7–M11, and the new §10 "In flight" handoff, with §5's v2 rows 3.1/3.2/3.5/3.6/3.7 marked promoted. Content from two independent planning passes, both recorded — including the D3 disagreement and the correction to the architect's "nearly free" estimate on impersonation, which a probe showed needs the repo's first ClusterRole because `users` is cluster-scoped. |
+| `a70205f` | **release v0.1.6.** Cut from `ef3716a` rather than rolling back to v0.1.5, which ships none of the wave-36/37 merges. Built by kaniko with `NODE=k8s-ctrl`, digest pinned, manifests rendered, `make -s lint` and `make render-check` both exit 0, tag pushed, live Deployment rolled and probed. The version bump and the digest are one commit on purpose — v0.1.4 shipped them separately and `doc-copies-check` caught the split, which is the gate doing its job at the cost of a follow-up commit. |
+| this commit | **F77 filed** in `FOLLOW-UPS.md`, `plan.md` §10 rewritten to mark v0.1.6 shipped, this section added, and the live `cmux-mockups-lb` Service committed as `deploy/mockups-lb.yaml` — closing the §10 row that had it applied-but-uncommitted. |
+
 ## Decision log
 
 Things rejected or superseded from `docs/plan.md`, with the reason — so the reasoning outlives the

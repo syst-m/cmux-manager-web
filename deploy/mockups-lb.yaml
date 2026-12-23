@@ -1,0 +1,37 @@
+# Serves docs/mockups/ over the cluster's external address so the mockups are reviewable
+# from outside the cluster — the app's own LoadBalancer (deploy/plain-yaml/20-service.yaml)
+# serves the SPA, not the static mockup set, so this is a second Service, not a second port.
+#
+# Dev tooling, deliberately outside deploy/plain-yaml/ and outside the render set: it is not
+# one of the five rendered manifests docs/deployment.md embeds, so scripts/check-doc-copies.py
+# (which scans deploy/plain-yaml/** only — see its MANIFEST_DIR) never sees it, and it carries
+# no app.kubernetes.io/version label because it ships no app image. Same placement precedent as
+# deploy/kaniko-job.yaml and deploy/freeidp-ca.pem.
+#
+# The address is *assigned*, not declared: MetalLB hands out 10.10.111.145 from the `serv-net`
+# pool (visible on the live object as the `metallb.io/ip-allocated-from-pool` annotation), so
+# this file carries no `ip:` or `externalIPs:` field. Do not hardcode the address into docs —
+# the previous URL (10.42.2.73:8080) was a pod IP and died the moment the dev pod rolled.
+#
+# selector `app: cmux-dev` targets the dev pod's own static server on 8080, which means this
+# Service is only as durable as that pod. The durable variant — a small Deployment serving the
+# workspace-cmux-dev-0 PVC so the mockups stop dying with the dev pod — is the open follow-up
+# recorded in docs/plan.md §10; landing it here is preferable to hand-applying further edits.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cmux-mockups-lb
+  namespace: ade-sandbox
+  labels:
+    app: cmux-mockups
+    app.kubernetes.io/name: cmux-mockups
+    app.kubernetes.io/part-of: ade-sandbox
+spec:
+  type: LoadBalancer
+  selector:
+    app: cmux-dev
+  ports:
+    - name: mockups
+      port: 80
+      protocol: TCP
+      targetPort: 8080

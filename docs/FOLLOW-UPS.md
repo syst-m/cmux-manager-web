@@ -1477,6 +1477,62 @@ pre-allocated; wave 24 closed F44 and F45 (WP69), the two directions the gate th
 grouped here rather than slotted into sections 1–5 because they are all about the seam between
 the prose and the artefact the prose describes — the pair F1, F2 and F8 were found in.
 
+### F77 — `make push-local` pins the kaniko pod to a node the context PVC has left, and the only symptom is a 900-second timeout with no build log
+
+**Status: Open**, filed by the orchestrator (wave 38) while cutting v0.1.6, and shipped *around*
+rather than fixed: the release was built with an explicit `NODE=k8s-ctrl` override and the default
+is still wrong. Deliberately not filed until the build had succeeded — an entry filed on the
+strength of a failure can be wrong about the failure, and this one had been wrong once already.
+
+`Makefile:64` is
+
+```
+NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce and only attached there
+```
+
+and `scripts/kaniko-build.sh:41` repeats it as `NODE="${NODE:-um760-1}"`. **The stale value exists
+twice** — once in the Makefile that passes it, once in the script that defaults it — so fixing the
+Makefile alone leaves the second copy standing, and a package that owns only the Makefile would
+ship a half-fix. `scripts/kaniko-build.sh:90` puts the value on the pod as `nodeName: ${NODE}`, and
+`:128`/`:130` mount the same claim twice (`src` at `/workspace/src` readOnly, `cache` at `/cache`
+subPath `kaniko-cache`) off `workspace-cmux-dev-0`.
+
+That PVC is `ReadWriteOnce` (measured: `kubectl -n ade-sandbox get pvc workspace-cmux-dev-0 -o
+jsonpath='{.spec.accessModes}'` → `["ReadWriteOnce"]`) and `cmux-dev-0` now runs on `k8s-ctrl`
+(`kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}'`). A pod pinned to
+`um760-1` therefore cannot attach it, and the failure shape is the finding's real cost:
+
+```
+job.batch/cmxweb-kaniko-v0.1.6 created
+waiting for job/cmxweb-kaniko-v0.1.6 ...
+error: timed out waiting for the condition on jobs/cmxweb-kaniko-v0.1.6
+make: *** [Makefile:166: push-local] Error 1
+```
+
+The job never starts a container, so there is no build log to read, and `Makefile:166` names the
+`kubectl wait` invocation rather than the node — nothing in that output says "wrong node". The
+answer lives in the pod's own events (`FailedAttachVolume … Volume is already used by pod(s)
+cmux-dev-0`), which `make` never prints and the target never asks for. Every future release from
+this workspace inherits the same 15-minute dead end.
+
+**The fix is to derive the node, not to correct the name.** `NODE ?= k8s-ctrl` is right today and
+wrong the next time the StatefulSet reschedules, and the target has no way to notice. The shape
+that tracks the actual constraint is
+`NODE ?= $(shell kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}')`. Two
+notes for whoever takes it. The pod-derived form is the one reachable from this namespace's
+ServiceAccount — `kubectl get pv` returns `Forbidden` for `system:serviceaccount:ade-sandbox:cmux-dev`,
+so the PVC → PV → `nodeAffinity` route needs a permission this SA does not have, while `get pod`
+does. And an empty `$(shell …)` must fail loud rather than render `nodeName: ""`, which is valid
+YAML meaning "schedule anywhere" and would reintroduce the same silent failure in a new form.
+
+**What my own command added to the confusion.** The first run was launched as
+`make … > /tmp/v016-push.log 2>&1; echo "EXIT=$?"; tail -20 /tmp/v016-push.log`, so the exit code
+handed back was `tail`'s, not make's — the reported result was 0 on a run that had exited 2.
+[`work-packages/README.md`](work-packages/README.md) non-negotiable 10 names this exact pattern
+(*"`cmd; echo EXIT=$?` and `cmd | tail` both hide failures"*) and it was reproduced on the release
+path anyway. Re-running as a bare `make … > log 2>&1` is what surfaced the real error. The rule is
+not weakened by being written down; it has to be followed.
+
 ### F74 — `Drawer` renders its scrim as a *sibling* of the panel, and `.dialog-scrim` (z-index 50) stacks over `.drawer` (z-index 41), so the sheet's own Close button takes no clicks
 
 Filed by WP90 (wave 35) from the e2e suite's own first run of a new leg; merged `031d715` from PR #10.
