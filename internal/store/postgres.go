@@ -66,7 +66,11 @@ func OpenPostgres(ctx context.Context, cfg Config) (Store, error) {
 	// first connect ("config must be created by ParseConfig").
 	cc, err := pgx.ParseConfig(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse postgres url %q: %w", truncate(cfg.URL, 64), err)
+		// redactDSN, not the bare URL (F6): the parse fails *before* ConnConfig exists, so
+		// cc.Host/cc.Database cannot name the target — the error is the one place the raw DSN
+		// reaches the log, and a bad DSN from the manifest's secret usually carries the password
+		// in its userinfo. The error must say which DSN broke without re-printing the credential.
+		return nil, fmt.Errorf("store: parse postgres url %q: %w", truncate(redactDSN(cfg.URL), 64), err)
 	}
 	db := stdlib.OpenDB(*cc)
 	pool := cfg.PoolSize
@@ -938,4 +942,31 @@ func jsonChanges(b []byte) []ConfigChange {
 		return nil
 	}
 	return out
+}
+
+// redactDSN replaces the password in a URL's userinfo with *** so a DSN can be named in an error
+// without the error printing the credential. postgres://user:pw@host/db becomes
+// postgres://user:***@host/db. Shapes without a userinfo password come back untouched: no scheme
+// separator, no "@", no ":" in the userinfo, or an "@" that appears after the path begins (a
+// DSN that failed to parse may have its segments in any order — the redaction only claims the
+// leading authority).
+func redactDSN(raw string) string {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return raw
+	}
+	if slash := strings.Index(rest, "/"); slash >= 0 && slash < at {
+		return raw
+	}
+	userinfo := rest[:at]
+	colon := strings.Index(userinfo, ":")
+	if colon < 0 {
+		return raw
+	}
+	return raw[:i+3] + userinfo[:colon] + ":***@" + rest[at+1:]
 }

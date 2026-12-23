@@ -393,3 +393,38 @@ func TestPostgresListBySessionTiebreak(t *testing.T) {
 		t.Errorf("ListBySession query lacks the seq tiebreak (F5):\n%s", calls[0].query)
 	}
 }
+
+// TestRedactDSNAndTheBadDSNMessage is F6's assertion pair: the redactor's own shapes, and the
+// guarantee that matters at the log — a manifest secret that failed to parse names the DSN in the
+// error without printing the password.
+func TestRedactDSNAndTheBadDSNMessage(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"postgres://cmxweb:s3cr3t@localhost/db", "postgres://cmxweb:***@localhost/db"},
+		{"postgres://cmxweb:s3cr3t@db:5432/cmxweb?sslmode=verify-full", "postgres://cmxweb:***@db:5432/cmxweb?sslmode=verify-full"},
+		{"postgres://cmxweb@localhost/db", "postgres://cmxweb@localhost/db"}, // no password: untouched
+		{"://not-a-dsn", "://not-a-dsn"},                                              // no userinfo at all
+		{"postgres://cmxweb:pw@host/db@weird", "postgres://cmxweb:***@host/db@weird"}, // first @ wins
+	}
+	for _, tc := range cases {
+		if got := redactDSN(tc.in); got != tc.want {
+			t.Errorf("redactDSN(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// The error half: a DSN that carries a password and fails the parse must name itself in the
+	// message with the password masked.
+	st, err := OpenPostgres(context.Background(), Config{Driver: DriverPostgres, URL: "postgres://cmxweb:s3cr3t@localhost:1/cmxweb_test?sslmode=bogus"})
+	if st != nil {
+		_ = st.Close()
+		t.Errorf("OpenPostgres returned %v, want nil on a parse failure", st)
+	}
+	if err == nil {
+		t.Fatal("OpenPostgres on a bogus DSN = nil error")
+	}
+	if strings.Contains(err.Error(), "s3cr3t") {
+		t.Errorf("the parse error printed the password: %v", err)
+	}
+	if !strings.Contains(err.Error(), "cmxweb:***@localhost") {
+		t.Errorf("the parse error did not name the redacted DSN: %v", err)
+	}
+}
