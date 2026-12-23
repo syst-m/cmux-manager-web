@@ -61,7 +61,13 @@ BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
 # kaniko path (§9.1): the cluster's own build, from inside the sandbox pod.
 # `make push-local TAG=v0.1.1` is the runbook form; the job name follows the tag.
 TAG         ?= dev
-NODE        ?= um760-1   # cmux-dev-0's node; the context PVC is ReadWriteOnce and only attached there
+NODE        ?= $(shell kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}')
+# NODE derived, not named (F77): the kaniko pod must attach the RWO context PVC, which only
+# attaches where cmux-dev-0 runs — a hardcoded name goes stale on every reschedule. `?=` keeps it
+# overridable; the lazily-expanded shell call keeps `make help`/`make lint` free of kubectl.
+# stderr deliberately un-suppressed: make's $(shell) captures stdout only and ignores the exit
+# status, so a real kubectl error (Forbidden, connection refused) stays visible instead of
+# degrading into the script's generic empty-NODE failure.
 KANIKO_JOB  := cmxweb-kaniko-$(TAG)
 
 GO_VERSION            ?= 1.27.0
@@ -175,7 +181,7 @@ push-local: kaniko-job
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
 kaniko-job:
 	@test -f Dockerfile || { echo "FAIL: ./Dockerfile missing"; exit 1; }
-	@NODE=$(NODE) KANIKO_IMAGE=gcr.io/kaniko-project/executor:v1.24.0 \
+	@NODE='$(NODE)' KANIKO_IMAGE=gcr.io/kaniko-project/executor:v1.24.0 \
 		TAG=$(TAG) VERSION=$(VERSION) COMMIT=$(COMMIT) \
 		./scripts/kaniko-build.sh
 

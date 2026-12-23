@@ -38,7 +38,21 @@
 #   produced the artifact the next render will pin.
 set -euo pipefail
 
-NODE="${NODE:-um760-1}"
+# Derived from the pod that owns the RWO context PVC (F77), not hardcoded: the pin is only
+# correct on the node cmux-dev-0 runs on, and that moves on every reschedule. The `|| true`
+# keeps `set -e` from killing the script inside the substitution before the guard can speak.
+NODE="${NODE:-$(kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}' || true)}"
+# nodeName: "" is valid YAML meaning "schedule anywhere" — which would silently reintroduce the
+# very failure the derivation fixes. An empty result must fail loud here, not on the pod — and
+# so must a whitespace-only one: `NODE="  " make push-local` (an env override — make strips
+# spaces only from command-line assignments) once slipped through a bare [ -z "$NODE" ] and
+# rendered a null nodeName. Strip whitespace before testing.
+if [ -z "${NODE//[[:space:]]/}" ]; then
+  echo "FAIL: NODE resolved empty from 'kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath={.spec.nodeName}'." >&2
+  echo "      The kaniko pod must run where the ReadWriteOnce context PVC is attached —" >&2
+  echo "      cmux-dev-0's node. Pass NODE=<node> to override." >&2
+  exit 1
+fi
 REGISTRY="${REGISTRY:-10.10.111.134:5000}"
 REPO="${REPO:-ade-sandbox/cmux-manager-web}"
 TAG="${TAG:-dev}"
