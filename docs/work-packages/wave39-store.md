@@ -4,19 +4,20 @@ Milestone: **M7** (`plan.md` §9) — Postgres behind the existing `DriverPostgr
 milestone of the 2026-12-23 expansion, sequenced first because it is requirement 3's prerequisite
 half (§8.1 D1) and because M8/M9/M10 all read the schema it defines.
 
-## Why this wave is two packages and not one
+## Why this wave is three packages and not one
 
 M7's row names three deliverables — the cnpg `Cluster` template, the schema `MigrationsDir` has
 carried as an unused field since wave 1, and three new members on the `Store` interface. They
-split on a real seam rather than for parallelism's sake:
+split on real seams rather than for parallelism's sake:
 
 | | Owns | State |
 |---|---|---|
-| **WP95 — deploy half** | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, all three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` | **specified.** The cnpg `Cluster` is a manifest; `architecture.md` §6 already names CloudNativePG and `Makefile:103` already pins the render inputs. Launchable as-is. |
-| **WP96 — Go half** | `internal/store/store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`, `go.mod`, `go.sum`, `docs/licenses/` | **not yet specified.** D1 names the repositories but specifies no table columns — only the leases table has one, at `data-flow.md:304`. Sent to the architect before a deep-coder, because inventing three schemas in a package that also has to keep `memory_test.go` green is two jobs in one branch. |
+| **WP95 — deploy half** | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, all three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` | **specified.** The cnpg `Cluster` is a manifest; `architecture.md` §6 already names CloudNativePG and `Makefile:103` already pins the render inputs. Launched. |
+| **WP96 — the store package** | `internal/store/store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`, `go.mod`, `go.sum`, `docs/licenses/`, `internal/api/probes.go` | **specified** by the architect on 2026-12-23. The three questions that blocked a direct brief are answered below, and the design found six more contradictions (`C1`–`C6`) that changed the file list. |
+| **WP97 — the `db:` config half** | `cmd/cmxweb/config.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md` | **blocked on WP95.** Exists because of `C1` below — without it M7 merges green and the deployed binary still runs memory. |
 
-`Makefile` and `scripts/kaniko-build.sh` stay out of both: they are WP94's, still in flight on
-`wp94-kaniko-node`. WP95 needs no Makefile change — `render-manifests.py` globs
+`Makefile` and `scripts/kaniko-build.sh` stayed out of all three: they were WP94's, now merged at
+`2a29b20`. WP95 needed no Makefile change — `render-manifests.py` globs
 `deploy/templates/*.yaml.tmpl` (`render-manifests.py:56` `TMPL_DIR`), so a sixth template renders
 without touching the `render:` recipe at `Makefile:469`.
 
@@ -84,44 +85,246 @@ schema — a server-side dry-run catches a malformed `Cluster` spec that client-
 will not.
 
 **Rollback:** delete the template, the rendered file, and the three list entries. The app does not
-read this cluster until WP96's `Open()` branch exists and config selects the driver, so the
-manifest can land ahead of the code without changing what the deployed app does.
+read this cluster until WP96's `Open()` branch exists *and* WP97's config can select the driver,
+so the manifest can land ahead of the code without changing what the deployed app does.
 
-## WP96 — the Go half (blocked on the architect)
+## WP96 — the store package
 
-Three findings block a direct brief, and all three are design questions rather than implementation
-detail:
+Specified by the architect on 2026-12-23. The three questions that blocked a direct brief are
+answered; the answers and the reasoning that carried them are below, and the six contradictions
+the design surfaced beyond them are in `C1`–`C6` at the end of this file.
 
-1. **The plan names the repository two different ways.** §8.1 D1 says "**terminal sessions** →
-   a new `Sessions()` repository in `internal/store`". §9's M7 row says "`TerminalSessions()`
-   join the `Store` interface". D6 then names the routes `/api/v1/terminals/*`. A method name on
-   the `Store` interface is a compile-time contract every handler compiles against, so the two
-   sections have to agree before a line is written.
-2. **No table columns are specified for `users`, `namespaces`, or `terminal_sessions`.** The only
-   schema in the docs is the leases table, and it is one line at `data-flow.md:304` (`id,
-   machine, nonce, issued, expires, revoked`) carrying its own honesty note ("observed from binary
-   strings rather than documented upstream"). `schema.go` needs real DDL for three tables that
-   M8, M9 and M10 all read — §9 says M10 parallelises against M9 "once the store tables land
-   (they share only M7's schema)", which makes M7's schema the contract three milestones
-   inherit.
-3. **The M7/M8 scope line has to be drawn.** D1 says users/tokens move *out of*
-   `auth.LocalUsers` and `auth.MemoryTokenStore` into the store, and `internal/api/users.go:348`
-   pins how expensive that is — `tokenStore()` type-asserts the concrete type
-   (`r.deps.Auth.Tokens.(*auth.MemoryTokenStore)`) and `countTokens`/`tokenByID` take
-   `*auth.MemoryTokenStore` directly. But the M8 row is the one that says "`handleUsers` becomes
-   store-driven". So M7 must decide whether it defines `Users()` and leaves `auth.LocalUsers`
-   standing (two sources of truth for one release), or migrates it (pulling `internal/api` into
-   M7's diff).
+### The three blocked questions, answered
 
-`memory_test.go:59` is the mechanical half of the package and is not in dispute:
-`{"postgres with a DSN", Config{Driver: DriverPostgres, URL: "postgres://u@h/db"},
-ErrUnsupportedDriver}` has to change the moment `Open()` gains a postgres branch, and the same
-test's `mem, ok := st.(*Memory)` assertion at `:68` has to stop assuming every openable config
-yields a `*Memory`.
+**1. The repository is `TerminalSessions()`, and `Sessions()` loses.** Not because §9's M7 row
+outvotes §8.1 D1 — because *this codebase's own vocabulary* rules `Sessions()` out. "Session"
+means **machine/pod** here, everywhere and unambiguously: `internal/api/sessions.go`,
+`sessionPod()` at `:108`, the `{id}` → pod-name contract, `dto.AuditQuery.Session`
+(`memory.go:193`), `lease.Lease.SessionID`/`SessionUID` (`lease.go:105-107`),
+`sessionRouter()` (`sessions_test.go:302`), `internal/metrics/session_resource_limit.go`,
+`deploy/grafana/cmux-manager-sessions.json`, and M9's `POST`/`DELETE /api/v1/sessions/{id}`.
+`Store.Sessions()` reads as "give me the machines" to every reader of this package — and D1
+explicitly forbids a machines repository ("a `machines` table would be a second truth in the app
+whose headline feature is *detecting drift*"). So `Sessions()` doesn't name the ambiguous thing,
+it names the *forbidden* thing. `TerminalSessions()` also matches the house convention rather than
+bending it — `Leases()` holds leases, `Audit()` holds audit events, `ConfigHistory()` holds config
+revisions, none shortened to the noun — and it is the union of D1's word ("session") and D6's route
+(`/api/v1/terminals/*`), which reconciles the two sections instead of picking a side.
+
+**2. Six tables, not three.** The brief asked for the three new ones. `Open(DriverPostgres)` must
+return a `Store` that also satisfies `Leases()`, `Audit()` and `ConfigHistory()` — and the M7 row's
+own framing ("M6 shipped its API surface and not its persistence") makes M7 the milestone that
+makes the audit log durable. A postgres store whose three existing repositories have no tables is
+a 500 on `/api/v1/audit`. So `schema.go` carries seven `CREATE TABLE`s: `users`,
+`namespace_grants`, `terminal_sessions`, `leases`, `audit_log`, `config_revisions`,
+`schema_migrations`. Column names mirror the Go struct fields in snake_case, because the
+repository scans rows into structs and a mismatch compiles fine and reads the wrong value. Where a
+Go struct exists (`lease.Lease`, `logx.AuditEvent`, `store.ConfigRevision`) **the struct is the
+spec and `data-flow.md:304` is not** (`C5`); where none exists, M7's DDL *is* the spec and M7 must
+define the Go record types alongside it.
+
+**3. The M7/M8 scope line: M7 defines `Users()` and moves no read.** M8 does the migration. The
+case in order of strength: (a) "`handleUsers` becomes store-driven" is M8's deliverable text — M7
+doing it means M7 ships M8's row and M8 has no row. (b) The blocker is semantic, not mechanical:
+`auth.LocalUsers` is a *credential source plus a rate limiter* — `NewLocalUsers` indexes only
+accounts with a non-empty `PasswordHash` (`local.go:113-122`) and carries
+`attempts map[string][]time.Time` (`:242-325`) — while a `users` table holds OIDC-only accounts
+with an empty hash, rows `LocalUsers` structurally refuses to index. Making it a façade over the
+store means either changing what `LocalUsers.Get` finds (a login-behaviour change) or splitting
+credential-source from rate-limiter (an `internal/auth` refactor, i.e. M8's identity half). (c)
+The call-site count is real but secondary — `tokenStore()` (`users.go:348`) type-asserts the
+concrete `*auth.MemoryTokenStore`, `countTokens`/`tokenByID` take it directly, six handlers read
+it, and five more read `r.deps.Auth.Local` inline. (d) What breaks with two sources of truth,
+stated precisely: `localUserDTO` (`users.go:94-96`) is shared by the list *and* the role write, and
+its docblock asserts exactly the property two sources break — "so the two endpoints cannot describe
+the same account differently." A `PUT /users/{id}/role` that writes the store while the list still
+reads `LocalUsers` makes the two endpoints disagree about one account. **So migrations must be
+atomic per endpoint, not per package**, and a repository with no reader for one release is the
+honest cost. `internal/api/probes.go` is the one `internal/api` file in this package, because the
+M7 row itself requires `/readyz` to pass the store `Ping`.
+
+### The `Store` interface additions
+
+```go
+Users()            UsersRepository            // api.md §9.1's list, §9.2's role write
+Namespaces()       NamespaceRepository       // D2's binding rows
+TerminalSessions() TerminalSessionRepository  // D4/D5's metadata; D6's routes read it in M10
+```
+
+Per the house pattern (`memory.go:222` interface / `:230` `Memory*` / `:329` `var _` assertion, all
+one file), each is **three artifacts plus an accessor** — nine types and three accessors. Not
+shortcut by narrowing the interface: `var _ Store = (*Memory)(nil)` (`memory.go:71`) is what keeps
+`Deps.Store store.Store` (`router.go:80`) one type for both drivers, and a second `ExtendedStore`
+interface recreates the `tokenStore()` type-assertion smell (`users.go:348`) M7 exists to remove.
+
+**Store owns domain types, not DTOs.** `store.User` / `store.NamespaceGrant` /
+`store.TerminalSession`, with a `UserDTO(u User) dto.User` projection *in the store*. The import
+direction permits either (`store → api/dto` is legal — `memory.go:12` already does it and
+`dto/dto.go` imports nothing), so this is a genuine choice and the precedent settles it:
+`store.ConfigRevision` carries `Changes []ConfigChange` while `dto.ConfigRevision` does not —
+`ConfigRevisionDTO` (`memory.go:478`) *drops* a field because the list response and the diff
+response are different wire shapes. Same divergence on the user side:
+`auth.LocalUser.DisplayName` (`local.go:50`) has no `dto.User` counterpart. A repository returning
+a DTO has to pick one shape and lose the other.
+
+### The `Open()` branch, and the `Validate()` change it drags in
+
+```go
+func Open(cfg Config) (Store, error) {
+	cfg = cfg.Normalize()
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	switch cfg.Driver {
+	case DriverPostgres:
+		return OpenPostgres(cfg)   // returns Store, so main.go:217's call site does not move
+	default:
+		return NewMemoryWithConfig(cfg), nil
+	}
+}
+```
+
+`store.go:100` currently returns `ErrUnsupportedDriver` for `DriverPostgres`, and `Open()` returns
+on any `Validate()` error — so that line must be deleted or the switch is unreachable, and
+`ErrUnsupportedDriver` (`:142-145`) then has no producer and must be deleted too. That is what
+forces the `memory_test.go:59` change the brief already lists. The package docblock (`store.go:1-22`,
+22 lines of "v1 has no driver in go.mod") and the `DriverPostgres` comment at `:43-45` ("Declared
+now so main.go can carry the config key forward and Open can name the gap instead of hiding it")
+both become false and need rewriting in the same commit. **"The memory branch is untouched" applies
+to `NewMemoryWithConfig`'s behaviour, not to `store.go` as a file.**
+
+`postgres.go`: `Postgres` struct (cfg + `db *sql.DB` + six repository fields), `var _
+Store = (*Postgres)(nil)`, and six `Postgres*` types mirroring the `Memory*` shapes one-for-one —
+same method sets, same return shapes, same `ErrNotFound` wrapping — so a handler cannot tell which
+driver answered. Pool bounds set explicitly (`stdlib.OpenDB` ships database/sql's defaults of
+unlimited open / 2 idle): new `DefaultPoolSize = 10`, `SetMaxIdleConns(max(2, n/2))`,
+`SetConnMaxLifetime(time.Hour)`. The lifetime is the one that costs an outage to discover
+unaided — a cnpg switchover demotes a pod and a pooled connection to the demoted replica keeps
+getting handed out. `pgx.ParseConfig` → `stdlib.OpenDB(*cc)`, deliberately **not**
+`sql.Open("pgx", dsn)`, so a malformed DSN fails at the call that built it and
+`TestOpenPostgresBadDSN` runs in plain `go test` with no server listening — which is what proves
+the pattern was chosen for its reason and not just named.
+
+`/readyz`: `Ping` = `PingContext` with a short timeout (`DefaultPingTimeout = 2 * time.Second` — a
+readiness probe must not be able to hang the pod), schema verification in `Open()` rather than
+`Ping` (a per-table probe is six queries per probe per pod, and folding a migration failure into
+readiness turns a schema problem into a flapping endpoint). `Memory.Ping` stays a documented
+no-op and the gate is skipped when `Store == nil` — **the nil-guard is not optional**:
+`router_test.go:521` and `stubs_test.go:101` both build `Deps` with a nil `Store`, and
+`TestOpenRoutesAnswerWithoutCredentials` (`router_test.go:294-296`) expects `/readyz` → **200**, so
+`r.deps.Store.Ping(ctx)` panics there. Keep the informer check first and its `details` body
+byte-identical (`stubs_test.go:86` pins that 503). Cost stated: with postgres, a cnpg failover
+(~10–30 s) flips the pod to NotReady and pulls it out of the Service endpoints — D1's stated cost,
+mitigated by the kubelet's own `failureThreshold: 3` × `periodSeconds: 10`, not by app-side debounce.
+
+### Files (10)
+
+| File | Change |
+|---|---|
+| `go.mod`, `go.sum` | add `github.com/jackc/pgx/v5` (v5.13.0 confirmed resolvable; `pgpassfile`, `pgservicefile`, `puddle` already in the module cache) |
+| `docs/licenses/` | regenerate — `make lint` runs `licenses-check` (`Makefile:191`) |
+| `internal/store/schema.go` | new — the seven `CREATE TABLE`s as one raw-string const, `DefaultPoolSize`, `DefaultPingTimeout` |
+| `internal/store/postgres.go` | new — `Postgres`, `OpenPostgres`, six `Postgres*` repositories |
+| `internal/store/store.go` | three accessors, the `Open()` switch, delete `ErrUnsupportedDriver`, rewrite the docblock and the `DriverPostgres`/`MigrationsDir` comments |
+| `internal/store/memory.go` | three new repositories (interface + `Memory*` + `var _` each), three accessors, three `Memory` fields, `UserDTO` |
+| `internal/store/memory_test.go` | replace the `:59` case; generalise the `:70` type assertion (assert on `Driver()` + a type switch, not `*Memory`); narrow `TestNoPostgresDependencyInV1` with a comment naming M7 (`C2`) |
+| `internal/store/postgres_test.go` | new — `//go:build integration` + `CMXW_TEST_DSN` gate, plus the untagged `TestOpenPostgresBadDSN` |
+| `internal/api/probes.go` | the store gate, nil-guarded, skipped for memory |
+| `docs/plan.md` | **already edited by the orchestrator** — D1's `Sessions()` → `TerminalSessions()`, and the M7 row's `MigrationsDir`/Verify/Rollback wording (`C1`, `C3`, `C4`). Listed so the package knows it is *not* to touch it. |
+
+`cmd/cmxweb/config.go` is **not** in this list and that is a defect in the milestone, not a
+choice — see `C1` and WP97.
+
+**Verify:** `make -s build`, `make -s vet`, `gofmt -l`, `make -s lint` exit 0 (lint includes
+`licenses-check`, so the `docs/licenses/` regeneration is graded here), `go test ./internal/store/...`
+`-count=1`, `go test -tags integration ./internal/store/...` (`C3` — without the tag this compiles
+zero of `postgres_test.go`), `go test ./internal/api/... -count=1` (the `probes.go` change is what
+makes `router_test.go` and `stubs_test.go` the files at risk), and `make e2e` — canonical 61 passed
+(56 `[chromium]` + 5 `[chromium-oidc]`). The e2e run is on the list because of the WP27 lesson:
+`e2e/**` asserts on `internal/api` output, so an `internal/api` change owes an e2e run even when it
+edits no spec. `web/`'s vitest suite (38 files / 294 tests) is not reachable from a Go change and is
+not required.
+
+## WP97 — the `db:` config half (blocked on WP95)
+
+Small, and it exists entirely because of `C1`: **the deployed binary cannot select a driver.**
+`cmd/cmxweb/config.go:39-46`'s `config` struct has no `db:` section (fields: `Listen`, `Kube`,
+`Auth`, `Prometheus`, `Log`, `Lease`), and `storeConfig()` at `:486-488` hardcodes
+`store.Config{Driver: store.DriverMemory, Logger: logger}`, ignoring its receiver except for the
+logger. `main.go:217` calls exactly that. So even with `Open()` gaining a postgres branch, the
+deployed app still runs memory and `Config.URL` — the DSN — has no home in the parsed surface. The
+M7 row's "rollback is one config line" describes a key that does not exist.
+
+| File | Change |
+|---|---|
+| `cmd/cmxweb/config.go` | add the `db:` section (`driver`, `url`, `poolSize`) and make `storeConfig()` read it |
+| `deploy/templates/10-config.yaml.tmpl` | carry the `db:` block |
+| `deploy/plain-yaml/10-config.yaml` | regenerate via `make render`, commit |
+| `docs/deployment.md` | the doc-copies side of the regenerated ConfigMap |
+
+**Why it waits for WP95 rather than running beside it:** `docs/deployment.md` is WP95's file this
+wave, and `check-doc-copies.py` grades the whole doc against the whole manifest set — two agents
+editing it in parallel produces a merge neither of them can attribute, which is the wave-21/WP27
+failure class. `store.go:49` also cites "deployment.md §6.3" as the `db:` block's home while §6.3
+is titled "ConfigMap, Secret, and the freeidp CA" and carries no `db:` key, so the doc side needs
+the same pass WP95 is making. Landing WP96 without WP97 is safe and observable: the code exists,
+`Open()` has the branch, and the deployed pod keeps running memory until the config lands — which
+is the correct order, not an accident.
+
+## Contradictions the design found beyond the three it was asked about
+
+`C1` — **the binary cannot select a driver**, so "rollback is one config line" is false as written.
+Above, in WP97. The M7 row's file list omits `cmd/cmxweb/config.go`; the row's own rollback story
+requires a `db:` key that doesn't exist. **Without this, M7 merges green and changes nothing in
+production.**
+
+`C2` — **`TestNoPostgresDependencyInV1` (`memory_test.go:98-108`) fails the moment go.mod gains
+pgx.** It greps go.mod for `jackc/pgx`, `lib/pq`, `jackc/pgconn`, `go.opentelemetry.io/otel`, and
+its docblock says *"The day go.mod gains a driver this test is what says the v1 boundary moved — on
+purpose."* M7 moves that boundary. The brief's gap list covered `:59` and `:70` and missed this —
+and it's the kind of test that gets deleted silently, which loses the v1-boundary signal on purpose
+rather than on record. pgx/v5 pulls `golang.org/x/crypto` and `golang.org/x/text`, both already in
+go.mod, and no otel, so the fourth banned string stays clean.
+
+`C3` — **the M7 row's Verify command can't run the test it names.** "Verify: `go test
+./internal/store/...` with a `CMXW_TEST_DSN`-gated table test" — but `postgres_test.go` sits behind
+`//go:build integration` and `make test` (`Makefile:203-204`) runs plain `go test ./... -count=1`
+with no `-tags`, so that command compiles zero of it. The pattern is right (`test/integration_test.go:1`
+is the repo's only build-tagged file and is likewise excluded); the *verify line* is wrong. Also:
+`make cover` (`Makefile:207-214`) omits the tag too, so `postgres_test.go` costs nothing against the
+70% gate — the memory implementations are what carry it.
+
+`C4` — **`MigrationsDir` is a filesystem path and the settled pattern is a Go const.** The row says
+the field "gets a schema", but a const can't fill a path, so the row's promise and the pattern are
+mutually exclusive. The container is `readOnlyRootFilesystem: true` with only an emptyDir `/tmp`
+(`30-deployment.yaml.tmpl:109,159`) — the same fact D5 uses to rule out SQLite. A file-based
+migrations dir needs a volume the app doesn't have and the Go half can't add. Resolution: ship
+`schema.go` consts, amend the row's wording, and move to `//go:embed migrations/*.sql` when the
+first column change lands (the repo already embeds twice — `api/embed.go`, `web/embed.go`). The
+`schema_migrations` table makes that conversion a code change rather than a schema change.
+
+`C5` — **`data-flow.md:304`'s leases columns don't match `lease.Lease`.** The doc lists `id,
+machine, nonce, issued, expires, revoked`. The struct (`lease.go:98-133`) has `v, leaseId,
+sessionId, sessionUid, token, tokenHash, tokenFingerprint, port, issuedAt, expiresAt,
+previousTokenHash, previousExpiresAt, state`. No `machine`, no `nonce`, and `revoked` is one value
+of a four-state `state` field. The doc flags itself as "observed from binary strings rather than
+documented upstream", so the Go struct is the contract. Writing DDL from the doc's line produces a
+table `MemoryLeases` can't round-trip. Two consequences the DDL encodes: **`GetByTokenHash` must
+stay two queries** (`memory.go:116-122` documents that one pass over a Go map resolved the rotation
+grace window nondeterministically; `WHERE token_hash = $1 OR previous_token_hash = $1 LIMIT 1`
+reintroduces exactly that, now chosen by the planner), and with no `token` column a postgres `Get()`
+returns an empty `Token` field — designed (`api.md §8.1`: "a UI that could re-read it in cleartext
+is a token-export machine"), and why `lease.DTOWithToken` exists.
+
+`C6` — **a citation off by two, in both documents.** The brief cited `memory_test.go:68` for the
+`st.(*Memory)` assertion; it's at `:70` (`:68` is a `t.Fatalf`). `:59` is correct. This spec's own
+line repeated the `:68`. Not a contradiction, but both docs cite a line-exact contract imprecisely
+while the brief's premise is line-exact citation. Corrected here.
 
 ## Status
 
 | Package | Branch | State |
 |---|---|---|
 | WP95 | `wp95-store-manifest` | in flight |
-| WP96 | — | awaiting the architect's schema, then a deep-coder |
+| WP96 | `wp96-store-go` | in flight |
+| WP97 | — | blocked on WP95 (shared `docs/deployment.md`) |

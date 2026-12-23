@@ -1629,13 +1629,20 @@ Milestone M7 — the store becomes real. Spec: [`wave39-store.md`](wave39-store.
 | Package | Branch | Owns | State |
 |---|---|---|---|
 | **WP95** | `wp95-store-manifest` | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, the three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` §6.7 | in flight |
-| **WP96** | — | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/` | awaiting the architect's schema |
+| **WP96** | `wp96-store-go` | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/`, `internal/api/probes.go` | in flight |
+| **WP97** | — | `cmd/cmxweb/config.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md` | blocked on WP95 |
 
-WP96 is not launched yet, and the reason is on the record in the spec rather than being an
-oversight: D1 names the three new repositories but specifies no table columns for two of them,
-and §8.1 D1 and §9's M7 row disagree on whether the terminal one is called `Sessions()` or
-`TerminalSessions()`. A method name on the `Store` interface is a compile-time contract, so that
-gets settled before a deep-coder writes it rather than during.
+WP96 was blocked on the architect rather than launched thin, and the design came back with more
+than the three answers it was asked for. It resolved the naming conflict against `Sessions()` —
+not on the §9-vs-§8.1 vote count but because "session" already means *machine* in this codebase,
+so `Store.Sessions()` names the one repository D1 forbids — and it found six contradictions
+beyond the three, the largest being that **the deployed binary cannot select a driver at all**:
+`cmd/cmxweb/config.go:486` hardcodes `store.Config{Driver: store.DriverMemory}` and the parsed
+config has no `db:` section, so the M7 row's "rollback is one config line" describes a key that
+does not exist and M7 would have merged green while changing nothing in production. That fix is
+its own package, WP97, because it needs `docs/deployment.md` — WP95's file this wave — and two
+agents editing one doc that `check-doc-copies.py` grades whole is the wave-21 failure class.
+Full text in the spec's `C1`–`C6`.
 
 ## Decision log
 
