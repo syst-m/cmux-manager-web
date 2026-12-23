@@ -43,6 +43,7 @@ type config struct {
 	Prometheus prometheusConfig `yaml:"prometheus"`
 	Log        logSection       `yaml:"log"`
 	Lease      leaseSection     `yaml:"lease"`
+	DB         dbSection        `yaml:"db"`
 }
 
 // listenConfig is the `listen:` block. The Deployment exposes 8080 (http) and 8443 (https) and mounts
@@ -145,6 +146,27 @@ type leaseSection struct {
 	TTL string `yaml:"ttl"`
 }
 
+// dbSection is the `db:` block (M7, deployment.md §6.3) — store.Config's config half, and the reason
+// the deployed binary can select a driver at all. Before WP97 this section did not exist:
+// storeConfig() hardcoded DriverMemory and ignored its receiver, so the M7 row's "rollback is one
+// config line" described a key that had no home in the parsed surface.
+//
+// `driver` takes store's value set — memory | postgres — and storeConfig validates it here rather
+// than trusting store.Open to catch it late: the parseDuration doctrine, an unparseable value is an
+// error naming the value. `url` carries the Postgres DSN itself; `url_file` names the file it lives
+// in and outranks it, the same pair auth.oidc uses for its client secret — the manifest must not
+// carry the DSN as a literal, because deploy/templates/10-config.yaml.tmpl is committed to git and
+// reproduced verbatim in deployment.md §6.3, and a DSN carries a password (deployment.md §8.2:
+// "secrets are referenced by path, never by env"). `poolSize` is store.Config.PoolSize; empty or 0
+// means the driver's default. `MigrationsDir` is deliberately not a key — it is a filesystem path
+// the readOnlyRootFilesystem container cannot have, and WP96 ships the schema as Go consts (C4).
+type dbSection struct {
+	Driver   string `yaml:"driver"`
+	URL      string `yaml:"url"`
+	URLFile  string `yaml:"url_file"`
+	PoolSize string `yaml:"pool_size"`
+}
+
 // defaultConfig is the bottom of the chain: the values a deploy with no ConfigMap at all runs on. They
 // are the committed manifest's values, so a missing file changes nothing observable.
 func defaultConfig() config {
@@ -194,6 +216,13 @@ func defaultConfig() config {
 
 	c.Lease.Dir = "/var/lib/cmxweb/leases"
 	c.Lease.TTL = lease.DefaultConfig().TTL.String()
+
+	// The db block (M7). Only `driver` is seeded — the committed manifest's value. The other keys
+	// follow the rules the rest of the file already follows: url/url_file are path/secret keys the
+	// manifest names and defaults leave empty (defaultConfig's own rule for oidc.ca_file and
+	// client_secret_file — a pod-only path baked in here is the F-05 failure class), and
+	// pool_size stays 0, store.Config's "driver's default".
+	c.DB.Driver = "memory"
 	return c
 }
 
@@ -259,6 +288,10 @@ func applyEnv(cfg *config) {
 	set("CMXW_LOG_LEVEL", &cfg.Log.Level)
 	set("CMXW_LOG_FORMAT", &cfg.Log.Format)
 	set("CMXW_LEASE_TTL", &cfg.Lease.TTL)
+	// The db keys (§8.1's table carries them). No CMXW_DB_URL: the DSN is a credential, and
+	// §8.2's rule is that secrets travel by path, never by env — CMXW_DB_URL_FILE names the path.
+	set("CMXW_DB_DRIVER", &cfg.DB.Driver)
+	set("CMXW_DB_URL_FILE", &cfg.DB.URLFile)
 }
 
 // load is the whole precedence chain for one run: defaults, then the file, then the env, then the
@@ -481,10 +514,63 @@ func (c config) leaseConfig(rotationGrace string, logger *slog.Logger) (lease.Co
 	return lease.Config{TTL: ttl, MaxTTL: base.MaxTTL, RotationGrace: grace, Logger: logger}, nil
 }
 
-// storeConfig maps the v1 store: the in-memory driver, with the Postgres fields carried so M3's
-// Postgres branch needs no new plumbing in main.go.
-func (c config) storeConfig(logger *slog.Logger) store.Config {
-	return store.Config{Driver: store.DriverMemory, Logger: logger}
+// storeConfig maps the db block to store.Config. It returns an error for the three reasons the
+// block can be wrong — a driver outside store's closed value set, an unparseable pool_size, and an
+// unreadable url_file under a driver that needs the DSN — each naming the value, the parseDuration
+// doctrine applied to the whole block.
+//
+// The driver is validated here rather than left to store.Open's own switch: Open names a bad
+// driver too, but this is the config layer's job ("each internal package's Config is built here"),
+// and the empty case gets store's default here so the value store.Open sees is always stated.
+//
+// The DSN resolves from two keys, the url/url_file pair being the auth section's
+// client_secret pair with the sources swapped: url_file outranks url, and url carries the DSN
+// itself for a run that has no file. An unreadable url_file is fatal under postgres — the DSN is
+// required, and the error should name db.url_file rather than letting store.Open complain about
+// an empty URL — but tolerated under memory, where the DSN is inert. That tolerance is load-bearing
+// on the merge day: the template names /etc/cmxweb/db/dsn while the volume that carries it lands
+// with the postgres flip, so the same rule that keeps an off-pod run off a pod-only path (F-05's
+// lesson, read from the other direction) keeps today's pods crash-free.
+func (c config) storeConfig(logger *slog.Logger) (store.Config, error) {
+	driver := strings.TrimSpace(c.DB.Driver)
+	if driver == "" {
+		driver = string(store.DriverMemory)
+	}
+	if store.Driver(driver) != store.DriverMemory && store.Driver(driver) != store.DriverPostgres {
+		return store.Config{}, fmt.Errorf(
+			`cmxweb: db.driver %q is not a driver (want memory or postgres)`, driver)
+	}
+	cfg := store.Config{Driver: store.Driver(driver), Logger: logger}
+
+	if s := strings.TrimSpace(c.DB.PoolSize); s != "" {
+		n, err := parseInt(s)
+		if err != nil {
+			return store.Config{}, fmt.Errorf("cmxweb: db.pool_size %q is not an integer", s)
+		}
+		if n < 0 {
+			return store.Config{}, fmt.Errorf("cmxweb: db.pool_size %q is negative", s)
+		}
+		cfg.PoolSize = int(n)
+	}
+
+	if path := strings.TrimSpace(c.DB.URLFile); path != "" {
+		data, err := os.ReadFile(path)
+		switch {
+		case err == nil:
+			// A file artifact ends in a newline as a file artifact; a trailing "\n" inside the
+			// DSN is the same invisible-auth-failure shape oidcClientSecret trims away.
+			cfg.URL = strings.TrimSpace(string(data))
+		case cfg.Driver == store.DriverMemory:
+			// The mount is not there yet (see the docblock); under memory the DSN is inert,
+			// so an unreadable path degrades to "no DSN stated".
+		default:
+			return store.Config{}, fmt.Errorf("cmxweb: db.url_file %s: %w", path, err)
+		}
+	}
+	if cfg.URL == "" {
+		cfg.URL = strings.TrimSpace(c.DB.URL)
+	}
+	return cfg, nil
 }
 
 // ——— helpers ———
