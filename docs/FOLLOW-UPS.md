@@ -2537,12 +2537,19 @@ measures API concurrency as well as store health.
 > "`/readyz` now spends up to 2s pinging, but the readiness probe's `timeoutSeconds` is unset (kubelet
 > default 1s)."
 
-**Status: Open** — **unassigned**, and the one of the seven that is not WP99's. Fix:
-`timeoutSeconds: 3` on the readiness and startup probes, so the probe timeout exceeds
-`DefaultPingTimeout`. The nil-guard WP96 added is correct on its own terms (`Deps.Store` is an
-interface, `Memory.Ping` never derefs its receiver, `OpenPostgres` never returns a non-nil-nil pair,
-so there is no typed-nil panic), and liveness at `/healthz` is correctly untouched — a Postgres
-outage drains pods without restarting them.
+**Status: Closed, by `165ad72` (main).** Fixed on the probe rather than in the handler:
+`timeoutSeconds: 3` on the readiness and startup probes, so the probe's patience exceeds the
+handler's own `DefaultPingTimeout` instead of racing it. The nil-guard WP96 added is correct on
+its own terms (`Deps.Store` is an interface, `Memory.Ping` never derefs its receiver,
+`OpenPostgres` never returns a non-nil-nil pair, so there is no typed-nil panic), and liveness at
+`/healthz` is correctly untouched — a Postgres outage drains pods without restarting them. Two
+things worth recording against the fix. It needed no Go change at all, so the plan's note that it
+had to wait for WP101 was wrong: `internal/api/probes.go` was never the file to edit, the probe
+timeout is a field on the manifest. And the finding's second half is not fixed here —
+`db.PingContext` needs a connection from a pool capped at `DefaultPoolSize = 10`, so ten
+concurrent slow queries still starve readiness into `not_ready` over a healthy Postgres. That
+coupling (readiness measuring API concurrency as well as store health) rides to M11, where the
+broker design is what has to answer it.
 
 ### F84 — `ListBySession` drops the tiebreak the `seq` columns exist to provide
 
