@@ -1630,7 +1630,7 @@ Milestone M7 — the store becomes real. Spec: [`wave39-store.md`](wave39-store.
 |---|---|---|---|
 | **WP95** | `wp95-store-manifest` | `deploy/templates/50-store.yaml.tmpl`, `deploy/plain-yaml/50-store.yaml`, the three `deploy/kustomize/*/kustomization.yaml`, `docs/deployment.md` §6.7 | **merged** — tip `0997bd1`, merged `19d8bf6` |
 | **WP96** | `wp96-store-go` | `internal/store/` (`store.go`, `postgres.go`, `schema.go`, `memory.go`, `memory_test.go`, `postgres_test.go`), `go.mod`/`go.sum`, `docs/licenses/`, `internal/api/probes.go` | in flight |
-| **WP97** | — | `cmd/cmxweb/config.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md` | unblocked by WP95's merge |
+| **WP97** | `wp97-db-config` | `cmd/cmxweb/config.go`, `deploy/templates/10-config.yaml.tmpl`, `deploy/plain-yaml/10-config.yaml`, `docs/deployment.md` | in flight |
 | **WP98** | `wp98-scripts-tests` | `Makefile`, new tests under `scripts/`, and the F78/F79 entries in `docs/FOLLOW-UPS.md` | **merged** — tip `f1da44b`, merged `67fbb35` |
 
 WP96 was blocked on the architect rather than launched thin, and the design came back with more
