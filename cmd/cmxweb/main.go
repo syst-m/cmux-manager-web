@@ -215,12 +215,13 @@ func serve(argv []string) error {
 // question "what does the router get?" has one answer in one place.
 func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.Client, logger *slog.Logger) (api.Deps, error) {
 	// storeConfig returns an error of its own (a bad db.driver, pool_size, or url_file) before
-	// Open gets the chance to complain — WP97's db: half.
+	// Open gets the chance to complain — WP97's db: half. The ctx is WP96's: OpenPostgres needs it
+	// for the schema apply, and contextcheck flags the inlined call chain from buildDeps.
 	storeCfg, err := cfg.storeConfig(logger)
 	if err != nil {
 		return api.Deps{}, err
 	}
-	st, err := store.Open(storeCfg)
+	st, err := store.Open(ctx, storeCfg)
 	if err != nil {
 		return api.Deps{}, err
 	}
