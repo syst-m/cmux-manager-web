@@ -101,6 +101,14 @@ type Subject struct {
 	// Groups carries the OIDC group claim (freeidp.admin, freeidp.register, …) verbatim so a
 	// future group→role mapping does not have to re-fetch userinfo.
 	Groups []string
+	// Namespaces is the subject's M8 grant set — the namespaces store.Namespaces() binds to the
+	// subject's key. It resolves **per request**, in authenticate, not at login: SessionStore.Issue
+	// snapshots this struct and deliberately carries no grant field, so a grant added mid-session
+	// takes effect on the next request and a revoked grant stops working when it is revoked (C3's
+	// ruling — no in-process grant cache in M8). A subject with no grants carries nil, not an
+	// empty slice: "member with nothing" and "not a member" are different to every caller that
+	// distinguishes them.
+	Namespaces []string
 	// Credential records which path authenticated the request.
 	Credential CredentialKind
 	// SessionID is the cookie value for cookie credentials; empty for tokens.
@@ -250,6 +258,12 @@ type Config struct {
 	// Tokens is the API-token source (api.md §2.4). v1 injects an implementation; v1.1 gets the
 	// Postgres-backed one from internal/store behind the same interface.
 	Tokens TokenStore
+	// Grants is M8's grant source: given a subject's key it returns the namespaces it holds, and
+	// authenticate attaches them to the subject on every authenticated request. It is a function
+	// rather than the store.NamespaceRepository itself so internal/auth does not import
+	// internal/store for one method — main.go closes over st.Namespaces(). ListForSub. Nil means
+	// no grant source is wired and the resolver attaches nothing.
+	Grants GrantSource
 	// Logger receives auth events; nil uses logx.Default().
 	Logger *slog.Logger
 	// OnAuthError lets internal/api shape the failure with its own error envelope. When nil the
@@ -262,9 +276,14 @@ type Config struct {
 	TrustedProxies []string
 }
 
-// Authenticator is the assembled auth surface: the table, the per-group modes, and the three
-// credential sources. One instance is built in main.go and handed to the router, which wraps each
-// group's handlers with Middleware — the single place that decides "who is this request".
+// GrantSource resolves one subject's namespace grant set — M8's resolver seam. The concrete
+// implementation is store.NamespaceRepository.ListForSub projected to its namespaces, wired in
+// main.go's buildDeps; a func type keeps this package's dependency graph flat.
+type GrantSource func(ctx context.Context, sub string) ([]string, error)
+
+// Authenticator is the assembled auth surface: the table, the per-group modes, the three credential
+// sources, and M8's grant source. One instance is built in main.go and handed to the router, which
+// wraps each group's handlers with Middleware — the single place that decides "who is this request".
 type Authenticator struct {
 	Table    Table
 	Modes    map[Group]Mode
@@ -273,6 +292,9 @@ type Authenticator struct {
 	Tokens   TokenStore
 	Sessions *SessionStore
 	Logger   *slog.Logger
+	// Grants is Config.Grants: the M8 grant source authenticate consults after the credential
+	// check, on every authenticated request. Nil leaves Subject.Namespaces unset.
+	Grants GrantSource
 	// TrustedProxies is Config.TrustedProxies parsed once: the CIDRs whose peer addresses may
 	// assert an upstream client through X-Forwarded-For.
 	TrustedProxies []*net.IPNet
@@ -332,6 +354,7 @@ func New(cfg Config) (*Authenticator, error) {
 		Tokens:         cfg.Tokens,
 		Sessions:       NewSessionStore(),
 		Logger:         cfg.Logger,
+		Grants:         cfg.Grants,
 		TrustedProxies: proxies,
 		onAuthError:    cfg.OnAuthError,
 	}
@@ -431,7 +454,37 @@ func (a *Authenticator) Authenticate(group Group, r *http.Request) (Subject, err
 	return a.authenticate(mode, r)
 }
 
-// authenticate resolves a subject for r under one mode. Bearer is checked first: api.md §2.4 gives
+// authenticate is the M8 entry point: resolve the credential, then attach the grant set. The
+// split between this and resolveSubject is the wave's whole revocation argument (C3): the subject
+// is established once per request below, and the grants are read from the store once per request
+// here — never snapshot at Issue time — so a grant added mid-session works on the next request and
+// a revoked grant is dead when it is revoked. There is no in-process cache; a future one has to
+// cover writes from both the UI and any future OIDC group sync.
+//
+// Anonymous subjects (off-mode requests with no credential) skip the read — there is no key to
+// look up — and so does a wired-nil source. A source that fails is an error, not a silent empty
+// set: dropping grants on a store hiccup would hand every member of a failed sub an empty fleet.
+func (a *Authenticator) authenticate(mode Mode, r *http.Request) (Subject, error) {
+	sub, err := a.resolveSubject(mode, r)
+	if err != nil {
+		return Subject{}, err
+	}
+	if sub.Authenticated() && sub.ID != "" && a.Grants != nil {
+		namespaces, err := a.Grants(r.Context(), sub.ID)
+		if err != nil {
+			return Subject{}, err
+		}
+		// nil, not []string{}: a member with no grants and a non-member must stay distinguishable
+		// to every caller that reads the field.
+		if len(namespaces) > 0 {
+			sub.Namespaces = namespaces
+		}
+	}
+	return sub, nil
+}
+
+// resolveSubject establishes the subject for r under one mode — the credential half of what
+// authenticate answers. Bearer is checked first: api.md §2.4 gives
 // tokens their own path and their own rate-limit bucket, and a request carrying both a cookie and a
 // token is a script, not a browser.
 //
@@ -443,7 +496,7 @@ func (a *Authenticator) Authenticate(group Group, r *http.Request) (Subject, err
 // non-off mode accepts KindToken — but stated at the wrong level.) The rule is about the bearer
 // header alone: under ModeOff the session stores are still consulted (WP58), because a cookie the
 // app itself minted is the credential the off profile exists to obtain, not a stray one.
-func (a *Authenticator) authenticate(mode Mode, r *http.Request) (Subject, error) {
+func (a *Authenticator) resolveSubject(mode Mode, r *http.Request) (Subject, error) {
 	if r == nil {
 		return Subject{}, ErrUnauthenticated
 	}

@@ -286,11 +286,49 @@ func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.C
 			slog.String("error", err.Error()))
 	}
 
+	// M8 (WP99) seeds the users table from that same Secret data. Upsert is idempotent — it keys
+	// on id or username — so every restart re-asserts the local accounts instead of accumulating
+	// them, and the ids resolve from the usernames so a row keeps its identity across restarts.
+	// This is the seam that makes C1 true on the day internal/api/users.go switches from
+	// auth.LocalUsers to the store: the table is not empty when the switch lands. Best-effort per
+	// user, like the Secret reads above: a failed upsert warns and the account stays missing from
+	// the table rather than stopping the pod.
+	for _, u := range localCfg.Users {
+		if u.Username == "" {
+			continue
+		}
+		user := store.User{
+			Username:     u.Username,
+			DisplayName:  u.DisplayName,
+			Email:        u.Email,
+			Source:       "local",
+			Role:         store.Role(u.Role),
+			PasswordHash: u.PasswordHash,
+		}
+		if err := st.Users().Upsert(ctx, user); err != nil {
+			logger.Warn("seed user failed", slog.String("username", u.Username), slog.String("error", err.Error()))
+		}
+	}
+
 	authCfg, err := cfg.authConfig(cfg.Auth.Mode, cfg.Auth.AuthMetrics, tokenStore, logger)
 	if err != nil {
 		return api.Deps{}, err
 	}
 	authCfg.Local = localCfg
+	// M8's resolver seam: authenticate attaches the subject's grant set on every authenticated
+	// request — no cache, so a mid-session grant takes effect and a revoked grant is dead when it
+	// is revoked. The store closes over the only method the grant source needs.
+	authCfg.Grants = func(ctx context.Context, sub string) ([]string, error) {
+		grants, err := st.Namespaces().ListForSub(ctx, sub)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, len(grants))
+		for i, g := range grants {
+			out[i] = g.Namespace
+		}
+		return out, nil
+	}
 	// The router's envelope is the one error shape on the wire, from the gate too (auth.Config's
 	// documented seam for exactly this).
 	authCfg.OnAuthError = api.WriteAuthError

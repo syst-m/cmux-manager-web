@@ -563,10 +563,10 @@ type User struct {
 	LastSeenAt   time.Time
 }
 
-// UsersRepository is the user surface: api.md §9.1's list and §9.2's role write. M7 defines the
-// repository and moves no read onto it — "handleUsers becomes store-driven" is M8's deliverable,
-// and a repository with no reader for one release is the honest cost of role writes migrating
-// atomically per endpoint rather than per package.
+// UsersRepository is the user surface: api.md §9.1's list and §9.2's role write, plus M8's upsert.
+// M7 defines the repository and moves no read onto it; M8 (WP99) makes "handleUsers becomes
+// store-driven" true — buildDeps seeds the table from the auth Secret via Upsert, and the read path
+// moves onto it the same milestone (C1). An empty username is ErrInvalidConfig.
 type UsersRepository interface {
 	// List returns a page of users newest-first, plus the total.
 	List(ctx context.Context, limit int, cursor string) ([]User, int, error)
@@ -574,6 +574,12 @@ type UsersRepository interface {
 	Get(ctx context.Context, id string) (User, error)
 	// SetRole writes §9.2's role change. An invalid role is ErrInvalidConfig.
 	SetRole(ctx context.Context, id string, role Role) error
+	// Upsert inserts or replaces a user row, keyed on `id` **or** `username`. M8 added it for
+	// first-login seeding (WP101) and the store migration: both are re-asserted writes, so every
+	// restart upserts the local accounts and a second login does not duplicate them. An empty id
+	// is resolved from the username — the same key PostgresUsers.Upsert resolves — and minted when
+	// no row carries it; LastSeenAt is the caller's to set, not the repository's to stamp.
+	Upsert(ctx context.Context, user User) error
 }
 
 // MemoryUsers is the in-memory UsersRepository.
@@ -582,10 +588,13 @@ type MemoryUsers struct {
 	mu    sync.RWMutex
 	users []User
 	index map[string]int
+	// byName mirrors index keyed on username — the second key Upsert replaces on. The schema's
+	// UNIQUE (username) makes it a real second identity, and case-sensitive on both drivers.
+	byName map[string]int
 }
 
 func newMemoryUsers(cfg Config) *MemoryUsers {
-	return &MemoryUsers{cfg: cfg, index: map[string]int{}}
+	return &MemoryUsers{cfg: cfg, index: map[string]int{}, byName: map[string]int{}}
 }
 
 // List returns a page of users newest-first, and the number of users in total.
@@ -636,6 +645,55 @@ func (u *MemoryUsers) SetRole(_ context.Context, id string, role Role) error {
 		return fmt.Errorf("store: user %s: %w", id, ErrNotFound)
 	}
 	u.users[i].Role = role
+	return nil
+}
+
+// Upsert inserts or replaces a user row, keyed on id **or** username. M8 (WP99) added it: the
+// store migration and first-login seeding are re-asserted writes, so upserting the same row twice
+// replaces rather than duplicates — the mutation that would break it (insert-only) turns the second
+// write of the same username into a unique violation instead of a silent pass.
+//
+//   - An empty id is resolved the way the username is the identity: an existing row under that
+//     username lends its id, otherwise NewID mints one. This is what makes buildDeps' seeding
+//     idempotent across restarts on the Postgres driver.
+//   - A replace keeps the row's position in the slice, so the seq insertion order (and List's
+//     newest-first reading of it) survives the upsert. It is whole-row, like Postgres'
+//     DO UPDATE SET … = EXCLUDED.*: fields the caller omits are the caller's to lose.
+//
+// LastSeenAt is not stamped here — the schema treats "never seen" as a state the table must hold,
+// and the repository has no claim to when a user was last seen.
+func (u *MemoryUsers) Upsert(_ context.Context, user User) error {
+	if user.Username == "" {
+		return fmt.Errorf("store: upsert user with an empty username: %w", ErrInvalidConfig)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if user.ID == "" {
+		if j, ok := u.byName[user.Username]; ok {
+			user.ID = u.users[j].ID
+		} else {
+			user.ID = NewID("u")
+		}
+	}
+	if i, ok := u.index[user.ID]; ok {
+		old := u.users[i]
+		u.users[i] = user // same position: seq order preserved
+		delete(u.byName, old.Username)
+		u.byName[user.Username] = i
+		return nil
+	}
+	if j, ok := u.byName[user.Username]; ok {
+		// An explicit id no row carries while the username matches an existing row: the row
+		// keeps its position and takes the caller's id.
+		old := u.users[j]
+		u.users[j] = user
+		delete(u.byName, old.Username)
+		u.byName[user.Username] = j
+		return nil
+	}
+	u.users = append(u.users, user)
+	u.index[user.ID] = len(u.users) - 1
+	u.byName[user.Username] = len(u.users) - 1
 	return nil
 }
 

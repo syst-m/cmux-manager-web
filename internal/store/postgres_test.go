@@ -14,9 +14,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
+	"io"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestOpenPostgresBadDSN(t *testing.T) {
@@ -74,5 +79,234 @@ func TestOpenPostgresBadDSN(t *testing.T) {
 				t.Errorf("OpenPostgres(%q) err wraps ErrInvalidConfig — a DSN-bearing config must fail at parse or schema time, not at Validate", tc.url)
 			}
 		})
+	}
+}
+
+// ——— the Upsert contract (M8/WP99) ———
+
+// The second untagged test: PostgresUsers.Upsert's statement and argument contract, captured at
+// the database/sql driver seam without a server. The round-trip lives behind the integration tag;
+// what must hold *everywhere* is the shape — the resolve-first SELECT, the INSERT … ON CONFLICT
+// (id) DO UPDATE with userCols' column list in order, the ten arguments in column order, and
+// last_seen_at as NULL unless the caller set it. A recording driver answers the resolve query with
+// whatever row the test arms it with, so both the minted-id path and the resolved-id path are one
+// function apart.
+
+// recorder captures every statement a *sql.DB sends through the recording driver.
+type recorder struct {
+	mu    sync.Mutex
+	stmts []stmtCall
+	// resolvedID is the value the canned "SELECT id FROM users WHERE username" query answers
+	// with; empty means it answers with no row (the user does not exist yet).
+	resolvedID string
+}
+
+type stmtCall struct {
+	query string
+	args  []driver.Value
+}
+
+func (r *recorder) record(q string, args []driver.NamedValue) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	vals := make([]driver.Value, len(args))
+	for i, a := range args {
+		vals[i] = a.Value
+	}
+	r.stmts = append(r.stmts, stmtCall{query: strings.TrimSpace(q), args: vals})
+}
+
+func (r *recorder) calls() []stmtCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]stmtCall(nil), r.stmts...)
+}
+
+// recordingDriver is a minimal driver.Conn: database/sql routes ExecContext and QueryContext
+// straight to the ExecerContext/QueryerContext implementations, so Prepare/Close/Begin exist only
+// to satisfy the interface.
+type recordingDriver struct{}
+
+func (recordingDriver) Open(string) (driver.Conn, error) {
+	recMu.Lock()
+	rec, n := recActive, recSeq
+	recMu.Unlock()
+	if n == 0 {
+		return nil, errors.New("recording driver: no active recorder")
+	}
+	return &recordingConn{rec: rec}, nil
+}
+
+// recActive/recSeq: the one instance the Open above hands out. Tests arm it before sql.Open, and
+// each sql.DB it gets keeps its own connection, so two tests never share a live pool.
+var (
+	recMu      sync.Mutex
+	recActive  *recorder
+	recSeq     int
+	recDrivers sync.Once
+)
+
+type recordingConn struct{ rec *recorder }
+
+func (c *recordingConn) Prepare(string) (driver.Stmt, error) {
+	return nil, errors.New("recording driver: Prepare is not reached — ExecerContext takes precedence")
+}
+func (c *recordingConn) Close() error              { return nil }
+func (c *recordingConn) Begin() (driver.Tx, error) { return nil, errors.New("no transactions here") }
+
+func (c *recordingConn) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
+	c.rec.record(q, args)
+	return recResult{}, nil
+}
+
+func (c *recordingConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	c.rec.record(q, args)
+	c.rec.mu.Lock()
+	rows := [][]driver.Value(nil)
+	if c.rec.resolvedID != "" {
+		rows = [][]driver.Value{{c.rec.resolvedID}}
+	}
+	c.rec.mu.Unlock()
+	return &recordingRows{cols: []string{"id"}, vals: rows}, nil
+}
+
+type recResult struct{}
+
+func (recResult) LastInsertId() (int64, error) { return 0, nil }
+func (recResult) RowsAffected() (int64, error) { return 1, nil }
+
+type recordingRows struct {
+	cols []string
+	vals [][]driver.Value
+	pos  int
+}
+
+func (r *recordingRows) Columns() []string { return r.cols }
+func (r *recordingRows) Close() error      { return nil }
+func (r *recordingRows) Next(dest []driver.Value) error {
+	if r.pos >= len(r.vals) {
+		return io.EOF
+	}
+	copy(dest, r.vals[r.pos])
+	r.pos++
+	return nil
+}
+
+// openRecordingDB arms the driver with rec and returns the pool every statement lands in.
+func openRecordingDB(t *testing.T, rec *recorder) *sql.DB {
+	t.Helper()
+	recMu.Lock()
+	recActive, recSeq = rec, recSeq+1
+	recMu.Unlock()
+	recDrivers.Do(func() { sql.Register("cmxweb-recording", recordingDriver{}) })
+	db, err := sql.Open("cmxweb-recording", "recording")
+	if err != nil {
+		t.Fatalf("sql.Open(recording): %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+// insertColumnList extracts the column list from an INSERT INTO users (…) statement.
+func insertColumnList(q string) string {
+	start := strings.Index(q, "INSERT INTO users (")
+	if start < 0 {
+		return ""
+	}
+	rest := q[start+len("INSERT INTO users ("):]
+	end := strings.Index(rest, ")")
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
+}
+
+func TestPostgresUsersUpsertContract(t *testing.T) {
+	ctx := context.Background()
+
+	// Path 1: empty id, no row under the username — the resolve query answers with no row, so
+	// the id is minted and the INSERT carries it.
+	rec := &recorder{}
+	db := openRecordingDB(t, rec)
+	u := &PostgresUsers{cfg: Config{Now: func() time.Time { return t0 }}, db: db}
+
+	lastSeen := t0.Add(-time.Hour).Add(3 * time.Second) // non-UTC on purpose: the arg must be UTC
+	err := u.Upsert(ctx, User{
+		Username:     "alice",
+		DisplayName:  "Alice",
+		Email:        "alice@example.test",
+		Source:       "local",
+		Groups:       []string{"admins"},
+		Role:         RoleAdmin,
+		PasswordHash: "$2a$10$deadbeef",
+		LastSeenAt:   lastSeen,
+	})
+	if err != nil {
+		t.Fatalf("Upsert: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 2 {
+		t.Fatalf("Upsert sent %d statements (%q…), want the resolve-first pair", len(calls), calls[0].query)
+	}
+	if got := calls[0].query; got != "SELECT id FROM users WHERE username = $1" {
+		t.Errorf("resolve query = %q", got)
+	}
+	if len(calls[0].args) != 1 || calls[0].args[0] != "alice" {
+		t.Errorf("resolve args = %v, want [alice]", calls[0].args)
+	}
+
+	ins := calls[1]
+	if got := insertColumnList(ins.query); got != userCols {
+		t.Errorf("INSERT column list = %q, want userCols (%q)", got, userCols)
+	}
+	if !strings.Contains(ins.query, "ON CONFLICT (id) DO UPDATE") {
+		t.Errorf("the statement must follow PostgresNamespaceGrants.Put's discipline — got:\n%s", ins.query)
+	}
+	if !strings.Contains(ins.query, "COALESCE(EXCLUDED.last_seen_at, users.last_seen_at)") {
+		t.Errorf("last_seen_at must be COALESCE'd, not overwritten — got:\n%s", ins.query)
+	}
+	if len(ins.args) != 10 {
+		t.Fatalf("INSERT args = %d, want 10 (userCols)", len(ins.args))
+	}
+	id, _ := ins.args[0].(string)
+	if !idPrefix.MatchString(id) {
+		t.Errorf("minted id %v does not match the package's id shape", ins.args[0])
+	}
+	if ins.args[1] != "alice" || ins.args[2] != "Alice" || ins.args[3] != "alice@example.test" ||
+		ins.args[4] != "local" || ins.args[5] != "" || ins.args[7] != "admin" || ins.args[8] != "$2a$10$deadbeef" {
+		t.Errorf("INSERT args in column order broken: %v", ins.args)
+	}
+	if groups, ok := ins.args[6].([]byte); !ok || string(groups) != `["admins"]` {
+		t.Errorf("groups arg = %#v, want the JSON bytes [\"admins\"]", ins.args[6])
+	}
+	if seen, ok := ins.args[9].(time.Time); !ok || !seen.Equal(lastSeen) || seen.Location() != time.UTC {
+		t.Errorf("last_seen_at arg = %#v, want the caller's %v in UTC", ins.args[9], lastSeen)
+	}
+
+	// The empty username is the same guard both drivers carry.
+	if err := u.Upsert(ctx, User{}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert(empty username): err = %v, want ErrInvalidConfig", err)
+	}
+
+	// Path 2: the resolve query finds the row — the minted id must not appear, and a caller
+	// who set nothing must send NULL for last_seen_at (nullTime's job).
+	rec2 := &recorder{resolvedID: "u-resolved"}
+	db2 := openRecordingDB(t, rec2)
+	u2 := &PostgresUsers{cfg: Config{Now: func() time.Time { return t0 }}, db: db2}
+	if err := u2.Upsert(ctx, User{Username: "bob", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(resolved): %v", err)
+	}
+	calls2 := rec2.calls()
+	if len(calls2) != 2 {
+		t.Fatalf("Upsert(resolved) sent %d statements, want 2", len(calls2))
+	}
+	if calls2[1].args[0] != "u-resolved" {
+		t.Errorf("resolved id arg = %v, want u-resolved — the row must keep its identity", calls2[1].args[0])
+	}
+	if ins.args[6].([]byte) == nil || string(calls2[1].args[6].([]byte)) != "[]" {
+		t.Errorf("nil groups arg = %#v, want [] (the column's own default, not NULL)", calls2[1].args[6])
+	}
+	if calls2[1].args[9] != nil {
+		t.Errorf("last_seen_at arg = %#v, want NULL — Upsert does not own that clock", calls2[1].args[9])
 	}
 }

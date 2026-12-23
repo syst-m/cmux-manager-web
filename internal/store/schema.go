@@ -65,6 +65,13 @@ CREATE TABLE IF NOT EXISTS namespace_grants (
     UNIQUE (namespace, sub)
 );
 
+-- M8 (C2): the UNIQUE above is namespace-leading, so the query the auth resolver runs on *every*
+-- authenticated request — WHERE sub = $1, via ListForSub — had nothing to use and would plan as a
+-- sequential scan. This is the index it needs. No schema_migrations row: every statement in this
+-- file is idempotent and OpenPostgres re-applies the whole DDL on every start, so the bare
+-- statement is the ledger entry.
+CREATE INDEX IF NOT EXISTS namespace_grants_sub_idx ON namespace_grants (sub);
+
 CREATE TABLE IF NOT EXISTS terminal_sessions (
     seq          BIGSERIAL PRIMARY KEY,
     id           TEXT NOT NULL UNIQUE,

@@ -598,6 +598,112 @@ func TestMemoryConfigHistory(t *testing.T) {
 	}
 }
 
+// ——— users repository (M8/WP99) ———
+
+// TestMemoryUsersUpsert pins the semantics M8's Upsert owes: insert-or-replace keyed on id **or**
+// username, the id minted when the caller left it empty, and the seq insertion order preserved
+// across a replace. The mutation that must fail here is deleting the replace branches and leaving
+// insert-only: the second upsert of the same username then appends a duplicate row instead of
+// passing silently — the unique-constraint violation the Postgres driver throws and the memory
+// driver has to enforce itself.
+func TestMemoryUsersUpsert(t *testing.T) {
+	m := newTestStore(t, t0)
+	users := m.Users()
+	ctx := context.Background()
+
+	// Insert: an empty id is minted, and the row is reachable by Get and by List.
+	if err := users.Upsert(ctx, User{Username: "alice", DisplayName: "Alice", Role: RoleAdmin}); err != nil {
+		t.Fatalf("Upsert(insert): %v", err)
+	}
+	if err := users.Upsert(ctx, User{Username: "bob", Source: "oidc", Sub: "sub-bob", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(insert): %v", err)
+	}
+	if _, total, _ := users.List(ctx, 0, ""); total != 2 {
+		t.Fatalf("List total = %d after two inserts, want 2", total)
+	}
+
+	// Replace by id: the row takes the new fields and keeps its position.
+	page, _, _ := users.List(ctx, 0, "")
+	var aliceRow User
+	for _, u := range page {
+		if u.Username == "alice" {
+			aliceRow = u
+		}
+	}
+	if aliceRow.ID == "" {
+		t.Fatal("Upsert did not mint an id")
+	}
+	if !idPrefix.MatchString(aliceRow.ID) {
+		t.Errorf("minted id %q does not match the package's id shape", aliceRow.ID)
+	}
+	if err := users.Upsert(ctx, User{ID: aliceRow.ID, Username: "alice", DisplayName: "Alice A.", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(replace by id): %v", err)
+	}
+	got, err := users.Get(ctx, aliceRow.ID)
+	if err != nil {
+		t.Fatalf("Get after replace-by-id: %v", err)
+	}
+	if got.DisplayName != "Alice A." || got.Role != RoleMember {
+		t.Errorf("replace-by-id left the row stale: %+v", got)
+	}
+
+	// Replace by username: an empty id resolves to the existing row, not a second one. The
+	// replace is whole-row — like Postgres' DO UPDATE SET … = EXCLUDED.* — so the caller
+	// re-asserts the fields it still holds; that is what buildDeps' seeding does.
+	if err := users.Upsert(ctx, User{Username: "bob", Source: "oidc", Sub: "sub-bob", DisplayName: "Bob B.", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(replace by username): %v", err)
+	}
+	page, total, _ := users.List(ctx, 0, "")
+	if total != 2 || len(page) != 2 {
+		t.Fatalf("replace-by-username left %d rows (page %d), want 2 — the insert-only mutation lands here", total, len(page))
+	}
+	var bobRow User
+	for _, u := range page {
+		if u.Username == "bob" {
+			bobRow = u
+		}
+	}
+	if bobRow.DisplayName != "Bob B." || bobRow.Sub != "sub-bob" {
+		t.Errorf("replace-by-username lost fields: %+v", bobRow)
+	}
+
+	// Seq order: the replaced rows hold their original positions — bob was inserted after alice,
+	// so bob is newest and leads the newest-first List even after being upserted.
+	if page[0].Username != "bob" {
+		t.Errorf("List order = [%s %s], want bob first: the upsert moved the row", page[0].Username, page[1].Username)
+	}
+
+	// The OIDC-only row: empty password_hash is a state the table holds, exactly as the User
+	// docblock promises — the shape LocalUsers structurally refuses to index.
+	if err := users.Upsert(ctx, User{Username: "carol", Source: "oidc", Sub: "sub-carol", Role: RoleReadOnly}); err != nil {
+		t.Fatalf("Upsert(oidc-only): %v", err)
+	}
+	if _, total, _ := users.List(ctx, 0, ""); total != 3 {
+		t.Fatalf("List total = %d after the OIDC-only insert, want 3", total)
+	}
+	// Re-upsert the OIDC row by username: still one row, still no password.
+	if err := users.Upsert(ctx, User{Username: "carol", Source: "oidc", Sub: "sub-carol", Role: RoleReadOnly}); err != nil {
+		t.Fatalf("Upsert(oidc-only, again): %v", err)
+	}
+	if _, total, _ := users.List(ctx, 0, ""); total != 3 {
+		t.Errorf("List total = %d after re-upserting the OIDC row, want 3", total)
+	}
+
+	// The guard: an empty username is a corrupt write, not a row with no name.
+	if err := users.Upsert(ctx, User{DisplayName: "nameless"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert(empty username): err = %v, want ErrInvalidConfig", err)
+	}
+
+	// LastSeenAt is the caller's to set: not stamped on insert.
+	if err := users.Upsert(ctx, User{ID: "u-seen", Username: "dave", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(dave): %v", err)
+	}
+	dave, _ := users.Get(ctx, "u-seen")
+	if !dave.LastSeenAt.IsZero() {
+		t.Errorf("Upsert stamped LastSeenAt = %v; the repository does not own that clock", dave.LastSeenAt)
+	}
+}
+
 // ——— shared helpers ———
 
 func TestStoreNewIDShape(t *testing.T) {

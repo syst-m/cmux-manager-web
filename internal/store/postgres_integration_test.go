@@ -19,9 +19,11 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -518,5 +520,81 @@ func TestPostgresConfigHistoryRoundTrip(t *testing.T) {
 	}
 	if len(none) != 0 {
 		t.Errorf("ListRevisions(other target) = %+v, want empty", none)
+	}
+}
+
+// TestNamespaceGrantsSubIndex is M8/C2's Postgres half: the schema's only index whose leading
+// column is not namespace-leading, and the reason it exists is that the auth resolver runs
+// WHERE sub = $1 on every authenticated request.
+//
+// The drop-and-reapply half is what makes the index falsifiable on a reused dev server: the table
+// clear above deletes rows, and an index survives a deleted schema line unnoticed. Re-applying
+// Schema is exactly what OpenPostgres does on every start — if the CREATE INDEX line is gone, the
+// index does not come back, and the pg_indexes probe below is the one that sees it.
+//
+// The EXPLAIN half pins a connection and turns enable_seqscan off inside a transaction that rolls
+// back: this is not a test of what the planner *prefers* at this cardinality, but that the index
+// exists and the query ListForSub runs can be served by it.
+func TestNamespaceGrantsSubIndex(t *testing.T) {
+	p := openTestPostgres(t)
+	ctx := context.Background()
+
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.ExecContext(ctx, `DROP INDEX IF EXISTS namespace_grants_sub_idx`); err != nil {
+		t.Fatalf("DROP INDEX: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, Schema); err != nil {
+		t.Fatalf("re-apply Schema: %v", err)
+	}
+	var name string
+	err = conn.QueryRowContext(ctx,
+		`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'namespace_grants' AND indexname = 'namespace_grants_sub_idx'`).
+		Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("namespace_grants_sub_idx did not come back after DROP + re-apply of Schema — the CREATE INDEX line is missing from schema.go")
+	} else if err != nil {
+		t.Fatalf("pg_indexes probe: %v", err)
+	}
+
+	// Seed for the planner: 5000 grants across 500 subjects — exactly ten per subject, which the
+	// read-back below asserts.
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO namespace_grants (namespace, sub, username, granted_at) SELECT 'ns-' || g, 'sub-' || (g % 500), '', now() FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed namespace_grants: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ANALYZE namespace_grants`); err != nil {
+		t.Fatalf("ANALYZE namespace_grants: %v", err)
+	}
+
+	// The data half first, through the repository itself: the index must not change the answer.
+	grants, err := p.Namespaces().ListForSub(ctx, "sub-7")
+	if err != nil {
+		t.Fatalf("ListForSub: %v", err)
+	}
+	if len(grants) != 10 {
+		t.Errorf("ListForSub(sub-7) = %d grants, want exactly 10 of the 5000 seeded", len(grants))
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("SET LOCAL enable_seqscan: %v", err)
+	}
+	var plan string
+	err = conn.QueryRowContext(ctx,
+		`EXPLAIN SELECT namespace, sub, username, granted_at FROM namespace_grants WHERE sub = $1`, "sub-7").Scan(&plan)
+	if err != nil {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	if !strings.Contains(plan, "namespace_grants_sub_idx") {
+		t.Errorf("ListForSub's plan does not use the index:\n%s", plan)
 	}
 }

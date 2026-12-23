@@ -1015,3 +1015,138 @@ func TestAuthenticatorEventWithNilLogger(t *testing.T) {
 	hand.event(KindToken, "success") // must not panic
 	hand.event(KindNone, "denied")
 }
+
+// ——— M8/WP99: grants ride on the subject ———
+
+// TestAuthenticateAttachesGrants is C3's test: authenticate resolves the credential and then reads
+// the grant set from Config.Grants once per request. Three subjects exercise the three shapes the
+// source can answer with — one grant, a wired-empty slice (an admin with no namespace grants), and
+// a nil slice — and the asked list is what makes the "no cache" half falsifiable: the source must
+// be consulted once per request, never reused across them. Delete the sub.Namespaces assignment in
+// authenticate and the first assertion below is the one that fails.
+func TestAuthenticateAttachesGrants(t *testing.T) {
+	store := NewMemoryTokenStore()
+	mustAdd := func(ch byte, owner string, role Role) string {
+		raw := "cmxweb_" + strings.Repeat(string(ch), 43)
+		if err := store.Add(raw, TokenRecord{ID: "t-" + owner, Owner: owner, Role: role, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("token store Add(%s): %v", owner, err)
+		}
+		return raw
+	}
+	aliceTok := mustAdd('a', "sub-alice", RoleMember)
+	adminTok := mustAdd('d', "sub-admin", RoleAdmin)
+	carolTok := mustAdd('c', "sub-carol", RoleReadOnly)
+
+	var asked []string
+	a := newTestAuth(t, Config{
+		Auth: "token", AuthMetrics: "none", Tokens: store,
+		Grants: func(_ context.Context, sub string) ([]string, error) {
+			asked = append(asked, sub)
+			switch sub {
+			case "sub-alice":
+				return []string{"ade-sandbox"}, nil
+			case "sub-admin":
+				return []string{}, nil // the source answered with a slice it knows is empty
+			default:
+				return nil, nil
+			}
+		},
+	})
+
+	alice, err := a.Authenticate(GroupApp, bearerRequest(t, "GET", "/api/v1/me", aliceTok))
+	if err != nil {
+		t.Fatalf("Authenticate(alice): %v", err)
+	}
+	if len(alice.Namespaces) != 1 || alice.Namespaces[0] != "ade-sandbox" {
+		t.Errorf("alice.Namespaces = %#v, want [ade-sandbox]", alice.Namespaces)
+	}
+
+	admin, err := a.Authenticate(GroupApp, bearerRequest(t, "GET", "/api/v1/me", adminTok))
+	if err != nil {
+		t.Fatalf("Authenticate(admin): %v", err)
+	}
+	if admin.Namespaces != nil {
+		t.Errorf("admin.Namespaces = %#v, want nil — an empty grant set must normalize to nil, not []string{}", admin.Namespaces)
+	}
+	// The admin and the one-grant member must stay distinguishable: role separates them, and the
+	// field itself must not be the only thing lying about it.
+	if admin.Role != RoleAdmin || alice.Role != RoleMember {
+		t.Errorf("roles = %q/%q, want admin/member", admin.Role, alice.Role)
+	}
+
+	carol, err := a.Authenticate(GroupApp, bearerRequest(t, "GET", "/api/v1/me", carolTok))
+	if err != nil {
+		t.Fatalf("Authenticate(carol): %v", err)
+	}
+	if carol.Namespaces != nil {
+		t.Errorf("carol.Namespaces = %#v, want nil", carol.Namespaces)
+	}
+
+	if got := strings.Join(asked, " "); got != "sub-alice sub-admin sub-carol" {
+		t.Errorf("grant source asked for %q — want exactly one lookup per authenticated request, in order", got)
+	}
+}
+
+// TestAuthenticateGrantSourceErrorPropagates is the failed-read half: a source that errors makes
+// authenticate error. The alternative — swallowing it into an empty set — would hand every member
+// of a failed store an empty fleet and a silent privilege downgrade.
+func TestAuthenticateGrantSourceErrorPropagates(t *testing.T) {
+	store := NewMemoryTokenStore()
+	raw := "cmxweb_" + strings.Repeat("m", 43)
+	if err := store.Add(raw, TokenRecord{ID: "t1", Owner: "sub-alice", Role: RoleMember, CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("token store Add: %v", err)
+	}
+	boom := errors.New("namespace_grants: connection reset")
+	called := 0
+	a := newTestAuth(t, Config{
+		Auth: "token", AuthMetrics: "none", Tokens: store,
+		Grants: func(_ context.Context, _ string) ([]string, error) {
+			called++
+			return nil, boom
+		},
+	})
+	sub, err := a.Authenticate(GroupApp, bearerRequest(t, "GET", "/api/v1/me", raw))
+	if !errors.Is(err, boom) {
+		t.Errorf("Authenticate err = %v, want it to wrap %q (subject %+v)", err, boom, sub)
+	}
+	if called != 1 {
+		t.Errorf("grant source called %d times, want 1 — the read happened, it failed", called)
+	}
+}
+
+// TestAuthenticateAnonymousCarriesNoGrants is the skipped-read half: an off-mode request with no
+// credential resolves anonymously, and there is no key to look up. The source here reports loudly
+// if it is ever consulted — a grant read on the anonymous path would be a lookup of "".
+func TestAuthenticateAnonymousCarriesNoGrants(t *testing.T) {
+	a := newTestAuth(t, Config{
+		Auth: "off", AuthMetrics: "none",
+		Grants: func(_ context.Context, sub string) ([]string, error) {
+			t.Errorf("grant source consulted for %q — anonymous subjects must skip the read", sub)
+			return nil, nil
+		},
+	})
+	sub, err := a.Authenticate(GroupOpen, newRequest(t, "GET", "/api/v1/me"))
+	if err != nil {
+		t.Fatalf("Authenticate(open): %v", err)
+	}
+	if sub.Credential != KindNone {
+		t.Errorf("credential = %q, want KindNone", sub.Credential)
+	}
+	if sub.Namespaces != nil {
+		t.Errorf("anonymous Namespaces = %#v, want nil", sub.Namespaces)
+	}
+}
+
+// TestGrantSubIsTheSubClaim pins D2's seam: the grant key is the sub claim, and the seam is the
+// one function that says so. F64 names the column after the claim; if the column is ever keyed on
+// something else, grantSub is the place that changes and usernameFromClaims (the display name)
+// stays exactly as it was.
+func TestGrantSubIsTheSubClaim(t *testing.T) {
+	c := &Claims{Subject: "sub-abc", PreferredUsername: "alice", Email: "alice@example.test"}
+	if got := grantSub(c); got != "sub-abc" {
+		t.Errorf("grantSub = %q, want sub-abc — the grant key is the sub claim", got)
+	}
+	if got := usernameFromClaims(c); got != "alice" {
+		t.Errorf("usernameFromClaims = %q, want alice — the display name must not move with the key", got)
+	}
+}

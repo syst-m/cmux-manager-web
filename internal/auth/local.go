@@ -53,8 +53,13 @@ type LocalUser struct {
 	PasswordHash string `yaml:"password_hash,omitempty" json:"password_hash,omitempty"`
 }
 
-// LocalUsers is the local credential source: the user list plus the failed-attempt counters that
-// implement the per-(username, IP) budget.
+// LocalUsers is the local credential source — as of M8 (WP99, C1): the bcrypt index plus the
+// failed-attempt counters that implement the per-(username, IP) budget. It stops being the user
+// *read* path this milestone: handleUsers moves to store.Users(), and buildDeps seeds that table
+// from the same Secret data LocalConfig already holds. The forecast on the Users field below —
+// "v1.1 replaces the source with internal/store's merged users table behind the same shape" — is
+// now a statement of fact for the read path; what stays here is the part a users table cannot do
+// for itself: the bcrypt check.
 //
 // The bcrypt check is real (this is not a stub — a wrong hash comparison is the bug class that
 // survives into production), and the store is safe for concurrent requests because the mux serves

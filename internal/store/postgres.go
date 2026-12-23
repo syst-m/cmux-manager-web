@@ -623,6 +623,63 @@ func (u *PostgresUsers) SetRole(ctx context.Context, id string, role Role) error
 	return nil
 }
 
+// Upsert inserts or replaces a user row, keyed on id **or** username — the same method set
+// discipline PostgresNamespaceGrants.Put gives (one statement, ON CONFLICT DO UPDATE), with the
+// conflict target the users table's own identity.
+//
+// Two differences from Put, both paid for by the M8 row:
+//
+//   - The id is resolved before the insert when the caller left it empty, the way
+//     MemoryUsers.Upsert resolves it: an existing row under that username lends its id, and NewID
+//     mints one only when no row carries it. The username column is UNIQUE, so resolving first is
+//     what lets the bare `ON CONFLICT (id)` cover both keys — an upsert of a username that already
+//     exists lands on the row that holds it instead of violating the unique constraint. This is
+//     what makes buildDeps' seeding idempotent across restarts.
+//   - last_seen_at is COALESCE'd, not overwritten: the column is nullable exactly because "never
+//     seen" is a state the table must hold, and a seeding write must not erase a live last_seen_at
+//     by passing NULL through EXCLUDED. The caller's value wins when it sets one.
+func (u *PostgresUsers) Upsert(ctx context.Context, user User) error {
+	if user.Username == "" {
+		return fmt.Errorf("store: upsert user with an empty username: %w", ErrInvalidConfig)
+	}
+	if user.ID == "" {
+		var id string
+		err := u.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = $1`, user.Username).Scan(&id)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			user.ID = NewID("u")
+		case err != nil:
+			return err
+		default:
+			user.ID = id
+		}
+	}
+	groups := user.Groups
+	if groups == nil {
+		groups = []string{} // the column's own default; NULL would trip NOT NULL
+	}
+	b, err := json.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	_, err = u.db.ExecContext(ctx, `
+		INSERT INTO users (id, username, display_name, email, source, sub, groups, role, password_hash, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO UPDATE SET
+		    username = EXCLUDED.username,
+		    display_name = EXCLUDED.display_name,
+		    email = EXCLUDED.email,
+		    source = EXCLUDED.source,
+		    sub = EXCLUDED.sub,
+		    groups = EXCLUDED.groups,
+		    role = EXCLUDED.role,
+		    password_hash = EXCLUDED.password_hash,
+		    last_seen_at = COALESCE(EXCLUDED.last_seen_at, users.last_seen_at)`,
+		user.ID, user.Username, user.DisplayName, user.Email, user.Source, user.Sub,
+		b, string(user.Role), user.PasswordHash, nullTime(user.LastSeenAt))
+	return err
+}
+
 // ——— namespace grants ———
 
 // PostgresNamespaceGrants is the Postgres NamespaceRepository.
