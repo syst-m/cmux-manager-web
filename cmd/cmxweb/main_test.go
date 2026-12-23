@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,8 +30,10 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/syst-m/cmux-manager-web/internal/api"
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // buildTestDeps runs the real buildDeps over a fake clientset holding one auth Secret, with the modes
@@ -224,5 +227,96 @@ func TestTrustedProxiesAreEnforcedAgainstThePeer(t *testing.T) {
 			t.Fatalf("listed peer, attempt %d = %d, want 401 — the ingress's X-Forwarded-For was "+
 				"ignored and every attempt bucketed on the peer (the pre-fix state)", i, code)
 		}
+	}
+}
+
+// TestSeededRowsCarryTheUsernameAsTheirID is WP101's review finding A. The M8 seed loop wrote its
+// store.User literal without an ID while the comment above it claimed "the ids resolve from the
+// usernames" — the literal set none, so Upsert minted u_<8hex> for every Secret-seeded account.
+// internal/api's own fixtures could not catch it: users_test.go says outright that its fixture
+// pins the row id to the username. This test is the fixture that could — the seed loop running for
+// real over a users.yaml the way a deploy's Secret carries one.
+//
+// Two clauses, one per half of the finding:
+//
+//   - Identity: every row buildDeps seeds carries its username as its id. Pre-fix both rows sat
+//     under minted u_xxx ids and this fails before any route runs.
+//   - Resolution: the route family resolves the account by that id. A legacy row — the shape the
+//     pre-fix loop left behind, a minted id whose Username differs — is placed beside the seeded
+//     rows, and PUT /users/{id}/role must reach it and the freshly seeded accounts alike. Pre-fix,
+//     PUT /users/alice/role 404s: userByID's Get misses the minted index and the lowercase retry
+//     is skipped for an already-lowercase name.
+func TestSeededRowsCarryTheUsernameAsTheirID(t *testing.T) {
+	hash, err := auth.HashPassword("s3cret-alice-and-bob")
+	if err != nil {
+		t.Fatalf("auth.HashPassword: %v", err)
+	}
+	deps := buildTestDeps(t, "token", map[string][]byte{
+		"admin-username": []byte("tester"),
+		"admin-password": []byte("pw"),
+		"admin-token":    []byte("tok_from_secret"),
+		"admin-role":     []byte("admin"),
+		"users.yaml": []byte("- username: alice\n  role: member\n  password_hash: " + hash + "\n" +
+			"- username: bob\n  role: member\n  password_hash: " + hash + "\n"),
+	})
+
+	// The identity clause: the table holds exactly the two Secret accounts, and every row's id is
+	// its username.
+	rows, total, err := deps.Store.Users().List(t.Context(), 100, "")
+	if err != nil {
+		t.Fatalf("Users().List: %v", err)
+	}
+	if total != 2 || len(rows) != 2 {
+		t.Fatalf("the seeded table holds %d row(s) (total %d), want exactly alice and bob", len(rows), total)
+	}
+	for _, row := range rows {
+		if row.ID != row.Username {
+			t.Errorf("seeded row %q sits under id %q — the literal set no ID and Upsert minted it; "+
+				"the id must be the username the comment claims", row.Username, row.ID)
+		}
+	}
+
+	// The legacy row: the mixed table a pre-fix deployment still holds after an upgrade — one row
+	// whose id is a minted u_xxx and whose username differs from it.
+	if err := deps.Store.Users().Upsert(t.Context(), store.User{
+		ID: "u_1a2b3c4d", Username: "legacy", Source: "local", Role: store.RoleMember,
+		PasswordHash: hash,
+	}); err != nil {
+		t.Fatalf("upsert the legacy row: %v", err)
+	}
+
+	router, err := api.NewRouter(deps)
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	putRole := func(path, role string) dto.User {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/users"+path+"/role",
+			strings.NewReader(`{"role":"`+role+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer tok_from_secret")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("PUT /api/v1/users%s/role = %d, want 200: %s", path, rec.Code,
+				rec.Body.String())
+		}
+		var got dto.User
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatalf("decode the role response: %v (body %s)", err, rec.Body.String())
+		}
+		return got
+	}
+
+	// The resolution clause, first on the freshly seeded account: pre-fix this 404s.
+	alice := putRole("/alice", "read-only")
+	if alice.Username != "alice" || alice.Role != dto.Role(auth.RoleReadOnly) {
+		t.Errorf("PUT /users/alice/role answered %q/%q, want alice/read-only", alice.Username, alice.Role)
+	}
+	// Then on the legacy row: the route reaches an account the table still holds under a minted
+	// id — the fixture row whose ID is u_xxx and whose Username differs from it.
+	legacy := putRole("/u_1a2b3c4d", "read-only")
+	if legacy.Username != "legacy" || legacy.Role != dto.Role(auth.RoleReadOnly) {
+		t.Errorf("PUT /users/u_1a2b3c4d/role answered %q/%q, want legacy/read-only", legacy.Username, legacy.Role)
 	}
 }
