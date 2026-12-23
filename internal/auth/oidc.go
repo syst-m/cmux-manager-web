@@ -818,7 +818,7 @@ func (rp *OIDCRP) Verify(ctx context.Context, idToken string) (*Claims, error) {
 // is no empty value left for the tag to drop.
 func (rp *OIDCRP) Subject(c *Claims) Subject {
 	return Subject{
-		ID:          c.Subject,
+		ID:          grantSub(c),
 		Username:    usernameFromClaims(c),
 		DisplayName: c.Name,
 		Email:       c.Email,
@@ -828,6 +828,14 @@ func (rp *OIDCRP) Subject(c *Claims) Subject {
 		ExpiresAt:   time.Unix(c.ExpiresAt, 0).UTC(),
 	}
 }
+
+// grantSub names D2's claim seam: the claim namespace grants are keyed on. M8 (WP99) makes the
+// choice in code — the grant key is `sub`, the one claim RFC 7519 §4.1.2 requires and the one
+// freeidp cannot rename underneath a user the way `preferred_username` can (C9/F64). It is the
+// value Subject.ID carries for the OIDC credential kind, and the single symbol WP101's grant
+// writes and WP103's e2e leg both reference; `usernameFromClaims` above stays what it was — the
+// display-username precedence — and is deliberately not the grant key.
+func grantSub(c *Claims) string { return c.Subject }
 
 // usernameFromClaims picks the account name out of verified claims: `preferred_username` first (OIDC
 // Core §5.1's username claim), `email` next for the issuers that send nothing else, and `sub` last

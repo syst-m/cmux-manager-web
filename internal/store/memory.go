@@ -563,10 +563,10 @@ type User struct {
 	LastSeenAt   time.Time
 }
 
-// UsersRepository is the user surface: api.md §9.1's list and §9.2's role write. M7 defines the
-// repository and moves no read onto it — "handleUsers becomes store-driven" is M8's deliverable,
-// and a repository with no reader for one release is the honest cost of role writes migrating
-// atomically per endpoint rather than per package.
+// UsersRepository is the user surface: api.md §9.1's list and §9.2's role write, plus M8's upsert.
+// M7 defines the repository and moves no read onto it; M8 (WP99) makes "handleUsers becomes
+// store-driven" true — buildDeps seeds the table from the auth Secret via Upsert, and the read path
+// moves onto it the same milestone (C1). An empty username is ErrInvalidConfig.
 type UsersRepository interface {
 	// List returns a page of users newest-first, plus the total.
 	List(ctx context.Context, limit int, cursor string) ([]User, int, error)
@@ -574,6 +574,12 @@ type UsersRepository interface {
 	Get(ctx context.Context, id string) (User, error)
 	// SetRole writes §9.2's role change. An invalid role is ErrInvalidConfig.
 	SetRole(ctx context.Context, id string, role Role) error
+	// Upsert inserts or replaces a user row, keyed on `id` **or** `username`. M8 added it for
+	// first-login seeding (WP101) and the store migration: both are re-asserted writes, so every
+	// restart upserts the local accounts and a second login does not duplicate them. An empty id
+	// is resolved from the username — the same key PostgresUsers.Upsert resolves — and minted when
+	// no row carries it; LastSeenAt is the caller's to set, not the repository's to stamp.
+	Upsert(ctx context.Context, user User) error
 }
 
 // MemoryUsers is the in-memory UsersRepository.
@@ -582,10 +588,13 @@ type MemoryUsers struct {
 	mu    sync.RWMutex
 	users []User
 	index map[string]int
+	// byName mirrors index keyed on username — the second key Upsert replaces on. The schema's
+	// UNIQUE (username) makes it a real second identity, and case-sensitive on both drivers.
+	byName map[string]int
 }
 
 func newMemoryUsers(cfg Config) *MemoryUsers {
-	return &MemoryUsers{cfg: cfg, index: map[string]int{}}
+	return &MemoryUsers{cfg: cfg, index: map[string]int{}, byName: map[string]int{}}
 }
 
 // List returns a page of users newest-first, and the number of users in total.
@@ -636,6 +645,58 @@ func (u *MemoryUsers) SetRole(_ context.Context, id string, role Role) error {
 		return fmt.Errorf("store: user %s: %w", id, ErrNotFound)
 	}
 	u.users[i].Role = role
+	return nil
+}
+
+// Upsert inserts or replaces a user row, keyed on id **or** username. M8 (WP99) added it: the
+// store migration and first-login seeding are re-asserted writes, so upserting the same row twice
+// replaces rather than duplicates — the mutation that would break it (insert-only) turns the second
+// write of the same username into a unique violation instead of a silent pass.
+//
+//   - An empty id is resolved the way the username is the identity: an existing row under that
+//     username lends its id, otherwise NewID mints one. This is what makes buildDeps' seeding
+//     idempotent across restarts on the Postgres driver.
+//   - A replace keeps the row's position in the slice, so the seq insertion order (and List's
+//     newest-first reading of it) survives the upsert. It is whole-row, like Postgres'
+//     DO UPDATE SET … = EXCLUDED.*: fields the caller omits are the caller's to lose.
+//   - An explicit id no row carries while the username belongs to a different row is a
+//     conflicting write and an error (F2) — the UNIQUE the Postgres driver raises a raw 23505
+//     for. Rejected, not reassigned: the discipline MemoryConfigHistory gives a duplicate
+//     rev id.
+//
+// LastSeenAt is not stamped here — the schema treats "never seen" as a state the table must hold,
+// and the repository has no claim to when a user was last seen.
+func (u *MemoryUsers) Upsert(_ context.Context, user User) error {
+	if user.Username == "" {
+		return fmt.Errorf("store: upsert user with an empty username: %w", ErrInvalidConfig)
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if user.ID == "" {
+		if j, ok := u.byName[user.Username]; ok {
+			user.ID = u.users[j].ID
+		} else {
+			user.ID = NewID("u")
+		}
+	}
+	if i, ok := u.index[user.ID]; ok {
+		old := u.users[i]
+		u.users[i] = user // same position: seq order preserved
+		delete(u.byName, old.Username)
+		u.byName[user.Username] = i
+		return nil
+	}
+	// The table's UNIQUE on username (the wp96 review's F2): an explicit id no row carries while
+	// the username belongs to a different row is a conflicting write — the error PostgresUsers.Upsert
+	// maps from the raw 23505 the INSERT raises. Rejected, not silently reassigned: the same
+	// discipline MemoryConfigHistory gives a duplicate rev id. (The resolve-first path above can
+	// never land here: a resolved id always hits the index branch.)
+	if j, ok := u.byName[user.Username]; ok {
+		return fmt.Errorf("store: upsert user %q: username already held by user %s: %w", user.Username, u.users[j].ID, ErrInvalidConfig)
+	}
+	u.users = append(u.users, user)
+	u.index[user.ID] = len(u.users) - 1
+	u.byName[user.Username] = len(u.users) - 1
 	return nil
 }
 
@@ -779,13 +840,21 @@ type MemoryTerminalSessions struct {
 	mu       sync.RWMutex
 	sessions []TerminalSession
 	index    map[string]int
+	// nameIndex mirrors index keyed on name — the schema's UNIQUE (name) is a real second
+	// identity, and Put has to enforce it the way index enforces id (the wp96 review's F2):
+	// PostgresTerminalSessions.Put's conflict target covers (id) alone, so a name conflict
+	// arrives there as a raw 23505 the driver wraps.
+	nameIndex map[string]int
 }
 
 func newMemoryTerminalSessions(cfg Config) *MemoryTerminalSessions {
-	return &MemoryTerminalSessions{cfg: cfg, index: map[string]int{}}
+	return &MemoryTerminalSessions{cfg: cfg, index: map[string]int{}, nameIndex: map[string]int{}}
 }
 
-// Put inserts or replaces an index row.
+// Put inserts or replaces a row: by id when the caller carries one, and the UNIQUE name enforced
+// on both keys — a write that names a session another row already carries is ErrInvalidConfig,
+// not a second row the schema would refuse. (PostgresTerminalSessions.Put maps the same
+// conflict out of the raw 23505 its ON CONFLICT (id) target cannot cover.)
 func (s *MemoryTerminalSessions) Put(_ context.Context, ts TerminalSession) error {
 	if ts.Name == "" {
 		return fmt.Errorf("store: terminal session with an empty name: %w", ErrInvalidConfig)
@@ -799,10 +868,17 @@ func (s *MemoryTerminalSessions) Put(_ context.Context, ts TerminalSession) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if i, ok := s.index[ts.ID]; ok {
+		old := s.sessions[i]
 		s.sessions[i] = ts
+		delete(s.nameIndex, old.Name)
+		s.nameIndex[ts.Name] = i
 		return nil
 	}
+	if j, ok := s.nameIndex[ts.Name]; ok {
+		return fmt.Errorf("store: terminal session %q: name already held by session %s: %w", ts.Name, s.sessions[j].ID, ErrInvalidConfig)
+	}
 	s.index[ts.ID] = len(s.sessions)
+	s.nameIndex[ts.Name] = len(s.sessions)
 	s.sessions = append(s.sessions, ts)
 	return nil
 }
@@ -820,6 +896,13 @@ func (s *MemoryTerminalSessions) Get(_ context.Context, id string) (TerminalSess
 
 // List returns a page of sessions newest-first, filtered by namespace when non-empty, plus the
 // total matching the filter.
+//
+// The collect-then-window shape is the one MemoryConfigHistory.ListRevisions carries, and it is
+// deliberate: the previous implementation walked one cursor down and guarded the namespace skip
+// inside the loop, so an empty filter — which short-circuits the guard — never decremented the
+// cursor and every slot of the page repeated the same row (the wp96 review's F1, pinned by
+// TestMemoryTerminalSessionsListUnfiltered). Collecting the matches first makes the unfiltered
+// read and the filtered read the same walk.
 func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit int, cursor string) ([]TerminalSession, int, error) {
 	n, offset, err := page(limit, cursor)
 	if err != nil {
@@ -827,14 +910,14 @@ func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// Count the matches first, then allocate the result at the page window's size — the F-08
-	// shape MemoryAudit.List uses: never allocate at len(s.sessions).
-	total := 0
-	for i := range s.sessions {
-		if namespace == "" || s.sessions[i].Namespace == namespace {
-			total++
+	var matching []TerminalSession
+	for i := len(s.sessions) - 1; i >= 0; i-- {
+		if namespace != "" && s.sessions[i].Namespace != namespace {
+			continue
 		}
+		matching = append(matching, s.sessions[i])
 	}
+	total := len(matching)
 	if offset >= total {
 		return []TerminalSession{}, total, nil
 	}
@@ -842,15 +925,7 @@ func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit
 	if end > total {
 		end = total
 	}
-	out := make([]TerminalSession, end-offset)
-	i := len(s.sessions) - 1
-	for k := end - offset; k > 0; k-- {
-		for namespace != "" && s.sessions[i].Namespace != namespace {
-			i--
-		}
-		out[(end-offset)-k] = s.sessions[i]
-	}
-	return out, total, nil
+	return matching[offset:end], total, nil
 }
 
 // Delete removes a row; a missing one is ErrNotFound.
@@ -862,10 +937,12 @@ func (s *MemoryTerminalSessions) Delete(_ context.Context, id string) error {
 		return fmt.Errorf("store: terminal session %s: %w", id, ErrNotFound)
 	}
 	delete(s.index, id)
+	delete(s.nameIndex, s.sessions[i].Name)
 	s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
-	// Re-index what moved: the index stores positions, and the drop shifted everything after i.
+	// Re-index what moved: the indexes store positions, and the drop shifted everything after i.
 	for j := i; j < len(s.sessions); j++ {
 		s.index[s.sessions[j].ID] = j
+		s.nameIndex[s.sessions[j].Name] = j
 	}
 	return nil
 }

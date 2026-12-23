@@ -66,7 +66,11 @@ func OpenPostgres(ctx context.Context, cfg Config) (Store, error) {
 	// first connect ("config must be created by ParseConfig").
 	cc, err := pgx.ParseConfig(cfg.URL)
 	if err != nil {
-		return nil, fmt.Errorf("store: parse postgres url %q: %w", truncate(cfg.URL, 64), err)
+		// redactDSN, not the bare URL (F6): the parse fails *before* ConnConfig exists, so
+		// cc.Host/cc.Database cannot name the target — the error is the one place the raw DSN
+		// reaches the log, and a bad DSN from the manifest's secret usually carries the password
+		// in its userinfo. The error must say which DSN broke without re-printing the credential.
+		return nil, fmt.Errorf("store: parse postgres url %q: %w", truncate(redactDSN(cfg.URL), 64), err)
 	}
 	db := stdlib.OpenDB(*cc)
 	pool := cfg.PoolSize
@@ -93,7 +97,9 @@ func OpenPostgres(ctx context.Context, cfg Config) (Store, error) {
 		namespaces: &PostgresNamespaceGrants{cfg: cfg, db: db},
 		terminals:  &PostgresTerminalSessions{cfg: cfg, db: db},
 	}
-	applyCtx, cancel := context.WithTimeout(ctx, DefaultPingTimeout)
+	// DefaultSchemaTimeout, not DefaultPingTimeout: the probe and the apply are different
+	// workloads (F3) — see the constant's note.
+	applyCtx, cancel := context.WithTimeout(ctx, DefaultSchemaTimeout)
 	defer cancel()
 	if _, err := db.ExecContext(applyCtx, Schema); err != nil {
 		// The schema never landed: the pool goes away with the error, not with the caller.
@@ -237,10 +243,14 @@ func (l *PostgresLeases) GetByTokenHash(ctx context.Context, tokenHash string) (
 	return doc, err
 }
 
-// ListBySession returns every lease for a session, newest first.
+// ListBySession returns every lease for a session, newest first. The tiebreak is F5's: issued_at
+// alone leaves same-instant renewals in planner-chosen order — timestamptz collisions are common
+// at renewal cadences, and the order is what the rotation path reads — so seq (insertion order)
+// breaks the tie deterministically, newest insertion first, the same reading memory's stable sort
+// gives.
 func (l *PostgresLeases) ListBySession(ctx context.Context, sessionID string) ([]lease.Lease, error) {
 	rows, err := l.db.QueryContext(ctx,
-		`SELECT `+leaseCols+` FROM leases WHERE session_id = $1 ORDER BY issued_at DESC`, sessionID)
+		`SELECT `+leaseCols+` FROM leases WHERE session_id = $1 ORDER BY issued_at DESC, seq DESC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -389,9 +399,13 @@ func (a *PostgresAudit) List(ctx context.Context, q AuditQuery) ([]logx.AuditEve
 // same reading matchAudit gives in memory. The window bounds cast "at" to timestamptz for the
 // comparison: the text column keeps At byte-exact, and the cast makes the comparison chronological
 // instead of lexicographic (which only agrees with time while every value shares one offset).
-// The shape guard beside each cast drops a row whose At does not parse — an Append accepts any
-// string the caller hands it, and a bare cast would take the whole windowed read down over one
-// such row, while matchAudit simply skips it.
+// Rows whose At does not parse are dropped — an Append accepts any string the caller hands it, and
+// matchAudit simply skips it.
+//
+// The guard is F7: a CASE that evaluates the shape test *then* the cast, with ELSE FALSE. The
+// previous `regex AND cast` spelling asked PostgreSQL to short-circuit AND, and SQL gives no
+// evaluation-order guarantee — the planner is free to cast first, and one bad row takes the whole
+// windowed read down with a cast error. CASE is the construct with the order promised.
 func auditWhere(q AuditQuery) (string, []any) {
 	var where []string
 	var args []any
@@ -409,10 +423,10 @@ func auditWhere(q AuditQuery) (string, []any) {
 		bind(`actor = $N`, q.Actor)
 	}
 	if !q.From.IsZero() {
-		bind(`("at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' AND "at"::timestamptz >= $N)`, q.From)
+		bind(`CASE WHEN "at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' THEN "at"::timestamptz >= $N ELSE FALSE END`, q.From)
 	}
 	if !q.To.IsZero() {
-		bind(`("at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' AND "at"::timestamptz <= $N)`, q.To)
+		bind(`CASE WHEN "at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' THEN "at"::timestamptz <= $N ELSE FALSE END`, q.To)
 	}
 	if len(where) == 0 {
 		return "", nil
@@ -623,6 +637,72 @@ func (u *PostgresUsers) SetRole(ctx context.Context, id string, role Role) error
 	return nil
 }
 
+// Upsert inserts or replaces a user row, keyed on id **or** username — the same method set
+// discipline PostgresNamespaceGrants.Put gives (one statement, ON CONFLICT DO UPDATE), with the
+// conflict target the users table's own identity.
+//
+// Two differences from Put, both paid for by the M8 row:
+//
+//   - The id is resolved before the insert when the caller left it empty, the way
+//     MemoryUsers.Upsert resolves it: an existing row under that username lends its id, and NewID
+//     mints one only when no row carries it. The username column is UNIQUE, so resolving first is
+//     what lets the bare `ON CONFLICT (id)` cover both keys — an upsert of a username that already
+//     exists lands on the row that holds it instead of violating the unique constraint. This is
+//     what makes buildDeps' seeding idempotent across restarts.
+//   - last_seen_at is COALESCE'd, not overwritten: the column is nullable exactly because "never
+//     seen" is a state the table must hold, and a seeding write must not erase a live last_seen_at
+//     by passing NULL through EXCLUDED. The caller's value wins when it sets one.
+//
+// The 23505 the INSERT can still raise is the UNIQUE username: an explicit id no row carries while
+// the username belongs to a different row (the resolve-first path cannot produce one — ON CONFLICT
+// (id) covers it). Like AppendRevision's duplicate-rev-id mapping, it comes back as ErrInvalidConfig
+// so the memory driver — which rejects the same write itself — and this one agree on the error.
+func (u *PostgresUsers) Upsert(ctx context.Context, user User) error {
+	if user.Username == "" {
+		return fmt.Errorf("store: upsert user with an empty username: %w", ErrInvalidConfig)
+	}
+	if user.ID == "" {
+		var id string
+		err := u.db.QueryRowContext(ctx, `SELECT id FROM users WHERE username = $1`, user.Username).Scan(&id)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			user.ID = NewID("u")
+		case err != nil:
+			return err
+		default:
+			user.ID = id
+		}
+	}
+	groups := user.Groups
+	if groups == nil {
+		groups = []string{} // the column's own default; NULL would trip NOT NULL
+	}
+	b, err := json.Marshal(groups)
+	if err != nil {
+		return err
+	}
+	_, err = u.db.ExecContext(ctx, `
+		INSERT INTO users (id, username, display_name, email, source, sub, groups, role, password_hash, last_seen_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		ON CONFLICT (id) DO UPDATE SET
+		    username = EXCLUDED.username,
+		    display_name = EXCLUDED.display_name,
+		    email = EXCLUDED.email,
+		    source = EXCLUDED.source,
+		    sub = EXCLUDED.sub,
+		    groups = EXCLUDED.groups,
+		    role = EXCLUDED.role,
+		    password_hash = EXCLUDED.password_hash,
+		    last_seen_at = COALESCE(EXCLUDED.last_seen_at, users.last_seen_at)`,
+		user.ID, user.Username, user.DisplayName, user.Email, user.Source, user.Sub,
+		b, string(user.Role), user.PasswordHash, nullTime(user.LastSeenAt))
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return fmt.Errorf("store: upsert user %q: username already taken: %w", user.Username, ErrInvalidConfig)
+	}
+	return err
+}
+
 // ——— namespace grants ———
 
 // PostgresNamespaceGrants is the Postgres NamespaceRepository.
@@ -715,6 +795,13 @@ func (s *PostgresTerminalSessions) Put(ctx context.Context, ts TerminalSession) 
 		    last_seen_at = EXCLUDED.last_seen_at`,
 		ts.ID, ts.Name, ts.Socket, ts.Machine, ts.Namespace, ts.Owner, ts.CreatedAt.UTC(),
 		nullTime(ts.LastSeenAt))
+	// The conflict target covers (id) alone, so terminal_sessions' UNIQUE name arrives as a raw
+	// 23505 — the F2 the memory driver enforces itself. Wrapped like AppendRevision's, so both
+	// drivers refuse the same write with the same sentinel.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return fmt.Errorf("store: terminal session %q: name already taken: %w", ts.Name, ErrInvalidConfig)
+	}
 	return err
 }
 
@@ -859,4 +946,31 @@ func jsonChanges(b []byte) []ConfigChange {
 		return nil
 	}
 	return out
+}
+
+// redactDSN replaces the password in a URL's userinfo with *** so a DSN can be named in an error
+// without the error printing the credential. postgres://user:pw@host/db becomes
+// postgres://user:***@host/db. Shapes without a userinfo password come back untouched: no scheme
+// separator, no "@", no ":" in the userinfo, or an "@" that appears after the path begins (a
+// DSN that failed to parse may have its segments in any order — the redaction only claims the
+// leading authority).
+func redactDSN(raw string) string {
+	i := strings.Index(raw, "://")
+	if i < 0 {
+		return raw
+	}
+	rest := raw[i+3:]
+	at := strings.Index(rest, "@")
+	if at < 0 {
+		return raw
+	}
+	if slash := strings.Index(rest, "/"); slash >= 0 && slash < at {
+		return raw
+	}
+	userinfo := rest[:at]
+	colon := strings.Index(userinfo, ":")
+	if colon < 0 {
+		return raw
+	}
+	return raw[:i+3] + userinfo[:colon] + ":***@" + rest[at+1:]
 }

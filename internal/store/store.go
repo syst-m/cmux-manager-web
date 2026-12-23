@@ -16,10 +16,16 @@
 //     is documented as "the same struct" the Postgres writer takes, so a call site does not change
 //     when the sink moves from the log line to the table.
 //   - ConfigHistory()    — the revision/diff surface behind api.md §4.11's history and diff endpoints.
-//   - Users()            — M7 defines the repository (api.md §9.1's list, §9.2's role write); M8
-//     migrates auth.LocalUsers' accounts into the table. It has no reader for one release, and that
-//     is the honest cost of migrations being atomic per endpoint rather than per package.
-//   - Namespaces()       — D2's namespace↔user binding rows, keyed on the OIDC sub claim.
+//   - Users()            — M7 defines the repository (api.md §9.1's list, §9.2's role write) and
+//     ships it with no reader — the honest cost of migrations being atomic per endpoint rather than
+//     per package. M8 (WP99) gives it one: Upsert migrates auth.LocalUsers' accounts into the table
+//     (cmd/cmxweb's buildDeps seeds it from the auth Secret on every start), and the read path
+//     moves onto it the same milestone. It stays the bcrypt index plus the attempts map
+//     (internal/auth/local.go); it stops being the user *read* path.
+//   - Namespaces()       — D2's namespace↔user binding rows, keyed on the OIDC sub claim. M8 reads
+//     it **per authenticated request**: the auth resolver attaches the subject's grant set in
+//     authenticate rather than snapshotting it at login, so a grant added mid-session takes effect
+//     immediately and a revoked grant stops working when it is revoked.
 //   - TerminalSessions() — D4/D5's terminal metadata; D6's /api/v1/terminals/* routes read it in M10.
 package store
 
