@@ -34,7 +34,10 @@ export function NamespaceGrantPanel() {
   /** Re-read the server's rows after a confirmed write and mirror them into the store. */
   async function resync(id: string): Promise<void> {
     const list = await api.namespaces(id);
-    setMyNamespaces(list.namespaces.map((g) => g.namespace));
+    // Go answers `namespaces: null` when nothing is granted (the struct has no
+    // `omitempty`) — the same convention Audit.tsx and MachineDetail.tsx use.
+    const rows = list.namespaces ?? [];
+    setMyNamespaces(rows.map((g) => g.namespace));
   }
 
   /** The shared write shape: mint one key, write, replay under the same key if the gate planned. */
