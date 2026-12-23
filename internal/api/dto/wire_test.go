@@ -261,14 +261,17 @@ func TestOneShotTokenAndLeaseWire(t *testing.T) {
 func TestGoldenDocumentsRoundTrip(t *testing.T) {
 	const (
 		// resources and connect ride along: struct-typed fields are never dropped by
-		// `,omitempty`, so even the zero-value session carries them on the wire.
-		pagination = `{"items":[{"id":"cmux-dev-0","runtime":"tmux","state":"running","ready":true,"readyContainers":1,"restarts":0,"startedAt":"2026-12-16T22:41:09Z","resources":{"requests":{},"limits":{}},"drift":false,"connect":{},"etag":"W/\"s-77aa\""}],"nextCursor":null,"totalCount":1}`
+		// `,omitempty`, so even the zero-value session carries them on the wire. And M8's
+		// required `namespace` is on the wire even when it is "" — the golden carries it.
+		pagination = `{"items":[{"id":"cmux-dev-0","namespace":"ade-sandbox","runtime":"tmux","state":"running","ready":true,"readyContainers":1,"restarts":0,"startedAt":"2026-12-16T22:41:09Z","resources":{"requests":{},"limits":{}},"drift":false,"connect":{},"etag":"W/\"s-77aa\""}],"nextCursor":null,"totalCount":1}`
 		keys       = `{"secret":"cmux-ssh-key","keys":[{"name":"authorized","type":"ed25519","comment":"cmux@macbook","fingerprint":"SHA256:2jmj7l5rSw0yVb/vlWAYkK/YBwk","addedAt":"2026-11-03T09:14:52Z","addedBy":"alice"}]}`
 		reveal     = `{"revealed":true,"key":"ANTHROPIC_API_KEY","value":"sk-ant-api03-example","revealedAt":"2026-12-17T09:41:12Z","expiresIn":"120s"}`
 		// nextCursor rides along as null: UserListResponse now declares a `required` list, so the
 		// field has no `,omitempty` and an exhausted page's null cursor is always on the wire.
 		// Before the required list it was the one golden that could omit the field entirely.
-		users = `{"users":[{"id":"u_1","username":"alice","source":"freeidp","sub":"u_1","groups":["freeidp.admin"],"role":"admin","tokenCount":2,"lastSeenAt":"2026-12-16T22:41:09Z"}],"nextCursor":null,"totalCount":1}`
+		// And M8's required `namespaces` rides along the same way — null is the honest
+		// "nothing granted" the handler writes, not an omitted field.
+		users = `{"users":[{"id":"u_1","username":"alice","source":"freeidp","sub":"u_1","groups":["freeidp.admin"],"role":"admin","tokenCount":2,"namespaces":null,"lastSeenAt":"2026-12-16T22:41:09Z"}],"nextCursor":null,"totalCount":1}`
 		drift = `{"sessionId":"cmux-dev-0","drifted":true,"committedAt":"2026-12-10T08:00:00Z","driftedFields":1,"fields":[{"path":"ade-agent-keys.ANTHROPIC_API_KEY","committed":"sha256:1f0c9e","live":"sha256:9aa11b"}],"ignored":[]}`
 	)
 	cases := []struct {

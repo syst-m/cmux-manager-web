@@ -57,6 +57,7 @@ type SessionListConnect struct {
 
 type SessionSummary struct {
 	ID                            string             `json:"id"`
+	Namespace                     string             `json:"namespace"`
 	Runtime                       string             `json:"runtime"`
 	State                         string             `json:"state"`
 	Ready                         bool               `json:"ready"`
@@ -477,13 +478,14 @@ const (
 )
 
 type User struct {
-	ID         string    `json:"id,omitempty"`
-	Username   string    `json:"username,omitempty"`
-	Source     string    `json:"source,omitempty"`
-	Sub        string    `json:"sub,omitempty"`
-	Groups     []string  `json:"groups,omitempty"`
-	Role       Role      `json:"role,omitempty"`
-	TokenCount int64     `json:"tokenCount,omitempty"`
+	ID         string    `json:"id"`
+	Username   string    `json:"username"`
+	Source     string    `json:"source"`
+	Sub        string    `json:"sub"`
+	Groups     []string  `json:"groups"`
+	Role       Role      `json:"role"`
+	TokenCount int64     `json:"tokenCount"`
+	Namespaces []string  `json:"namespaces"`
 	LastSeenAt Timestamp `json:"lastSeenAt,omitempty"`
 }
 
@@ -491,6 +493,24 @@ type UserListResponse struct {
 	Users      []User  `json:"users"`
 	NextCursor *string `json:"nextCursor"`
 	TotalCount int64   `json:"totalCount"`
+}
+
+type NamespaceGrant struct {
+	Namespace string    `json:"namespace"`
+	Sub       string    `json:"sub"`
+	Username  string    `json:"username"`
+	GrantedAt Timestamp `json:"grantedAt"`
+}
+
+type NamespaceGrantRequest struct {
+	Namespace string `json:"namespace"`
+	Message   string `json:"message,omitempty"`
+}
+
+type NamespaceListResponse struct {
+	Namespaces []NamespaceGrant `json:"namespaces"`
+	NextCursor *string          `json:"nextCursor"`
+	TotalCount int64            `json:"totalCount"`
 }
 
 type RoleChangeRequest struct {

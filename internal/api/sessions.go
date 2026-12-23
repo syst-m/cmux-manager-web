@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/collector"
 	"github.com/syst-m/cmux-manager-web/internal/kube"
 	"github.com/syst-m/cmux-manager-web/internal/lease"
@@ -49,14 +50,47 @@ import (
 
 // ——— list and detail (implemented) ———
 
+// sessionScope resolves the caller's tenancy scope (M8/WP101): the set of namespaces their grant
+// set names, and nothing else — a non-nil set *is* the "scoped" answer. Scoped means a resolved
+// subject that is authenticated and not an admin, which is exactly the population
+// auth.Config.Grants attached the set to per request: an admin passes every namespace they can see,
+// and an anonymous (--auth off) caller has no grants to scope by. A member's session list is the
+// intersection of the pod set with their grant set; ?namespace= names one of theirs, and a value
+// outside it is a 403 on the list and a 404 by id (the enumeration-oracle ruling: the list is the
+// surface that may say "that namespace is not yours", the {id} route may only say "no such
+// session", so a probe cannot walk the cluster through a denial).
+func (r *Router) sessionScope(req *http.Request) map[string]bool {
+	sub, ok := auth.SubjectFrom(req)
+	if !ok || !sub.Authenticated() || sub.Role == auth.RoleAdmin {
+		return nil
+	}
+	set := make(map[string]bool, len(sub.Namespaces))
+	for _, ns := range sub.Namespaces {
+		set[ns] = true
+	}
+	return set
+}
+
 // handleSessions is GET /api/v1/sessions (api.md §4.1): the cached pods, projected and paginated.
 //
 // The read is a cache read — one LIST at startup plus a WATCH, not a LIST per request — which is the
 // failure architecture.md §3's informer pattern exists to prevent.
+//
+// M8 added the tenancy scoping: a member's list is the intersection of the pod set with their grant
+// set, and ?namespace= (the M8 parameter — `filter=` is not extended for it) asks for exactly one
+// namespace, answered 403 when it falls outside the caller's set. An admin is never scoped, so
+// both readings agree with the pre-M8 behavior for the population that sees the whole cluster.
 func (r *Router) handleSessions(w http.ResponseWriter, req *http.Request) {
 	pods, err := r.deps.Kube.ListPods()
 	if err != nil {
 		WriteAuthError(w, req, err)
+		return
+	}
+	scope := r.sessionScope(req)
+	nsParam := req.URL.Query().Get("namespace")
+	if scope != nil && nsParam != "" && !scope[nsParam] {
+		WriteErrorf(w, req, http.StatusForbidden, "forbidden",
+			"namespace %q is outside the caller's grant set (§9.2's ?namespace scoping)", nsParam)
 		return
 	}
 	f := parseSessionFilter(req.URL.Query())
@@ -65,6 +99,15 @@ func (r *Router) handleSessions(w http.ResponseWriter, req *http.Request) {
 		summary := r.sessionSummary(pod)
 		if !f.matches(summary) {
 			continue
+		}
+		if scope != nil {
+			if nsParam != "" {
+				if pod.Namespace != nsParam {
+					continue
+				}
+			} else if !scope[pod.Namespace] {
+				continue
+			}
 		}
 		items = append(items, summary)
 	}
@@ -105,6 +148,11 @@ func (r *Router) handleSession(w http.ResponseWriter, req *http.Request) {
 // of them shares: 404 for an unknown session, the §1.3 envelope for anything else. handleSession used
 // to inline them and the fifteen stubs each re-derived them from pathParam, which is how one 404
 // wording ("no session named %q") becomes seventeen wordings.
+//
+// M8 added the third branch to this shared spine: a pod the caller's grant set does not name answers
+// 404 — the by-id half of the scoping ruling. Deliberately 404 and not 403: the list route is the
+// only surface allowed to say "not yours" (it can already enumerate the set), while a denial on a
+// {id} route would confirm the pod exists and leak which namespaces hold sessions.
 func (r *Router) sessionPod(w http.ResponseWriter, req *http.Request) (*corev1.Pod, bool) {
 	id := pathParam(req, "id")
 	pod, err := r.deps.Kube.GetPod(id)
@@ -114,6 +162,10 @@ func (r *Router) sessionPod(w http.ResponseWriter, req *http.Request) (*corev1.P
 			return nil, false
 		}
 		WriteAuthError(w, req, err)
+		return nil, false
+	}
+	if scope := r.sessionScope(req); scope != nil && !scope[pod.Namespace] {
+		notFound(w, req, "session", id)
 		return nil, false
 	}
 	return pod, true
@@ -833,6 +885,7 @@ func (r *Router) handleSessionSecretReveal(w http.ResponseWriter, req *http.Requ
 func (r *Router) sessionSummary(pod *corev1.Pod) dto.SessionSummary {
 	out := dto.SessionSummary{
 		ID:        pod.Name,
+		Namespace: pod.Namespace,
 		Runtime:   podRuntime(pod),
 		State:     podState(pod),
 		Ready:     podReady(pod),

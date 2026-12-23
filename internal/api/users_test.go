@@ -1,15 +1,19 @@
 package api
 
 // users_test.go — WP28's coverage of api.md §9: the whoami read, the user list, the role write, and the
-// API-token CRUD.
+// API-token CRUD; WP101 added the namespace-grant routes to it.
 //
-// The role write is the one piece of §9 this work package implements, so the tests around it are written
-// as a contract rather than a smoke test: the response is the account re-read from the store (not the
+// The role write was the one piece of §9 WP28 implements, so the tests around it are written as a
+// contract rather than a smoke test: the response is the account re-read from the store (not the
 // request echoed back), the body's message lands in the audit entry, ?dryRun=true answers a plan without
-// touching the store, and every rejection path answers with its own §1.3 code. The losslessness test is
-// the direct answer to the stub comment's objection — SetUsers replaces the whole list, so the only
-// implementation risk in this handler is collateral damage to the other accounts, and that is exactly what
-// is asserted against.
+// touching the store, and every rejection path answers with its own §1.3 code. The losslessness test was
+// the direct answer to the stub comment's objection — SetUsers replaced the whole list — and M8 kept it
+// meaningful: the write is now Users().SetRole, and what it must not damage is every other row.
+//
+// M8 (WP101) moved the read and the write onto store.Users(), so the fixture seeds the table the way
+// buildDeps does — and with the row id and sub pinned to the username, so the identity assertions below
+// mean the same thing they meant on the LocalUsers read path. The grant routes get the same treatment:
+// CRUD plus the idempotent re-assert, the validation and 404 arms, the dry-run, and the audit rows.
 //
 // The token routes are covered through the same fixture because handleMe and handleUsers read the token
 // store too: the count on a user and the value returned once at creation are the two places §2.4's
@@ -20,6 +24,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +91,99 @@ func usersRouter(t *testing.T, users []auth.LocalUser) (*Router, string, *store.
 		t.Fatalf("auth.New: %v", err)
 	}
 	router, st := newAuthRouter(t, a)
+	// M8 wiring, the same closure shape main.go's buildDeps installs: the grant set resolves per
+	// request from the store's binding rows, so a test seeds grants through the store and the
+	// subject authenticate builds carries them.
+	a.Grants = func(ctx context.Context, sub string) ([]string, error) {
+		grants, err := st.Namespaces().ListForSub(ctx, sub)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]string, len(grants))
+		for i, g := range grants {
+			out[i] = g.Namespace
+		}
+		return out, nil
+	}
+	// The buildDeps seed, so the table is not empty when handleUsers reads it — with the id and the
+	// sub pinned to the username rather than buildDeps' minted u_xxx / empty, which keeps the
+	// identity assertions below exact on both read surfaces.
+	ctx := context.Background()
+	for _, u := range users {
+		if err := st.Users().Upsert(ctx, store.User{
+			ID:           u.Username,
+			Username:     u.Username,
+			DisplayName:  u.DisplayName,
+			Email:        u.Email,
+			Source:       "local",
+			Sub:          u.Username,
+			Role:         store.Role(u.Role),
+			PasswordHash: u.PasswordHash,
+		}); err != nil {
+			t.Fatalf("seed user %s: %v", u.Username, err)
+		}
+	}
 	return router, raw, st
+}
+
+// seedGrants writes namespace bindings for one subject through the store — the write path the grant
+// routes and login.go's seed share, used directly where a test wants grants without a request.
+func seedGrants(t *testing.T, st store.Store, sub string, namespaces ...string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, ns := range namespaces {
+		if err := st.Namespaces().Put(ctx, store.NamespaceGrant{
+			Namespace: ns,
+			Sub:       sub,
+			Username:  sub,
+		}); err != nil {
+			t.Fatalf("seed grant %s/%s: %v", sub, ns, err)
+		}
+	}
+}
+
+// noStoreRouter is newAuthRouter on the one axis it varies: no Store. The shape Deps allows that
+// production never builds — every real router has a store — and the shape the users table's guards
+// are written against: Store == nil answers 501 rather than dereferencing.
+func noStoreRouter(t *testing.T, a *auth.Authenticator) *Router {
+	t.Helper()
+	clientset, err := kube.NewWithClientset(kube.Config{Namespace: kube.DefaultNamespace}, fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("kube.NewWithClientset: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := clientset.Start(ctx); err != nil {
+		t.Fatalf("kube.Client.Start: %v", err)
+	}
+	router, err := NewRouter(Deps{Auth: a, Kube: clientset})
+	if err != nil {
+		t.Fatalf("NewRouter: %v", err)
+	}
+	return router
+}
+
+// sameUser compares two store rows field by field — the losslessness assertion's equality. User
+// holds a slice (Groups), so the struct is not comparable with ==.
+func sameUser(a, b store.User) bool {
+	return a.ID == b.ID && a.Username == b.Username && a.DisplayName == b.DisplayName &&
+		a.Email == b.Email && a.Source == b.Source && a.Sub == b.Sub &&
+		a.Role == b.Role && a.PasswordHash == b.PasswordHash && a.LastSeenAt.Equal(b.LastSeenAt) &&
+		reflect.DeepEqual(a.Groups, b.Groups)
+}
+
+// snapshotUsers reads the whole table as one map keyed on username.
+func snapshotUsers(t *testing.T, st *store.Memory) map[string]store.User {
+	t.Helper()
+	users, _, err := st.Users().List(context.Background(), 200, "")
+	if err != nil {
+		t.Fatalf("snapshot users: %v", err)
+	}
+	out := make(map[string]store.User, len(users))
+	for _, u := range users {
+		out[u.Username] = u
+	}
+	return out
 }
 
 // ——— §2.7 whoami and §9.1 the list ———
@@ -94,9 +191,12 @@ func usersRouter(t *testing.T, users []auth.LocalUser) (*Router, string, *store.
 // TestMe is GET /api/v1/me: the subject projected onto dto.User — the same schema the list is built from
 // — with the token count the store can answer, plus the handler's own 500 when the gate stored no subject.
 func TestMe(t *testing.T) {
-	router, token, _ := usersRouter(t, []auth.LocalUser{
+	router, token, st := usersRouter(t, []auth.LocalUser{
 		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*", DisplayName: "Test Account"},
 	})
+	// M8: the fixture wires auth.Config.Grants over the store, so the subject authenticate builds
+	// carries the grant set the same way production's does — and the whoami body answers it.
+	seedGrants(t, st, "tester", "cmux-u-tester")
 	rec := doRequest(router, http.MethodGet, "/api/v1/me", token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET me = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
@@ -116,6 +216,11 @@ func TestMe(t *testing.T) {
 	}
 	if me.TokenCount != 1 {
 		t.Errorf("me.tokenCount = %d, want 1 (tok_test)", me.TokenCount)
+	}
+	// M8: the grant set rides on the subject — asserted by value, so a handler that stops
+	// forwarding sub.Namespaces cannot hide behind an empty expectation.
+	if len(me.Namespaces) != 1 || me.Namespaces[0] != "cmux-u-tester" {
+		t.Errorf("me.namespaces = %v, want [cmux-u-tester]", me.Namespaces)
 	}
 	if rec.Header().Get("ETag") == "" {
 		t.Error("GET me carried no ETag; §1.5 makes every read conditional")
@@ -195,7 +300,7 @@ func TestUserSource(t *testing.T) {
 // TestUsersList is GET /api/v1/users over three accounts: sorted, counted, each with its own token count,
 // and the empty-list shape when the source has no accounts.
 func TestUsersList(t *testing.T) {
-	router, token, _ := usersRouter(t, []auth.LocalUser{
+	router, token, st := usersRouter(t, []auth.LocalUser{
 		{Username: "carol", Role: auth.RoleAdmin, PasswordHash: "*"},
 		{Username: "alice", Role: auth.RoleReadOnly, PasswordHash: "*"},
 		{Username: "bob", Role: auth.RoleMember, PasswordHash: "*", Email: "bob@example.test"},
@@ -212,6 +317,7 @@ func TestUsersList(t *testing.T) {
 			t.Fatalf("tokens.Add(%s): %v", raw, err)
 		}
 	}
+	seedGrants(t, st, "alice", "cmux-u-alice")
 	rec := doRequest(router, http.MethodGet, "/api/v1/users", token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET users = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
@@ -224,13 +330,14 @@ func TestUsersList(t *testing.T) {
 		t.Fatalf("users = %+v, want three accounts and totalCount 3", body)
 	}
 	want := []struct {
-		username string
-		role     dto.Role
-		tokens   int64
+		username   string
+		role       dto.Role
+		tokens     int64
+		namespaces []string
 	}{
-		{"alice", dto.RoleReadOnly, 2},
-		{"bob", dto.RoleMember, 0},
-		{"carol", dto.RoleAdmin, 1},
+		{"alice", dto.RoleReadOnly, 2, []string{"cmux-u-alice"}},
+		{"bob", dto.RoleMember, 0, nil},
+		{"carol", dto.RoleAdmin, 1, nil},
 	}
 	for i, w := range want {
 		got := body.Users[i]
@@ -240,6 +347,11 @@ func TestUsersList(t *testing.T) {
 		}
 		if got.Source != "local" || got.ID != w.username || got.Sub != w.username {
 			t.Errorf("users[%d] identity = {%s %s %s}, want local and %s twice", i, got.ID, got.Source, got.Sub, w.username)
+		}
+		// M8: User.namespaces is the row's grant set; an account with none carries null, the
+		// same empty shape /api/v1/me answers from an ungranted subject.
+		if !reflect.DeepEqual(got.Namespaces, w.namespaces) {
+			t.Errorf("users[%d].namespaces = %v, want %v", i, got.Namespaces, w.namespaces)
 		}
 	}
 	if body.NextCursor != nil {
@@ -366,9 +478,10 @@ func TestUserRoleChangeValidation(t *testing.T) {
 		t.Errorf("the rejected role writes audited %d rows, want 0", n)
 	}
 
-	// The 501 arm: a router whose Authenticator has no local source. auth.New always builds one, so this is
-	// the hand-assembled Authenticator shape Deps allows — and the guard is what keeps it a 501 rather than
-	// a nil dereference.
+	// The 501 arm — M8 moved the guard: the users routes sit behind the store now, so the shape that
+	// answers 501 is the router without a Store (every production router has one; this is the shape
+	// Deps allows and no cmd/ builds). The bare Authenticator is hand-assembled for the same reason
+	// it always was: auth.New always builds a Local source, and the guard no longer consults it.
 	tokens := auth.NewMemoryTokenStore()
 	raw, err := auth.NewToken()
 	if err != nil {
@@ -384,14 +497,17 @@ func TestUserRoleChangeValidation(t *testing.T) {
 		},
 		Tokens: tokens,
 	}
-	bareRouter, _ := newAuthRouter(t, bare)
+	bareRouter := noStoreRouter(t, bare)
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/v1/users"},
 		{http.MethodPut, "/api/v1/users/tester/role"},
+		{http.MethodGet, "/api/v1/users/tester/namespaces"},
+		{http.MethodPost, "/api/v1/users/tester/namespaces"},
+		{http.MethodDelete, "/api/v1/users/tester/namespaces/cmux-u-tester"},
 	} {
 		rec := doBody(bareRouter, tc.method, tc.path, raw, `{"role":"member"}`)
 		if rec.Code != http.StatusNotImplemented {
-			t.Errorf("%s %s with no local user source = %d, want 501: %s", tc.method, tc.path, rec.Code, truncate(rec.Body.String()))
+			t.Errorf("%s %s with no users table = %d, want 501: %s", tc.method, tc.path, rec.Code, truncate(rec.Body.String()))
 		}
 	}
 }
@@ -442,45 +558,48 @@ func TestUserRoleChangeDryRun(t *testing.T) {
 	}
 }
 
-// TestUserRoleChangeIsLossless is the answer to the stub comment's objection. The handler writes through
-// SetUsers, which replaces the whole list, so the failure mode to test for is collateral: three accounts,
-// change one, and prove the other two come back field for field identical.
+// TestUserRoleChangeIsLossless is the answer to the stub comment's objection, carried across the M8
+// move. The handler used to write through SetUsers — a rewrite of the whole list — and the failure
+// mode was collateral; the write is now Users().SetRole, and the failure mode is unchanged: three
+// accounts, change one, and prove the other two come back field for field identical from the table.
 func TestUserRoleChangeIsLossless(t *testing.T) {
 	users := []auth.LocalUser{
 		{Username: "alice", Role: auth.RoleMember, PasswordHash: "$2a$10$alicealicealicealicea", Email: "alice@example.test", DisplayName: "Alice A"},
 		{Username: "bob", Role: auth.RoleAdmin, PasswordHash: "$2a$10$bobbobbobbobbobbobobb", Email: "bob@example.test", DisplayName: "Bob B"},
 		{Username: "carol", Role: auth.RoleReadOnly, PasswordHash: "$2a$10$carolcarolcarolcarolc", Email: "carol@example.test", DisplayName: "Carol C"},
 	}
-	router, token, _ := usersRouter(t, users)
-	before := router.deps.Auth.Local.Users()
+	router, token, st := usersRouter(t, users)
+	before := snapshotUsers(t, st)
 	if len(before) != 3 {
-		t.Fatalf("the fixture indexed %d accounts, want 3", len(before))
+		t.Fatalf("the fixture seeded %d accounts, want 3", len(before))
 	}
 	rec := doBody(router, http.MethodPut, "/api/v1/users/bob/role", token, `{"role":"member","message":"demote bob"}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT users/bob/role = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
 	}
-	after := router.deps.Auth.Local.Users()
+	after := snapshotUsers(t, st)
 	if len(after) != len(before) {
-		t.Fatalf("the account count moved from %d to %d — SetUsers(Users()) is supposed to be lossless", len(before), len(after))
+		t.Fatalf("the account count moved from %d to %d — SetRole must not insert or drop a row", len(before), len(after))
 	}
-	for i := range before {
-		if before[i].Username != after[i].Username {
-			t.Fatalf("users[%d] = %s after the write, want %s", i, after[i].Username, before[i].Username)
+	for name, b := range before {
+		a, ok := after[name]
+		if !ok {
+			t.Fatalf("%s vanished from the table after the write", name)
 		}
-		if after[i].Username == "bob" {
-			continue // the account the write targeted; its role is asserted by TestUserRoleChange
+		if name == "bob" {
+			continue // the account the write targeted; its role is asserted below
 		}
-		if after[i] != before[i] {
-			t.Errorf("users[%d] (%s) changed as collateral damage: %+v, want %+v", i, before[i].Username, after[i], before[i])
+		if !sameUser(a, b) {
+			t.Errorf("user %s changed as collateral damage: %+v, want %+v", name, a, b)
 		}
 	}
 	// The targeted account kept everything but the role.
-	bob, ok := router.deps.Auth.Local.Get("bob")
-	if !ok {
-		t.Fatal("bob is not indexed after his own role write")
+	ctx := context.Background()
+	bob, err := st.Users().Get(ctx, "bob")
+	if err != nil {
+		t.Fatalf("bob is not in the table after his own role write: %v", err)
 	}
-	if bob.Role != auth.RoleMember {
+	if bob.Role != store.RoleMember {
 		t.Errorf("bob.role = %q, want member", bob.Role)
 	}
 	if bob.PasswordHash != "$2a$10$bobbobbobbobbobbobobb" || bob.Email != "bob@example.test" || bob.DisplayName != "Bob B" {
@@ -491,14 +610,15 @@ func TestUserRoleChangeIsLossless(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT users/BOB/role = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
 	}
-	if bob, _ := router.deps.Auth.Local.Get("bob"); bob.Role != auth.RoleAdmin {
+	if bob, err = st.Users().Get(ctx, "bob"); err != nil || bob.Role != store.RoleAdmin {
 		t.Errorf("bob.role = %q after a write addressed as BOB, want admin", bob.Role)
 	}
 }
 
-// TestLocalUserDTO pins the single user projection §9.1's list and §9.2's response share, including the
-// token count's dependence on the concrete store being available.
-func TestLocalUserDTO(t *testing.T) {
+// TestRowUserDTO pins the single user projection §9.1's list and §9.2's response share — rowUserDTO,
+// the store row plus the two fields the row does not carry — including the token count's dependence
+// on the concrete store being available and the grant set's dependence on the bindings table.
+func TestRowUserDTO(t *testing.T) {
 	tokens := auth.NewMemoryTokenStore()
 	for _, raw := range []string{"cmxweb_a1", "cmxweb_a2", "cmxweb_r1"} {
 		owner := "alice"
@@ -512,27 +632,32 @@ func TestLocalUserDTO(t *testing.T) {
 			t.Fatalf("tokens.Add(%s): %v", raw, err)
 		}
 	}
+	st := store.NewMemory()
+	seedGrants(t, st, "alice", "cmux-u-alice")
+	ctx := context.Background()
 	cases := []struct {
-		user      auth.LocalUser
+		user      store.User
 		tokens    *auth.MemoryTokenStore
 		hasTokens bool
 		want      dto.User
 	}{
-		{auth.LocalUser{Username: "alice", Role: auth.RoleMember, PasswordHash: "*", DisplayName: "ignored"},
-			tokens, true, dto.User{ID: "alice", Username: "alice", Source: "local", Sub: "alice", Role: dto.RoleMember, TokenCount: 2}},
+		{store.User{ID: "alice", Username: "alice", Source: "local", Sub: "alice", Role: store.RoleMember},
+			tokens, true, dto.User{ID: "alice", Username: "alice", Source: "local", Sub: "alice", Role: dto.RoleMember,
+				TokenCount: 2, Namespaces: []string{"cmux-u-alice"}}},
 		// A revoked token is not counted, and a user with no tokens answers 0 rather than omitting the field
-		// in a way that reads as "unknown".
-		{auth.LocalUser{Username: "bob", Role: auth.RoleReadOnly}, tokens, true,
-			dto.User{ID: "bob", Username: "bob", Source: "local", Sub: "bob", Role: dto.RoleReadOnly, TokenCount: 0}},
-		// No concrete store (v1's interface-only Authenticator): the projection still answers, without a count.
-		{auth.LocalUser{Username: "carol", Role: auth.RoleAdmin}, nil, false,
+		// in a way that reads as "unknown". An ungranted user's namespaces are null — the same empty
+		// shape /api/v1/me answers from an ungranted subject.
+		{store.User{ID: "bob", Username: "bob", Source: "local", Sub: "bob", Role: store.RoleReadOnly}, tokens, true,
+			dto.User{ID: "bob", Username: "bob", Source: "local", Sub: "bob", Role: dto.RoleReadOnly}},
+		// No concrete store: the projection still answers, without a count.
+		{store.User{ID: "carol", Username: "carol", Source: "local", Sub: "carol", Role: store.RoleAdmin}, nil, false,
 			dto.User{ID: "carol", Username: "carol", Source: "local", Sub: "carol", Role: dto.RoleAdmin}},
-		{auth.LocalUser{Username: "dave", Role: auth.RoleMember}, tokens, false,
-			dto.User{ID: "dave", Username: "dave", Source: "local", Sub: "dave", Role: dto.RoleMember}},
+		{store.User{ID: "dave", Username: "dave", Source: "oidc", Sub: "dave", Role: store.RoleMember}, tokens, false,
+			dto.User{ID: "dave", Username: "dave", Source: "oidc", Sub: "dave", Role: dto.RoleMember}},
 	}
 	for _, tc := range cases {
 		// JSON-compared: dto.User holds a slice, so the structs are not directly comparable.
-		got, err := json.Marshal(localUserDTO(tc.user, tc.tokens, tc.hasTokens))
+		got, err := json.Marshal(rowUserDTO(st, ctx, tc.user, tc.tokens, tc.hasTokens))
 		if err != nil {
 			t.Fatalf("marshal the projection for %s: %v", tc.user.Username, err)
 		}
@@ -541,9 +666,222 @@ func TestLocalUserDTO(t *testing.T) {
 			t.Fatalf("marshal the expected projection for %s: %v", tc.user.Username, err)
 		}
 		if string(got) != string(want) {
-			t.Errorf("localUserDTO(%+v, hasTokens %v) = %s, want %s", tc.user, tc.hasTokens, got, want)
+			t.Errorf("rowUserDTO(%+v, hasTokens %v) = %s, want %s", tc.user, tc.hasTokens, got, want)
 		}
 	}
+}
+
+// ——— M8: the users table is the users table ———
+
+// TestUsersListIsTheUsersTable is C1's consequence, asserted: the list reads store.Users(), so an
+// OIDC-only account — a row whose PasswordHash is empty and that LocalUsers structurally refuses to
+// index — appears on it. This is the case that dies when the handler swaps back to
+// Auth.Local.Users(): the local source has never seen dana.
+func TestUsersListIsTheUsersTable(t *testing.T) {
+	router, token, st := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+	})
+	ctx := context.Background()
+	if err := st.Users().Upsert(ctx, store.User{
+		ID: "sub-dana123", Username: "dana", Source: "oidc", Sub: "sub-dana123", Role: store.RoleMember,
+	}); err != nil {
+		t.Fatalf("seed the OIDC-only row: %v", err)
+	}
+	// The premise, checked: the local source the old read path used has never indexed her.
+	if _, found := router.deps.Auth.Local.Get("dana"); found {
+		t.Fatal("dana is indexed by LocalUsers — the fixture no longer distinguishes the two sources")
+	}
+	seedGrants(t, st, "sub-dana123", "cmux-u-dana")
+	rec := doRequest(router, http.MethodGet, "/api/v1/users", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET users = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body dto.UserListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode users: %v", err)
+	}
+	if body.TotalCount != 2 || len(body.Users) != 2 {
+		t.Fatalf("users = %+v, want the local account and dana, totalCount 2", body)
+	}
+	dana := body.Users[0] // sorted ascending by username: dana < tester
+	if dana.Username != "dana" || dana.Source != "oidc" || dana.ID != "sub-dana123" || dana.Sub != "sub-dana123" {
+		t.Errorf("dana on the list = %+v, want the OIDC row's own identity and source", dana)
+	}
+	if !reflect.DeepEqual(dana.Namespaces, []string{"cmux-u-dana"}) {
+		t.Errorf("dana.namespaces = %v, want [cmux-u-dana]", dana.Namespaces)
+	}
+}
+
+// ——— M8: the namespace-grant routes ———
+
+// TestUserNamespaceGrants walks the grant family end to end: the empty read, the grant write and its
+// response, the idempotent re-assert that preserves the grant's clock, the sorted multi-row read, the
+// delete and its empty read, every rejection arm (empty namespace, unknown user, unknown grant), and
+// the dry-run on both writes. The audit rows are counted at the end: POST and DELETE share one action
+// name — auditActionForPath's dot-join drops the {id} and the namespace alike — and the dry-runs
+// must be among them flagged as dry.
+func TestUserNamespaceGrants(t *testing.T) {
+	router, token, st := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*", DisplayName: "Test Account"},
+		{Username: "bob", Role: auth.RoleMember, PasswordHash: "*"},
+	})
+
+	// The empty read answers the page shape rather than a 404: a user with no grants has one.
+	rec := doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET users/bob/namespaces = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var empty dto.NamespaceListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &empty); err != nil {
+		t.Fatalf("decode the empty grant list: %v", err)
+	}
+	if empty.TotalCount != 0 || len(empty.Namespaces) != 0 || empty.NextCursor != nil {
+		t.Errorf("empty grant list = %+v, want totalCount 0, no rows, nextCursor null", empty)
+	}
+
+	// The rejections, first — none of them may write.
+	{
+		rec := doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"","message":"x"}`)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("POST an empty namespace = %d, want 422: %s", rec.Code, truncate(rec.Body.String()))
+		}
+		rec = doBody(router, http.MethodPost, "/api/v1/users/ghost/namespaces", token, `{"namespace":"x"}`)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("POST on an unknown user = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+		} else if code := errorCode(t, rec); code != "not_found" {
+			t.Errorf("POST on an unknown user: code = %q, want not_found", code)
+		}
+		rec = doRequest(router, http.MethodGet, "/api/v1/users/ghost/namespaces", token)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("GET namespaces of an unknown user = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+		}
+		rec = doRequest(router, http.MethodDelete, "/api/v1/users/ghost/namespaces/cmux-u-bob", token)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("DELETE a namespace of an unknown user = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+		}
+	}
+
+	// The grant write: the response is the grant as the store holds it.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"cmux-u-bob","message":"wp101"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the first grant = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var first dto.NamespaceGrant
+	if err := json.Unmarshal(rec.Body.Bytes(), &first); err != nil {
+		t.Fatalf("decode the grant: %v (body %s)", err, truncate(rec.Body.String()))
+	}
+	if first.Namespace != "cmux-u-bob" || first.Sub != "bob" || first.Username != "bob" {
+		t.Errorf("grant = %+v, want {cmux-u-bob bob bob}", first)
+	}
+	if first.GrantedAt == "" {
+		t.Error("the grant's grantedAt is empty; the store stamps it and the response carries it")
+	}
+
+	// The idempotent re-assert: the clock survives.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"cmux-u-bob"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the re-assert = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var again dto.NamespaceGrant
+	if err := json.Unmarshal(rec.Body.Bytes(), &again); err != nil {
+		t.Fatalf("decode the re-asserted grant: %v", err)
+	}
+	if again.GrantedAt != first.GrantedAt {
+		t.Errorf("re-assert rewrote grantedAt: %q, want the original %q", again.GrantedAt, first.GrantedAt)
+	}
+
+	// A second grant: the list is sorted and counted.
+	if rec := doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"cmux-u-bob-2"}`); rec.Code != http.StatusOK {
+		t.Fatalf("POST the second grant = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces", token)
+	var two dto.NamespaceListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &two); err != nil {
+		t.Fatalf("decode the grant list: %v", err)
+	}
+	if two.TotalCount != 2 || len(two.Namespaces) != 2 {
+		t.Fatalf("grant list = %+v, want two rows", two)
+	}
+	if two.Namespaces[0].Namespace != "cmux-u-bob" || two.Namespaces[1].Namespace != "cmux-u-bob-2" {
+		t.Errorf("grant list order = [%s %s], want the repository's namespace order",
+			two.Namespaces[0].Namespace, two.Namespaces[1].Namespace)
+	}
+
+	// The delete: bare 204, the row gone, and a second delete answered 404.
+	rec = doRequest(router, http.MethodDelete, "/api/v1/users/bob/namespaces/cmux-u-bob", token)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("DELETE the grant = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if rec.Body.Len() != 0 {
+		t.Errorf("a 204 carried a body (%s); §1.1 says a delete has none", truncate(rec.Body.String()))
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces", token)
+	var one dto.NamespaceListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &one); err != nil {
+		t.Fatalf("decode the list after the delete: %v", err)
+	}
+	if one.TotalCount != 1 || len(one.Namespaces) != 1 || one.Namespaces[0].Namespace != "cmux-u-bob-2" {
+		t.Errorf("grant list after the delete = %+v, want only cmux-u-bob-2", one)
+	}
+	rec = doRequest(router, http.MethodDelete, "/api/v1/users/bob/namespaces/cmux-u-bob", token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("DELETE the same grant again = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequest(router, http.MethodDelete, "/api/v1/users/bob/namespaces/nope", token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("DELETE an unknown grant = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The dry-run arms: the plan is the answer and the store is untouched — on both writes.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces?dryRun=true", token, `{"namespace":"cmux-u-bob"}`)
+	if rec.Code != http.StatusOK || rec.Header().Get("X-DryRun") != "true" {
+		t.Fatalf("POST dryRun = %d / X-DryRun %q, want 200 / true: %s",
+			rec.Code, rec.Header().Get("X-DryRun"), truncate(rec.Body.String()))
+	}
+	if plan := dryRunAction(t, rec); plan != "users.bob.namespaces" {
+		t.Errorf("POST dry-run plan action = %q, want users.bob.namespaces", plan)
+	}
+	rec = doBody(router, http.MethodDelete, "/api/v1/users/bob/namespaces/cmux-u-bob-2?dryRun=true", token, "")
+	if rec.Code != http.StatusOK || rec.Header().Get("X-DryRun") != "true" {
+		t.Fatalf("DELETE dryRun = %d / X-DryRun %q, want 200 / true: %s",
+			rec.Code, rec.Header().Get("X-DryRun"), truncate(rec.Body.String()))
+	}
+	if plan := dryRunAction(t, rec); plan != "users.bob.namespaces" {
+		t.Errorf("DELETE dry-run plan action = %q, want users.bob.namespaces", plan)
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces", token)
+	var still dto.NamespaceListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &still); err != nil {
+		t.Fatalf("decode the list after the dry-runs: %v", err)
+	}
+	if still.TotalCount != 1 || len(still.Namespaces) != 1 {
+		t.Errorf("grant list after the dry-runs = %+v, want the delete still only dry-run", still)
+	}
+
+	// The audit rows: three POSTs, one DELETE, and the two dry-runs — the action name is the same
+	// for both writes, and the dry-run rows carry the flag so they cannot read as executions.
+	if n := auditCount(t, st, "users.bob.namespaces"); n != 6 {
+		t.Errorf("audit rows for users.bob.namespaces = %d, want 6 (three POSTs, one DELETE, two dry-runs)", n)
+	}
+	dry := 0
+	for _, ev := range auditEvents(t, st, "users.bob.namespaces") {
+		if ev.DryRun {
+			dry++
+		}
+	}
+	if dry != 2 {
+		t.Errorf("%d of the grant audit rows carry dryRun, want 2", dry)
+	}
+}
+
+// dryRunAction decodes a §1.7 dry-run body and returns its action.
+func dryRunAction(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var plan dto.DryRunResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("decode the dry-run body: %v (body %s)", err, truncate(rec.Body.String()))
+	}
+	return plan.Action
 }
 
 // ——— §9.2 the token CRUD ———
