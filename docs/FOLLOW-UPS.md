@@ -2612,6 +2612,62 @@ pair that should have existed on day one.
 
 ---
 
+## 10 · WP101's post-merge review (wave 41, M8)
+
+Two entries, both filed rather than fixed, and both by the same ruling: the `reviewer` pass over
+`git diff 1acd332..3e7d67d` — M8's tenancy API — returned seven findings, and the review-fix pass
+that followed (`wp101-review-fixes`, branch off `2345118`) fixed five of them. Two did not earn a
+fix: one because the codebase already answers the same way elsewhere and a behaviour change would be
+its own decision, one because the fix is not small on the files the pass owns. They sit here so the
+next reader does not mistake either for an oversight. The severity labels are the reviewer's own;
+both are *minor*.
+
+### F87 — `handleUserNamespaces` declares `limit` and `cursor` and applies neither
+
+The spec row declares both parameters — openapi.yaml's `listUserNamespaces` carries
+`#/components/parameters/Limit` and `#/components/parameters/Cursor` (x-index row 41) — but the
+handler never reads them: it answers `ListForSub` in full and sets `NextCursor: null` via
+`dto.NamespaceListResponse`'s zero value. A client paging the grant list gets the whole set on the
+first page and a null cursor, which the §1.6 pagination contract elsewhere in the API does not
+promise. This is the existing `handleUserTokensList` precedent exactly — the tokens list also
+filters the full `tokens.Tokens()` slice and never reads the parameters — so the divergence is not
+new and is consistent across both §9.2 list routes; the ruling on WP101's review-fix pass was to
+**record it here rather than change behaviour**, a page shape for the grant list being a decision
+of its own, not a side effect of a review pass.
+
+> **Pointed at by** `internal/api/users.go:262` with `api/openapi.yaml`'s `listUserNamespaces`
+> parameters (x-index row 41) — the reviewer's finding 6 of 7, *minor*: "declares Limit/Cursor in
+> the spec but applies neither, returning the full set with NextCursor null — matching the
+> handleUserTokensList precedent."
+
+**Status: Open** — filed by the WP101 review-fix pass, unassigned. Fixing it means applying
+`limit(req)`/cursor slicing to the grant set (or dropping the two parameters from the row) on both
+§9.2 list routes or neither; the tokens route's shape is the precedent either way points at.
+
+### F88 — the users list's `User.namespaces` projection is an N+1 over the grant table
+
+`handleUsers` loops the page's rows and calls `namespacesOf` per row — one
+`store.Namespaces().ListForSub` per user, per request — so a 100-row page is 1 list query plus 100
+index scans of the same table. The grant rows it reads are exactly the rows
+`auth.Config.Grants` reads per request and `login.go` seeds at first login, so the cost lands on
+the busiest read in the package. `namespacesOf` swallows the `ListForSub` error into `nil`
+("nothing granted"), which makes a transient store failure read as a user with no grants rather
+than an error — the same swallow the review's finding E fixed on the write side. The fix is not
+small on the files the review-fix pass owns: it needs a bulk fetch (by sub set, or a join on the
+users read) on `NamespacesRepository`, so it touches both drivers in `internal/store` plus the
+interface — a cross-driver repository method, not a handler edit. Filed next to F87 rather than
+folded into a pass whose owned files are the API half of the table.
+
+> **Pointed at by** `internal/api/users.go:120` with `internal/api/users.go:141` (`namespacesOf`) —
+> the reviewer's finding 7 of 7, *minor*: "one ListForSub per row — an N+1 the per-request grant
+> resolution next door does in one query."
+
+**Status: Open** — filed by the WP101 review-fix pass, unassigned. Fix: one `ListForSubs(ctx,
+subs)` (or equivalent) on `store.NamespacesRepository`, both drivers, and `handleUsers` fills the
+projection from the single read; the error policy for the bulk read is decided with it.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
