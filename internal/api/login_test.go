@@ -546,6 +546,60 @@ func TestSeedUserKeepsTheStoredRoleAcrossLogin(t *testing.T) {
 	}
 }
 
+// TestFiftyOneLoginWritesNothing is WP101's review finding G: both mints called seedUser *above*
+// the `Auth.Sessions == nil` 501 guard, so a deployment with Store set and Sessions unset answered
+// 501 on every login and still wrote the user row and the default grant. The 501 says the session
+// mint is unimplemented; a mint the guard rejects establishes no account, so nothing may enter the
+// table for it. The seed now sits below the guard at both sites.
+//
+// The fixture is newSeedFixture with the field the guard reads nulled — auth.New always sets
+// Sessions, so the nil has to be hand-made to match the deployment shape the finding names. The
+// same logins the other seed tests demand 200 from now demand 501, and after either leg the table
+// is still empty: no row under the local leg's subject and none under the OIDC leg's foreign sub.
+func TestFiftyOneLoginWritesNothing(t *testing.T) {
+	f := newSeedFixture(t)
+	f.router.deps.Auth.Sessions = nil
+
+	// The local mint: authenticated against the real bcrypt hash, cleared, and then the guard.
+	body, err := json.Marshal(dto.LoginLocalRequest{Username: "frank", Password: "s3cret-frank"})
+	if err != nil {
+		f.t.Fatalf("marshal login body: %v", err)
+	}
+	rec := doBody(f.router, http.MethodPost, "/api/v1/login/local", "", string(body))
+	if rec.Code != http.StatusNotImplemented {
+		f.t.Fatalf("POST /api/v1/login/local with Sessions unset = %d, want 501: %s",
+			rec.Code, truncate(rec.Body.String()))
+	}
+	if rows := snapshotUsers(t, f.store); len(rows) != 0 {
+		t.Errorf("after the 501 local mint the table holds %d row(s) (%v), want none — "+
+			"seedUser ran above the guard", len(rows), rows)
+	}
+
+	// The OIDC mint: the other door, same guard. Its sub claim is foreign to the table, so the
+	// grant check below runs under both the foreign sub and the username the row would have
+	// carried.
+	rec = f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "u-frank-oidc", "preferred_username": "frank",
+	}))
+	if rec.Code != http.StatusNotImplemented {
+		f.t.Fatalf("GET /login/callback with Sessions unset = %d, want 501: %s",
+			rec.Code, truncate(rec.Body.String()))
+	}
+	if rows := snapshotUsers(t, f.store); len(rows) != 0 {
+		t.Errorf("after the 501 callback the table holds %d row(s) (%v), want none", len(rows), rows)
+	}
+	for _, key := range []string{"u-frank-oidc", "frank", "cmux-u-frank"} {
+		grants, err := f.store.Namespaces().ListForSub(context.Background(), key)
+		if err != nil {
+			f.t.Fatalf("ListForSub(%q): %v", key, err)
+		}
+		if len(grants) != 0 {
+			t.Errorf("sub %q holds %d grant(s) after the two 501 logins, want none — "+
+				"seedUser's grant Put ran above the guard: %+v", key, len(grants), grants)
+		}
+	}
+}
+
 // TestSeedUserRepeatLoginKeepsGrantClock is the "every login is a re-assert" half of seedUser's
 // contract: a second local login replaces the row in place — the table still holds exactly one
 // account — and the default grant's clock does not move. seedUser reads the held GrantedAt and

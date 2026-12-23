@@ -87,15 +87,17 @@ func (r *Router) handleLoginCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	sub := rp.Subject(claims)
-	// M8/WP101 first-login seeding: the users table gains the account the callback just
-	// established, with its default cmux-u-<username> grant. Same call on both mints — an OIDC-only
-	// account never passes through buildDeps' local-config loop, so the callback is the only place
-	// it can enter the table.
-	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
 	}
+	// M8/WP101 first-login seeding: the users table gains the account the callback just
+	// established, with its default cmux-u-<username> grant. Same call on both mints — an OIDC-only
+	// account never passes through buildDeps' local-config loop, so the callback is the only place
+	// it can enter the table. Below the 501 guard (the WP101 review's G): above it, a deployment
+	// with Store set and Sessions unset answered 501 and still wrote the row and the grant — a
+	// mint the guard rejects establishes no account, so nothing enters the table for it.
+	r.seedUser(req.Context(), sub)
 	if _, err := r.deps.Auth.Sessions.Issue(sub, w); err != nil {
 		WriteAuthError(w, req, err)
 		return
@@ -143,13 +145,15 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.deps.Auth.Local.ClearFailures(body.Username, ip)
-	// M8/WP101 first-login seeding — the second mint. Best-effort like the callback's: a failed
-	// seed warns and the login proceeds (see seedUser's note).
-	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
 	}
+	// M8/WP101 first-login seeding — the second mint. Best-effort like the callback's: a failed
+	// seed warns and the login proceeds (see seedUser's note). Below the 501 guard (the WP101
+	// review's G): above it, a deployment with Store set and Sessions unset answered 501 and
+	// still wrote the row and the grant.
+	r.seedUser(req.Context(), sub)
 	if _, err := r.deps.Auth.Sessions.Issue(sub, w); err != nil {
 		WriteAuthError(w, req, err)
 		return
