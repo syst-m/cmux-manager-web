@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestOpenPostgresBadDSN(t *testing.T) {
@@ -99,6 +101,10 @@ type recorder struct {
 	// resolvedID is the value the canned "SELECT id FROM users WHERE username" query answers
 	// with; empty means it answers with no row (the user does not exist yet).
 	resolvedID string
+	// execErr, when set, is what every ExecContext answers with: a server that refuses the
+	// write. A *pgconn.PgError with Code 23505 arms the unique-violation mapping without a
+	// server in the loop.
+	execErr error
 }
 
 type stmtCall struct {
@@ -156,6 +162,12 @@ func (c *recordingConn) Begin() (driver.Tx, error) { return nil, errors.New("no 
 
 func (c *recordingConn) ExecContext(_ context.Context, q string, args []driver.NamedValue) (driver.Result, error) {
 	c.rec.record(q, args)
+	c.rec.mu.Lock()
+	execErr := c.rec.execErr
+	c.rec.mu.Unlock()
+	if execErr != nil {
+		return nil, execErr
+	}
 	return recResult{}, nil
 }
 
@@ -308,5 +320,43 @@ func TestPostgresUsersUpsertContract(t *testing.T) {
 	}
 	if calls2[1].args[9] != nil {
 		t.Errorf("last_seen_at arg = %#v, want NULL — Upsert does not own that clock", calls2[1].args[9])
+	}
+}
+
+// TestPostgresUniqueViolationMapping is F2's untagged pair: when the server refuses a write with
+// a UNIQUE violation, both writers must turn the raw 23505 into the sentinel the memory driver
+// enforces itself — ErrInvalidConfig. The armed driver plays the server: the resolve query still
+// answers (no row under the username) and the INSERT refuses.
+func TestPostgresUniqueViolationMapping(t *testing.T) {
+	ctx := context.Background()
+
+	rec := &recorder{execErr: &pgconn.PgError{
+		Code:    "23505",
+		Message: `duplicate key value violates unique constraint "users_username_key"`,
+	}}
+	db := openRecordingDB(t, rec)
+	u := &PostgresUsers{cfg: Config{Now: func() time.Time { return t0 }}, db: db}
+	if err := u.Upsert(ctx, User{ID: "u-collision", Username: "alice", Role: RoleMember}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert under 23505: err = %v, want ErrInvalidConfig", err)
+	}
+
+	rec2 := &recorder{execErr: &pgconn.PgError{
+		Code:    "23505",
+		Message: `duplicate key value violates unique constraint "terminal_sessions_name_key"`,
+	}}
+	db2 := openRecordingDB(t, rec2)
+	s := &PostgresTerminalSessions{cfg: Config{Now: func() time.Time { return t0 }}, db: db2}
+	if err := s.Put(ctx, TerminalSession{Name: "term-a"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Put under 23505: err = %v, want ErrInvalidConfig", err)
+	}
+
+	// The wrap is the violation and nothing else: any other failure must surface as itself, or
+	// every broken server would report a corrupt write.
+	rec3 := &recorder{execErr: errors.New("disk on fire")}
+	db3 := openRecordingDB(t, rec3)
+	u3 := &PostgresUsers{cfg: Config{Now: func() time.Time { return t0 }}, db: db3}
+	err := u3.Upsert(ctx, User{Username: "alice", Role: RoleMember})
+	if err == nil || errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert under a non-unique failure: err = %v, want the raw error unwrapped", err)
 	}
 }

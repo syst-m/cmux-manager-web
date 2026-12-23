@@ -230,6 +230,17 @@ func TestPostgresUsersRoundTrip(t *testing.T) {
 	if err := p.Users().SetRole(ctx, "u-ghost", RoleAdmin); !errors.Is(err, ErrNotFound) {
 		t.Errorf("SetRole on missing user err = %v, want ErrNotFound", err)
 	}
+
+	// F2: users.username is UNIQUE and Upsert's conflict target is (id) alone whenever the caller
+	// carries an id. An explicit id no row carries while the username belongs to a different row
+	// is the raw 23505 Upsert wraps — the same write memory's own rejection refuses.
+	if err := p.Users().Upsert(ctx, User{ID: "u-collision", Username: "old", Role: RoleMember}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert(conflicting username) err = %v, want ErrInvalidConfig", err)
+	}
+	// The refused write left nothing behind, and a fresh username under the same id lands.
+	if err := p.Users().Upsert(ctx, User{ID: "u-collision", Username: "fresh", Role: RoleMember}); err != nil {
+		t.Fatalf("Upsert(fresh) after the refused collision: %v", err)
+	}
 }
 
 func TestPostgresNamespaceGrantsRoundTrip(t *testing.T) {
@@ -326,6 +337,13 @@ func TestPostgresTerminalSessionsRoundTrip(t *testing.T) {
 	}
 	if _, err := p.TerminalSessions().Get(ctx, "ts-ghost"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Get(ghost) err = %v, want ErrNotFound", err)
+	}
+
+	// F2: terminal_sessions.name is UNIQUE and Put's conflict target is (id) alone — a write
+	// that names a session another row already carries is the raw 23505 Put wraps, the same
+	// refusal memory enforces itself.
+	if err := p.TerminalSessions().Put(ctx, TerminalSession{Name: "term-a", Namespace: "ns-9"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Put(duplicate name) err = %v, want ErrInvalidConfig", err)
 	}
 
 	if err := p.TerminalSessions().Put(ctx, TerminalSession{}); !errors.Is(err, ErrInvalidConfig) {

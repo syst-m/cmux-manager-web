@@ -659,6 +659,10 @@ func (u *MemoryUsers) SetRole(_ context.Context, id string, role Role) error {
 //   - A replace keeps the row's position in the slice, so the seq insertion order (and List's
 //     newest-first reading of it) survives the upsert. It is whole-row, like Postgres'
 //     DO UPDATE SET … = EXCLUDED.*: fields the caller omits are the caller's to lose.
+//   - An explicit id no row carries while the username belongs to a different row is a
+//     conflicting write and an error (F2) — the UNIQUE the Postgres driver raises a raw 23505
+//     for. Rejected, not reassigned: the discipline MemoryConfigHistory gives a duplicate
+//     rev id.
 //
 // LastSeenAt is not stamped here — the schema treats "never seen" as a state the table must hold,
 // and the repository has no claim to when a user was last seen.
@@ -682,14 +686,13 @@ func (u *MemoryUsers) Upsert(_ context.Context, user User) error {
 		u.byName[user.Username] = i
 		return nil
 	}
+	// The table's UNIQUE on username (the wp96 review's F2): an explicit id no row carries while
+	// the username belongs to a different row is a conflicting write — the error PostgresUsers.Upsert
+	// maps from the raw 23505 the INSERT raises. Rejected, not silently reassigned: the same
+	// discipline MemoryConfigHistory gives a duplicate rev id. (The resolve-first path above can
+	// never land here: a resolved id always hits the index branch.)
 	if j, ok := u.byName[user.Username]; ok {
-		// An explicit id no row carries while the username matches an existing row: the row
-		// keeps its position and takes the caller's id.
-		old := u.users[j]
-		u.users[j] = user
-		delete(u.byName, old.Username)
-		u.byName[user.Username] = j
-		return nil
+		return fmt.Errorf("store: upsert user %q: username already held by user %s: %w", user.Username, u.users[j].ID, ErrInvalidConfig)
 	}
 	u.users = append(u.users, user)
 	u.index[user.ID] = len(u.users) - 1
@@ -837,13 +840,21 @@ type MemoryTerminalSessions struct {
 	mu       sync.RWMutex
 	sessions []TerminalSession
 	index    map[string]int
+	// nameIndex mirrors index keyed on name — the schema's UNIQUE (name) is a real second
+	// identity, and Put has to enforce it the way index enforces id (the wp96 review's F2):
+	// PostgresTerminalSessions.Put's conflict target covers (id) alone, so a name conflict
+	// arrives there as a raw 23505 the driver wraps.
+	nameIndex map[string]int
 }
 
 func newMemoryTerminalSessions(cfg Config) *MemoryTerminalSessions {
-	return &MemoryTerminalSessions{cfg: cfg, index: map[string]int{}}
+	return &MemoryTerminalSessions{cfg: cfg, index: map[string]int{}, nameIndex: map[string]int{}}
 }
 
-// Put inserts or replaces an index row.
+// Put inserts or replaces a row: by id when the caller carries one, and the UNIQUE name enforced
+// on both keys — a write that names a session another row already carries is ErrInvalidConfig,
+// not a second row the schema would refuse. (PostgresTerminalSessions.Put maps the same
+// conflict out of the raw 23505 its ON CONFLICT (id) target cannot cover.)
 func (s *MemoryTerminalSessions) Put(_ context.Context, ts TerminalSession) error {
 	if ts.Name == "" {
 		return fmt.Errorf("store: terminal session with an empty name: %w", ErrInvalidConfig)
@@ -857,10 +868,17 @@ func (s *MemoryTerminalSessions) Put(_ context.Context, ts TerminalSession) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if i, ok := s.index[ts.ID]; ok {
+		old := s.sessions[i]
 		s.sessions[i] = ts
+		delete(s.nameIndex, old.Name)
+		s.nameIndex[ts.Name] = i
 		return nil
 	}
+	if j, ok := s.nameIndex[ts.Name]; ok {
+		return fmt.Errorf("store: terminal session %q: name already held by session %s: %w", ts.Name, s.sessions[j].ID, ErrInvalidConfig)
+	}
 	s.index[ts.ID] = len(s.sessions)
+	s.nameIndex[ts.Name] = len(s.sessions)
 	s.sessions = append(s.sessions, ts)
 	return nil
 }
@@ -919,10 +937,12 @@ func (s *MemoryTerminalSessions) Delete(_ context.Context, id string) error {
 		return fmt.Errorf("store: terminal session %s: %w", id, ErrNotFound)
 	}
 	delete(s.index, id)
+	delete(s.nameIndex, s.sessions[i].Name)
 	s.sessions = append(s.sessions[:i], s.sessions[i+1:]...)
-	// Re-index what moved: the index stores positions, and the drop shifted everything after i.
+	// Re-index what moved: the indexes store positions, and the drop shifted everything after i.
 	for j := i; j < len(s.sessions); j++ {
 		s.index[s.sessions[j].ID] = j
+		s.nameIndex[s.sessions[j].Name] = j
 	}
 	return nil
 }

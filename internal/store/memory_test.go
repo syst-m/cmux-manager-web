@@ -694,6 +694,16 @@ func TestMemoryUsersUpsert(t *testing.T) {
 		t.Errorf("Upsert(empty username): err = %v, want ErrInvalidConfig", err)
 	}
 
+	// F2: the UNIQUE username. An explicit id no row carries while the username belongs to a
+	// different row is a conflicting write — the error PostgresUsers.Upsert maps from a raw
+	// 23505 — not a silent renaming of alice's row.
+	if err := users.Upsert(ctx, User{ID: "u-collision", Username: "alice", Role: RoleMember}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Upsert(conflicting username): err = %v, want ErrInvalidConfig", err)
+	}
+	if _, total, _ := users.List(ctx, 0, ""); total != 3 {
+		t.Errorf("List total = %d after the refused conflict, want 3 — the row count must not move", total)
+	}
+
 	// LastSeenAt is the caller's to set: not stamped on insert.
 	if err := users.Upsert(ctx, User{ID: "u-seen", Username: "dave", Role: RoleMember}); err != nil {
 		t.Fatalf("Upsert(dave): %v", err)
@@ -751,6 +761,54 @@ func TestMemoryTerminalSessionsListUnfiltered(t *testing.T) {
 	only, totalOnly, _ := terms.List(ctx, "ns-1", 0, "")
 	if totalOnly != 1 || len(only) != 1 || only[0].Name != "term-a" {
 		t.Errorf("List(ns-1) = %+v (total %d), want only term-a", only, totalOnly)
+	}
+}
+
+// TestMemoryTerminalSessionsPutNameConflict is F2's write half: terminal_sessions.name is UNIQUE
+// and Put's conflict target covers (id) alone, so a write that names a session another row
+// already carries must be refused — the ErrInvalidConfig PostgresTerminalSessions.Put maps out of
+// the raw 23505 — and not appended as a second row the schema would refuse. A rename by id must
+// keep the refusal honest in the other direction: the moved name has to leave the old slot.
+func TestMemoryTerminalSessionsPutNameConflict(t *testing.T) {
+	m := newTestStore(t, t0)
+	terms := m.TerminalSessions()
+	ctx := context.Background()
+
+	for _, ts := range []TerminalSession{
+		{Name: "term-a", Namespace: "ns-1"},
+		{Name: "term-b", Namespace: "ns-2"},
+	} {
+		if err := terms.Put(ctx, ts); err != nil {
+			t.Fatalf("Put(%s): %v", ts.Name, err)
+		}
+	}
+
+	if err := terms.Put(ctx, TerminalSession{Name: "term-a", Namespace: "ns-9"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Put(duplicate name): err = %v, want ErrInvalidConfig", err)
+	}
+	if _, total, _ := terms.List(ctx, "", 0, ""); total != 2 {
+		t.Errorf("List total = %d after the refused conflict, want 2 — the row count must not move", total)
+	}
+
+	// Rename by id: term-a takes a new name, and the refusal must follow the name, not the slot.
+	page, _, _ := terms.List(ctx, "", 0, "")
+	var termA TerminalSession
+	for _, s := range page {
+		if s.Namespace == "ns-1" {
+			termA = s
+		}
+	}
+	if termA.ID == "" {
+		t.Fatal("Put did not mint an id")
+	}
+	if err := terms.Put(ctx, TerminalSession{ID: termA.ID, Name: "term-renamed", Namespace: "ns-1"}); err != nil {
+		t.Fatalf("Put(rename by id): %v", err)
+	}
+	if err := terms.Put(ctx, TerminalSession{ID: "ts-other", Name: "term-renamed", Namespace: "ns-9"}); !errors.Is(err, ErrInvalidConfig) {
+		t.Errorf("Put(duplicate of the renamed name): err = %v, want ErrInvalidConfig — the move left the name behind", err)
+	}
+	if _, total, _ := terms.List(ctx, "", 0, ""); total != 2 {
+		t.Errorf("List total = %d after the rename, want 2", total)
 	}
 }
 

@@ -638,6 +638,11 @@ func (u *PostgresUsers) SetRole(ctx context.Context, id string, role Role) error
 //   - last_seen_at is COALESCE'd, not overwritten: the column is nullable exactly because "never
 //     seen" is a state the table must hold, and a seeding write must not erase a live last_seen_at
 //     by passing NULL through EXCLUDED. The caller's value wins when it sets one.
+//
+// The 23505 the INSERT can still raise is the UNIQUE username: an explicit id no row carries while
+// the username belongs to a different row (the resolve-first path cannot produce one — ON CONFLICT
+// (id) covers it). Like AppendRevision's duplicate-rev-id mapping, it comes back as ErrInvalidConfig
+// so the memory driver — which rejects the same write itself — and this one agree on the error.
 func (u *PostgresUsers) Upsert(ctx context.Context, user User) error {
 	if user.Username == "" {
 		return fmt.Errorf("store: upsert user with an empty username: %w", ErrInvalidConfig)
@@ -677,6 +682,10 @@ func (u *PostgresUsers) Upsert(ctx context.Context, user User) error {
 		    last_seen_at = COALESCE(EXCLUDED.last_seen_at, users.last_seen_at)`,
 		user.ID, user.Username, user.DisplayName, user.Email, user.Source, user.Sub,
 		b, string(user.Role), user.PasswordHash, nullTime(user.LastSeenAt))
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return fmt.Errorf("store: upsert user %q: username already taken: %w", user.Username, ErrInvalidConfig)
+	}
 	return err
 }
 
@@ -772,6 +781,13 @@ func (s *PostgresTerminalSessions) Put(ctx context.Context, ts TerminalSession) 
 		    last_seen_at = EXCLUDED.last_seen_at`,
 		ts.ID, ts.Name, ts.Socket, ts.Machine, ts.Namespace, ts.Owner, ts.CreatedAt.UTC(),
 		nullTime(ts.LastSeenAt))
+	// The conflict target covers (id) alone, so terminal_sessions' UNIQUE name arrives as a raw
+	// 23505 — the F2 the memory driver enforces itself. Wrapped like AppendRevision's, so both
+	// drivers refuse the same write with the same sentinel.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+		return fmt.Errorf("store: terminal session %q: name already taken: %w", ts.Name, ErrInvalidConfig)
+	}
 	return err
 }
 
