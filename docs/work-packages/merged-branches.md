@@ -81,6 +81,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp93-goroot-makefile` | `7106893` | `d070728` |
 | `wp94-kaniko-node` | `2a29b20` | `7749d97` |
 | `wp95-store-manifest` | `0997bd1` | `19d8bf6` |
+| `wp98-scripts-tests` | `f1da44b` | `67fbb35` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

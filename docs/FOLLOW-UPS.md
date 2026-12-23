@@ -1481,7 +1481,7 @@ the prose and the artefact the prose describes — the pair F1, F2 and F8 were f
 
 **Status: Closed**, filed by the reviewer of WP94's branch (2026-12-23) while reviewing the F77 fix —
 found while reviewing a diff, which is where the register's entries keep coming from lately. Closed
-by WP98 on branch `wp98-scripts-tests`.
+by WP98 at `f1da44b`, merged `67fbb35`.
 
 Closed on: the sibling `shell-test:` target the fix shape allowed — joined to the `lint:` umbrella
 and the `.PHONY` list the way `scripts-test:` is in both — running the new
@@ -1523,7 +1523,8 @@ other five scripts, which is why this is a package and not a two-line edit.
 **Status: Closed**, filed by the reviewer of WP94's branch (2026-12-23). Deliberately not folded
 into the fix it came from: verifying it needs a *failing* `kubectl wait`, which cannot be staged
 without a real 15-minute build, and an unverified line does not belong in a branch that has just
-been reviewed. Closed by WP98 on branch `wp98-scripts-tests`, the next Makefile package.
+been reviewed. Closed by WP98 at `f1da44b`, merged `67fbb35` — the next Makefile package, as the
+entry asked it to ride with.
 
 Closed on: the prescribed block is in `push-local`, braces and all (`|| { …; exit 1; }`, since
 `set -eu` would otherwise exit on the bare failing `wait`), and `make -n push-local` renders it.
