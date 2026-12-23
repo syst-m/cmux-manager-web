@@ -4,12 +4,18 @@
  * `uiState()`, so "failed" also matches the spec's `CrashLoopBackOff`, and the
  * list columns read the fields the schema actually has (`resources.requests.cpu`,
  * `resources.limits.memory`) instead of the ones it doesn't (M1).
+ *
+ * M9 (WP107) adds two more: the "New machine" entry into the wizard, and the
+ * delete leg — TypeToConfirm on the machine's name, then the §4.7 teardown:
+ * bare DELETE → the 428 plan → the confirmed replay, one idempotency key, and
+ * the row leaves the store the moment the write lands.
  */
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Machines } from './Machines';
+import { toastStore } from '../state/app';
 import * as fx from '../test/fixtures';
-import { click, mount, mountAndLoad, resetStores, setSelect, setValue, text } from '../test/harness';
+import { click, mount, mountAndLoad, res, resetStores, setSelect, setValue, tableWith, text } from '../test/harness';
 
 describe('Machines', () => {
   beforeEach(() => resetStores());
@@ -38,9 +44,9 @@ describe('Machines', () => {
       [...r.querySelectorAll('td')].map((td) => (td.textContent ?? '').replace(/\s+/g, ' ').trim()),
     );
     expect(rows).toEqual([
-      [fx.sessionSummary.id, 'Running', 'cmux', 'node-7', '2', '16Gi', '1', expect.any(String)],
-      [fx.sessionCrashLoop.id, 'Failed', 'cmux', 'node-2', '—', '—', '7', expect.any(String)],
-      [fx.sessionNeeds.id, 'Needs input', 'orca', '—', '—', '—', '0', expect.any(String)],
+      [fx.sessionSummary.id, 'Running', 'cmux', 'node-7', '2', '16Gi', '1', expect.any(String), 'Tear down'],
+      [fx.sessionCrashLoop.id, 'Failed', 'cmux', 'node-2', '—', '—', '7', expect.any(String), 'Tear down'],
+      [fx.sessionNeeds.id, 'Needs input', 'orca', '—', '—', '—', '0', expect.any(String), 'Tear down'],
     ]);
 
     // …and back to grid.
@@ -77,5 +83,67 @@ describe('Machines', () => {
     const { container } = await mountAndLoad('/machines', <Machines />);
     setValue(container.querySelector('input[aria-label="Filter machines"]') as HTMLInputElement, 'no-such-machine');
     expect(text(container)).toContain('No matches');
+  });
+
+  it('the "New machine" entry links to the wizard route (M9)', async () => {
+    const { container } = await mountAndLoad('/machines', <Machines />);
+    const entry = container.querySelector('.page-head a.btn-primary') as HTMLAnchorElement;
+    expect(entry.textContent).toBe('New machine');
+    expect(entry.getAttribute('href')).toBe('/machines/new');
+  });
+
+  it('the delete leg: the phrase gates the DELETE and the teardown replays under the probe key', async () => {
+    const m = await mountAndLoad(
+      '/machines',
+      <Machines />,
+      // The stub answers every DELETE with the plan arm — the shape the real
+      // server's 428-then-dryRun dance arrives at.
+      tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.dryRunResponse) }),
+    );
+
+    // Raise the teardown from the grid.
+    const trigger = m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement;
+    click(trigger);
+    const panel = m.container.querySelector('.teardown-panel') as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(text(panel)).toContain('Type');
+
+    // The wrong phrase does not arm the button.
+    const del = panel.querySelector('.btn-danger') as HTMLButtonElement;
+    expect(del.textContent).toBe(`Delete ${fx.SESSION}`);
+    expect(del.hasAttribute('disabled')).toBe(true);
+    setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION.slice(0, -1));
+    expect(del.hasAttribute('disabled')).toBe(true);
+
+    // The machine's own name does.
+    setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION);
+    expect(del.hasAttribute('disabled')).toBe(false);
+    click(del);
+    await m.load();
+
+    // The §4.7/§1.7 pair: the bare DELETE, then the confirmed replay — same key.
+    const deletes = m.calls.filter((c) => c.method === 'DELETE');
+    expect(deletes.length).toBe(2);
+    expect(deletes[0]!.url).toBe(`/api/v1/sessions/${fx.SESSION}`);
+    expect(deletes[1]!.url).toBe(`/api/v1/sessions/${fx.SESSION}?confirm=true`);
+    expect(deletes[1]!.headers['idempotency-key']).toBe(deletes[0]!.headers['idempotency-key']);
+    expect(deletes[1]!.headers['x-cmxweb']).toBe('1');
+
+    // The torn-down machine left the fleet, and the toast says so.
+    expect([...m.container.querySelectorAll('.mcard .name')].map((n) => n.textContent)).toEqual([
+      fx.sessionCrashLoop.id,
+      fx.sessionNeeds.id,
+    ]);
+    expect(toastStore.get().at(-1)?.msg).toBe(`Tore down ${fx.SESSION}`);
+  });
+
+  it('Cancel dismisses the teardown without writing anything', async () => {
+    const m = await mountAndLoad('/machines', <Machines />);
+    click(m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement);
+    const panel = m.container.querySelector('.teardown-panel') as HTMLElement;
+    setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION);
+    click([...panel.querySelectorAll('button')].find((b) => b.textContent === 'Cancel') as Element);
+    expect(m.container.querySelector('.teardown-panel')).toBeNull();
+    expect(m.calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
   });
 });

@@ -1,0 +1,191 @@
+/**
+ * CreateMachine — the v2 3.1 wizard, M9's web half: name, runtime (cmux/orca —
+ * D8's template choice), image, resources, storage size, owner, key. It renders
+ * all of them; the wire body carries the four `MachineCreateRequest` declares
+ * plus the name in the path — the render takes only what it needs:
+ *
+ *   - name      → POST /api/v1/sessions/{id}
+ *   - namespace → body.namespace — one the caller's grant set carries (M9)
+ *   - runtime   → body.template — cmux or orca
+ *   - image     → body.image — empty takes the template's default
+ *   - owner     → body.owner — empty takes the actor
+ *
+ * Resources, storage size and key are the machine template's committed values
+ * (500m / 1Gi / 20Gi, the template's ssh secret); the form shows them so the
+ * wizard names every field v2 3.1 does, and they travel read-only until a
+ * milestone carries them through the body.
+ *
+ * The write is the §1.7 shape: one Idempotency-Key minted for the logical
+ * operation. Provisioning is not delete-adjacent (OQ-3's flagged set stays
+ * scale and host-key regeneration), so a bare POST executes — but the answer is
+ * the `anyOf` union either way, so a DryRunResponse arm replays under the same
+ * key with ?confirm=true, the pair NamespaceGrantPanel established. On success
+ * the wizard lands on the machine's detail page.
+ */
+
+import { useState, type FormEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api, errorName, newIdempotencyKey } from '../api/client';
+import { isDryRun } from '../api/types';
+import { sessionStore, toast } from '../state/app';
+import { useStore } from '../state/store';
+import { machineRoutes } from '../routes';
+
+/** The template's committed values the form shows read-only (internal/kube/machine.go's defaults). */
+const TEMPLATE_DEFAULTS = {
+  cpu: '500m',
+  memory: '1Gi',
+  storage: '20Gi',
+  key: 'cmux-ssh-key',
+} as const;
+
+export function CreateMachine() {
+  const me = useStore(sessionStore).me;
+  const navigate = useNavigate();
+  const [name, setName] = useState('');
+  const [namespace, setNamespace] = useState(me?.namespaces?.[0] ?? '');
+  const [template, setTemplate] = useState<'cmux' | 'orca'>('cmux');
+  const [image, setImage] = useState('');
+  const [owner, setOwner] = useState(me?.username ?? '');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const submit = async (ev: FormEvent): Promise<void> => {
+    ev.preventDefault();
+    const id = name.trim();
+    const ns = namespace.trim();
+    if (!id) {
+      setErr('The machine needs a name — it rides in the URL.');
+      return;
+    }
+    if (!ns) {
+      setErr('The target namespace is required — one the caller’s grant set carries (M9).');
+      return;
+    }
+    setBusy(true);
+    setErr(null);
+    const key = newIdempotencyKey();
+    try {
+      const body = { namespace: ns, template, image: image.trim(), owner: owner.trim() };
+      const planned = await api.createMachine(id, body, { idempotencyKey: key });
+      if (isDryRun(planned)) await api.createMachine(id, body, { idempotencyKey: key, confirm: true });
+      toast(`Provisioned ${id}`);
+      navigate(machineRoutes.detail(id));
+    } catch (e) {
+      setBusy(false);
+      setErr(errorName(e));
+    }
+  };
+
+  return (
+    <>
+      <div className="page-head">
+        <h1>New machine</h1>
+        <span className="hint">provisioned by POST /api/v1/sessions/&#123;id&#125;</span>
+      </div>
+
+      <form className="wizard" onSubmit={(e) => void submit(e)} aria-label="New machine" style={{ maxWidth: 560 }}>
+        <div className="field">
+          <label htmlFor="machine-name">Name</label>
+          <input
+            id="machine-name"
+            value={name}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="e.g. cmux-sam-1"
+            style={{ fontFamily: 'var(--font-mono)' }}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <span className="hint">The machine's identity — a DNS label; it rides in the URL.</span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="machine-namespace">Namespace</label>
+          <input
+            id="machine-namespace"
+            value={namespace}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder={me?.namespaces?.join(', ') ?? 'e.g. ade-sandbox'}
+            style={{ fontFamily: 'var(--font-mono)' }}
+            onChange={(e) => setNamespace(e.target.value)}
+          />
+          <span className="hint">One your grant set carries; created when granted but absent.</span>
+        </div>
+
+        <div className="field">
+          <label>Runtime</label>
+          <div className="seg" role="group" aria-label="Runtime">
+            <button type="button" aria-pressed={template === 'cmux'} onClick={() => setTemplate('cmux')}>
+              cmux
+            </button>
+            <button type="button" aria-pressed={template === 'orca'} onClick={() => setTemplate('orca')}>
+              orca
+            </button>
+          </div>
+          <span className="hint">D8's two machine templates — the bundle renders from the one you pick.</span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="machine-image">Image</label>
+          <input
+            id="machine-image"
+            value={image}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="template default"
+            style={{ fontFamily: 'var(--font-mono)' }}
+            onChange={(e) => setImage(e.target.value)}
+          />
+          <span className="hint">Container image override; empty takes the template's default.</span>
+        </div>
+
+        <div className="field">
+          <label htmlFor="machine-owner">Owner</label>
+          <input
+            id="machine-owner"
+            value={owner}
+            spellCheck={false}
+            autoComplete="off"
+            style={{ fontFamily: 'var(--font-mono)' }}
+            onChange={(e) => setOwner(e.target.value)}
+          />
+          <span className="hint">Who the cmux.io/owner stamp names; empty takes you.</span>
+        </div>
+
+        <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+          <legend style={{ padding: 0 }}>Template spec</legend>
+          <div className="field">
+            <label htmlFor="machine-cpu">Resources · cpu</label>
+            <input id="machine-cpu" value={TEMPLATE_DEFAULTS.cpu} readOnly style={{ fontFamily: 'var(--font-mono)' }} />
+          </div>
+          <div className="field">
+            <label htmlFor="machine-memory">Resources · memory</label>
+            <input id="machine-memory" value={TEMPLATE_DEFAULTS.memory} readOnly style={{ fontFamily: 'var(--font-mono)' }} />
+          </div>
+          <div className="field">
+            <label htmlFor="machine-storage">Storage size</label>
+            <input id="machine-storage" value={TEMPLATE_DEFAULTS.storage} readOnly style={{ fontFamily: 'var(--font-mono)' }} />
+          </div>
+          <div className="field">
+            <label htmlFor="machine-key">Key</label>
+            <input id="machine-key" value={TEMPLATE_DEFAULTS.key} readOnly style={{ fontFamily: 'var(--font-mono)' }} />
+          </div>
+          <span className="hint">The template's committed values — shown because v2 3.1 names them; they travel read-only.</span>
+        </fieldset>
+
+        {err && (
+          <p role="alert" style={{ color: 'var(--status-critical)' }}>
+            {err}
+          </p>
+        )}
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+          <button type="submit" className="btn btn-primary" disabled={busy}>
+            {busy ? 'Provisioning…' : 'Create machine'}
+          </button>
+        </div>
+      </form>
+    </>
+  );
+}

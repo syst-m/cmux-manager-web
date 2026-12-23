@@ -43,6 +43,8 @@ const SECRET = fx.revealResult.key!;
 const FILE = fx.configFiles.files![0].name;
 /** The user's first namespace grant (§9.2) — the DELETE path template's parameter. */
 const NS = fx.user.namespaces![0];
+/** A terminal-session row's id (§14 / M10) — the /terminals/{id} path template's parameter. */
+const TSESS = fx.terminalSession.id;
 
 interface SpecParam {
   name: string;
@@ -73,10 +75,12 @@ function schemaName(schema?: unknown): string {
 function specSchema(specPath: string, verb: string): string {
   const op = spec.paths[specPath]?.[verb.toLowerCase()];
   if (!op) return 'MISSING-OPERATION';
-  for (const code of ['200', '204', '302', '101']) {
+  for (const code of ['200', '201', '204', '302', '101']) {
     const res = op.responses?.[code];
     if (!res) continue;
-    // A 204/302/101 has no JSON body and /metrics answers text/plain — both are `none`.
+    // A 201 carries the created resource's body (the anyOf arm on the M9/M10
+    // writes); a 204/302/101 has no JSON body and /metrics answers text/plain —
+    // both are `none`.
     return schemaName(res.content?.['application/json']);
   }
   return 'MISSING-RESPONSE';
@@ -116,7 +120,8 @@ interface Expectation {
   dry: boolean;
   /**
    * the spec declares `?confirm` for this operation (§4.7) — the confirmed half of a gated write.
-   * True on the 13 writes the spec marks with `components.parameters.Confirm`; `login/local` and
+   * True on the 16 writes the spec marks with `components.parameters.Confirm` (WP107's four —
+   * the M9 provisioning pair and the terminal family's two — joined the thirteen); `login/local` and
    * `:reveal` are writes but ungated, so they pin false.
    */
   confirm: boolean;
@@ -152,6 +157,10 @@ const EXPECT: Expectation[] = [
   // §4 rows 5–14.
   { method: 'listSessions', verb: 'GET', specPath: '/api/v1/sessions', path: '/api/v1/sessions', ts: 'SessionList', idem: false, dry: false, confirm: false },
   { method: 'getSession', verb: 'GET', specPath: '/api/v1/sessions/{id}', path: `/api/v1/sessions/${S}`, ts: 'SessionDetail', idem: false, dry: false, confirm: false },
+  // §4 rows 44–45 — M9's provisioning pair on the bare session path. The create executes
+  // on a bare POST (not delete-adjacent); the teardown answers 428 until ?confirm=true.
+  { method: 'createMachine', verb: 'POST', specPath: '/api/v1/sessions/{id}', path: `/api/v1/sessions/${S}`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
+  { method: 'deleteMachine', verb: 'DELETE', specPath: '/api/v1/sessions/{id}', path: `/api/v1/sessions/${S}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
   { method: 'sessionEvents', verb: 'GET', specPath: '/api/v1/sessions/{id}/events', path: `/api/v1/sessions/${S}/events`, ts: 'EventList', idem: false, dry: false, confirm: false },
   { method: 'sessionContainers', verb: 'GET', specPath: '/api/v1/sessions/{id}/containers', path: `/api/v1/sessions/${S}/containers`, ts: 'ContainerStatusResponse', idem: false, dry: false, confirm: false },
   { method: 'sessionStats', verb: 'GET', specPath: '/api/v1/sessions/{id}/stats', path: `/api/v1/sessions/${S}/stats`, ts: 'SessionStats', idem: false, dry: false, confirm: false },
@@ -190,6 +199,12 @@ const EXPECT: Expectation[] = [
   { method: 'namespaces', verb: 'GET', specPath: '/api/v1/users/{id}/namespaces', path: `/api/v1/users/${USER}/namespaces`, ts: 'NamespaceListResponse', idem: false, dry: false, confirm: false },
   { method: 'addNamespace', verb: 'POST', specPath: '/api/v1/users/{id}/namespaces', path: `/api/v1/users/${USER}/namespaces`, ts: 'WriteResult<NamespaceGrant>', idem: true, dry: true, confirm: true },
   { method: 'deleteNamespace', verb: 'DELETE', specPath: '/api/v1/users/{id}/namespaces/{namespace}', path: `/api/v1/users/${USER}/namespaces/${NS}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
+  // §14 / M10 index rows 46–49 — the terminal family. The POST answers the row it
+  // registered; the DELETE kills the tmux session and then removes the row.
+  { method: 'listTerminals', verb: 'GET', specPath: '/api/v1/terminals', path: '/api/v1/terminals', ts: 'TerminalSessionList', idem: false, dry: false, confirm: false },
+  { method: 'createTerminal', verb: 'POST', specPath: '/api/v1/terminals', path: '/api/v1/terminals', ts: 'WriteResult<TerminalSession>', idem: true, dry: true, confirm: true },
+  { method: 'getTerminal', verb: 'GET', specPath: '/api/v1/terminals/{id}', path: `/api/v1/terminals/${TSESS}`, ts: 'TerminalSession', idem: false, dry: false, confirm: false },
+  { method: 'deleteTerminal', verb: 'DELETE', specPath: '/api/v1/terminals/{id}', path: `/api/v1/terminals/${TSESS}`, ts: 'WriteResult<void>', idem: true, dry: true, confirm: true },
   // §10 row 33, §11 row 34, §12 row 35.
   { method: 'audit', verb: 'GET', specPath: '/api/v1/audit', path: '/api/v1/audit', ts: 'AuditListResponse', idem: false, dry: false, confirm: false },
   { method: 'query', verb: 'GET', specPath: '/api/v1/query', path: '/api/v1/query', ts: 'QueryResult', idem: false, dry: false, confirm: false },
@@ -214,6 +229,8 @@ const CALLS: Record<keyof typeof api, () => Promise<unknown>> = {
   version: () => api.version(),
   listSessions: () => api.listSessions(),
   getSession: () => api.getSession(S),
+  createMachine: () => api.createMachine(S, fx.machineCreateRequest),
+  deleteMachine: () => api.deleteMachine(S),
   sessionEvents: () => api.sessionEvents(S),
   sessionContainers: () => api.sessionContainers(S),
   sessionStats: () => api.sessionStats(S),
@@ -246,6 +263,10 @@ const CALLS: Record<keyof typeof api, () => Promise<unknown>> = {
   namespaces: () => api.namespaces(USER),
   addNamespace: () => api.addNamespace(USER, { namespace: NS }),
   deleteNamespace: () => api.deleteNamespace(USER, NS),
+  listTerminals: () => api.listTerminals(),
+  createTerminal: () => api.createTerminal({ machine: S }),
+  getTerminal: () => api.getTerminal(TSESS),
+  deleteTerminal: () => api.deleteTerminal(TSESS),
   audit: () => api.audit(),
   query: () => api.query('up'),
   queryRange: () => api.queryRange('up', '2026-12-18T08:00:00Z', '2026-12-18T09:00:00Z'),
@@ -268,15 +289,23 @@ function specArms(schema: string): string[] {
 }
 
 /**
- * The three §9.2 routes the default route table (harness.tsx) does not carry —
- * WP102 owns the client half, not the harness. The full-methods loops below
- * install these so the tenancy rows answer instead of 404ing; the DELETE stub
- * is a bare 204, exactly what the spec's DELETE answers.
+ * The routes the default route table (harness.tsx) does not carry — the client
+ * half owns them, not the harness: §9.2's three tenancy routes (WP102) and M9/M10's
+ * six (WP107: the provisioning pair on the bare session path and the terminal
+ * family). The full-methods loops below install these so the new rows answer
+ * instead of 404ing; the DELETE stubs are a bare 204, exactly what the spec's
+ * DELETE answers.
  */
 const TENANCY_STUBS: Record<string, unknown> = {
   [`GET /api/v1/users/${USER}/namespaces`]: fx.namespaceGrantList,
   [`POST /api/v1/users/${USER}/namespaces`]: fx.namespaceGrant,
   [`DELETE /api/v1/users/${USER}/namespaces/${NS}`]: res(null, { status: 204 }),
+  [`POST /api/v1/sessions/${S}`]: fx.sessionActionResult,
+  [`DELETE /api/v1/sessions/${S}`]: res(null, { status: 204 }),
+  'GET /api/v1/terminals': fx.terminalSessionList,
+  'POST /api/v1/terminals': fx.terminalSession,
+  [`GET /api/v1/terminals/${TSESS}`]: fx.terminalSession,
+  [`DELETE /api/v1/terminals/${TSESS}`]: res(null, { status: 204 }),
 };
 
 describe('api/client.ts against api/openapi.yaml', () => {
@@ -378,6 +407,11 @@ describe('api/client.ts against api/openapi.yaml', () => {
     expect(calls[4].headers['if-match']).toBe('W/"env-1"');
     await api.addNamespace(USER, { namespace: NS, message: 'grant one' });
     expect(JSON.parse(calls[5].body!)).toEqual({ namespace: NS, message: 'grant one' });
+    // M9/M10's two bodied writes (WP107): the wizard's body and the terminal registration.
+    await api.createMachine(S, { namespace: NS, template: 'orca', image: 'ghcr.io/ade/orca:v1.1.0', owner: 'ada' });
+    expect(JSON.parse(calls[6].body!)).toEqual({ namespace: NS, template: 'orca', image: 'ghcr.io/ade/orca:v1.1.0', owner: 'ada' });
+    await api.createTerminal({ machine: S, namespace: NS });
+    expect(JSON.parse(calls[7].body!)).toEqual({ machine: S, namespace: NS });
   });
 
   it('serialises the spec\'s repeatable array filter (§4.1)', async () => {

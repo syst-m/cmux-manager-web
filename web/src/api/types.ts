@@ -353,6 +353,26 @@ export type SessionAction = 'restart' | 'rollout' | 'scale';
 /** Back-compat alias: the pre-spec name for the union of the two action arms. */
 export type ActionResult = WriteResult<SessionActionResult>;
 
+// ─── M9: provisioning (§4, index rows 44–45) — the wizard's body ───────────
+
+/**
+ * `MachineCreateRequest` — POST /api/v1/sessions/{id}'s body. The machine's name
+ * rides in the path; this carries what the render needs: the target namespace
+ * (one the caller's grant set carries), which of D8's two machine templates
+ * renders it, the image override and the owner stamp. Every field is optional on
+ * the wire — `template` defaults to cmux, `image` empty takes the template's
+ * default, `owner` empty takes the actor — but `namespace` is required in
+ * practice (provision.go: it answers `validation_failed` without it). The
+ * v2 3.1 form's resources, storage size and key are the template's committed
+ * values until a milestone carries them through the body.
+ */
+export interface MachineCreateRequest {
+  namespace?: string;
+  template?: 'cmux' | 'orca';
+  image?: string;
+  owner?: string;
+}
+
 // ─── Logs (§5) ──────────────────────────────────────────────────────────────
 
 export interface LogLine {
@@ -607,6 +627,51 @@ export interface NamespaceListResponse {
   totalCount: number;
 }
 
+// ─── M10: terminal sessions (index rows 46–49) — the ts_ rows ──────────────
+
+/**
+ * `TerminalSession` — one ts_ row (D4/D5): tmux holds the bytes, the store holds
+ * this metadata. `socket` is the tmux server the session lives on
+ * (`cmux-<appuser>`), so sessions are scoped per app-user. Required on the wire:
+ * `[id, name, machine, namespace, owner, createdAt, lastSeenAt]`. The `id` is
+ * what the `/ws/exec` frame's `pid` carries (§13.3's third filed edit: the pid
+ * ended the per-socket mint and *is* the ts_ row's id) — a durable identity, not
+ * a claim about a process on the machine.
+ */
+export interface TerminalSession {
+  id: string;
+  /** The tmux session name (the -s value); the ts_ table's UNIQUE column. */
+  name: string;
+  /** Nullable: `dto.go`'s `Socket` is a `*string` — the empty shape is `null`. */
+  socket: string | null;
+  machine: string;
+  namespace: string;
+  owner: string;
+  createdAt: Timestamp;
+  lastSeenAt: Timestamp;
+}
+
+/**
+ * `TerminalSessionList` — GET /api/v1/terminals. `items` is the array field's
+ * name here (not `namespaces` like §9.2); nullable on the same Go convention as
+ * `NamespaceListResponse`: a bare `[]` slice with no `omitempty` marshals `null`
+ * when the store answers none.
+ */
+export interface TerminalSessionList {
+  items: TerminalSession[] | null;
+  nextCursor: string | null;
+  totalCount: number;
+}
+
+/** `TerminalSessionRequest` — POST /api/v1/terminals' body; only `machine` is required. */
+export interface TerminalSessionRequest {
+  machine: string;
+  /** The tmux session name; derived from the row id when empty. */
+  name?: string;
+  /** Defaults to the machine pod's namespace. */
+  namespace?: string;
+}
+
 // ─── Audit (§10) ────────────────────────────────────────────────────────────
 
 export interface AuditActor {
@@ -737,7 +802,11 @@ export interface WsEndFrame extends WsFrame {
 export type LogsFrame = WsLinesFrame | WsSwitchedFrame | WsEndFrame | WsErrorFrame;
 
 // /api/v1/ws/exec — serverFrames: exec, exit, error + raw binary output; client: resize + stdin
-/** Sent once at exec attach (§13.3). */
+/**
+ * Sent once at exec attach (§13.3). M10's filed edit: `pid` is no longer a
+ * per-socket mint — it is the id of the session's `TerminalSession` row, the
+ * same id across every reconnect and the id /api/v1/terminals/{id} addresses.
+ */
 export interface WsExecFrame extends WsFrame {
   type: 'exec';
   pid: string;

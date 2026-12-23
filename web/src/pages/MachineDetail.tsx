@@ -334,6 +334,19 @@ export function MachineDetail() {
             {pending.kind === 'scale' &&
               (pending.replicas === 0 ? 'Scaled to zero: the machine pauses until resumed.' : 'Scaled back up on its committed spec.')}
           </p>
+          {/* The third filed spec edit (M10's row, api.md §13.3's last consequence): the
+              pause warning gains the half it never said — replicas 0 kills the machine's
+              tmux sessions. It rides beside the `p` rather than inside it because the
+              e2e confirm-dialog journey pins that element's text exactly
+              (`.dialog-body > p:not(.hint)` toHaveText) and counts `.hint` children for
+              its plan-resolved check — neither of which a second paragraph could join
+              without breaking. The guard is the warning's condition, not its copy: a
+              pause (replicas 0) carries it, a resume never does. */}
+          {pending.kind === 'scale' && pending.replicas === 0 && (
+            <div className="pause-note" style={{ marginTop: 'var(--s-2)' }}>
+              Replicas 0 kills the machine's tmux sessions — hibernate takes the pod, and the pod takes the server.
+            </div>
+          )}
         </ConfirmDialog>
       )}
     </>

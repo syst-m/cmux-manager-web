@@ -53,6 +53,8 @@ import type {
   SessionList,
   SessionMetrics,
   SessionStats,
+  TerminalSession,
+  TerminalSessionList,
   TokenCreateResult,
   TokenListResponse,
   User,
@@ -104,6 +106,11 @@ export type Declared = {
   // §4 rows 5–14.
   listSessions: SessionList;
   getSession: SessionDetail;
+  // §4 rows 44–45 — M9's provisioning pair (WP107's client half of WP106's routes).
+  // The create answers the same SessionActionResult arm the lifecycle trio does; the
+  // teardown answers nothing (§4.7's DELETE has no content body).
+  createMachine: WriteResult<SessionActionResult>;
+  deleteMachine: WriteResult<void>;
   sessionEvents: EventList;
   sessionContainers: ContainerStatusResponse;
   sessionStats: SessionStats;
@@ -144,6 +151,13 @@ export type Declared = {
   namespaces: NamespaceListResponse;
   addNamespace: WriteResult<NamespaceGrant>;
   deleteNamespace: WriteResult<void>;
+  // §14 / M10 index rows 46–49 — the terminal family. `TerminalSession` is
+  // referenced by name here, so deleting the interface from types.ts breaks this
+  // file's import: the one mutation a `.test-d.ts` can suffer.
+  listTerminals: TerminalSessionList;
+  createTerminal: WriteResult<TerminalSession>;
+  getTerminal: TerminalSession;
+  deleteTerminal: WriteResult<void>;
   // §10 row 33, §11 row 34, §12 row 35.
   audit: AuditListResponse;
   query: QueryResult;
@@ -179,7 +193,7 @@ export type UserGrantSet = Expect<Equals<Required<Pick<User, 'namespaces'>>['nam
  * A mapped type (`{ [K in keyof typeof api]: Expect<Equals<Actual<K>, Declared[K]>> }`)
  * looks shorter, but `Equals` inside a *generic* mapped type defers to `boolean`
  * instead of resolving per method — every method then fails, and none of them
- * correctly. The 49 explicit lines are the form that actually checks 49 things.
+ * correctly. The 55 explicit lines are the form that actually checks 55 things.
  */
 
 test('probes, metrics and auth (§2–§3)', () => {
@@ -198,6 +212,8 @@ test('probes, metrics and auth (§2–§3)', () => {
 test('session reads (§4 rows 5–14)', () => {
   expectTypeOf(api.listSessions()).resolves.toEqualTypeOf<Declared['listSessions']>();
   expectTypeOf(api.getSession(S)).resolves.toEqualTypeOf<Declared['getSession']>();
+  expectTypeOf(api.createMachine(S, { namespace: 'cmux-u-sam' })).resolves.toEqualTypeOf<Declared['createMachine']>();
+  expectTypeOf(api.deleteMachine(S)).resolves.toEqualTypeOf<Declared['deleteMachine']>();
   expectTypeOf(api.sessionEvents(S)).resolves.toEqualTypeOf<Declared['sessionEvents']>();
   expectTypeOf(api.sessionContainers(S)).resolves.toEqualTypeOf<Declared['sessionContainers']>();
   expectTypeOf(api.sessionStats(S)).resolves.toEqualTypeOf<Declared['sessionStats']>();
@@ -249,6 +265,14 @@ test('users, tokens and the tenancy seam (§9 rows 30–32, 41–43)', () => {
   expectTypeOf(api.namespaces(USER)).resolves.toEqualTypeOf<Declared['namespaces']>();
   expectTypeOf(api.addNamespace(USER, { namespace: 'ade-sandbox' })).resolves.toEqualTypeOf<Declared['addNamespace']>();
   expectTypeOf(api.deleteNamespace(USER, 'ade-sandbox')).resolves.toEqualTypeOf<Declared['deleteNamespace']>();
+});
+
+test('the terminal family (§14 / M10 rows 46–49)', () => {
+  expectTypeOf(api.listTerminals()).resolves.toEqualTypeOf<Declared['listTerminals']>();
+  expectTypeOf(api.listTerminals({ namespace: 'ade-sandbox' })).resolves.toEqualTypeOf<Declared['listTerminals']>();
+  expectTypeOf(api.createTerminal({ machine: S })).resolves.toEqualTypeOf<Declared['createTerminal']>();
+  expectTypeOf(api.getTerminal('ts_9f2c8a4e')).resolves.toEqualTypeOf<Declared['getTerminal']>();
+  expectTypeOf(api.deleteTerminal('ts_9f2c8a4e')).resolves.toEqualTypeOf<Declared['deleteTerminal']>();
 });
 
 test('audit, metrics proxy and the audited reveal (§10–§12)', () => {

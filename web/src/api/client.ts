@@ -1,9 +1,13 @@
 /**
  * The typed API client — one method per row of api/openapi.yaml's path catalog
- * (the spec's 52 paths / 55 operations — 46 / 48 before WP40 declared the three routes it
+ * (the spec's 54 paths / 61 operations — 46 / 48 before WP40 declared the three routes it
  * omitted and `confirm`, 50 / 52 after WP61 declared the logout, 52 / 55 after WP101
- * declared the three M8 tenancy routes — and the §3 index's 43 rows). Every method spells its URL
- * out in full, so this file is readable as the endpoint index M3's Go handlers
+ * declared the three M8 tenancy routes, 54 / 61 after WP106 declared the M9 provisioning
+ * pair and M10's terminal family — and the §3 index's 49 rows). The counts are
+ * re-derived from the spec each wave, never incremented: `grep -cE '^  /'
+ * api/openapi.yaml` for the paths, the method entries under it for the
+ * operations, and the table's own rows for the index. Every method spells its
+ * URL out in full, so this file is readable as the endpoint index M3's Go handlers
  * are built against: method → URL → params → response type.
  *
  * Conventions the server enforces and the client honours:
@@ -51,6 +55,7 @@ import type {
   LeaseWithToken,
   LoginResult,
   LogPage,
+  MachineCreateRequest,
   NamespaceGrant,
   NamespaceGrantRequest,
   NamespaceListResponse,
@@ -64,6 +69,9 @@ import type {
   SessionList,
   SessionMetrics,
   SessionStats,
+  TerminalSession,
+  TerminalSessionList,
+  TerminalSessionRequest,
   TokenCreateRequest,
   TokenCreateResult,
   TokenListResponse,
@@ -336,6 +344,23 @@ export const api = {
     }),
   /** GET /api/v1/sessions/{id} → SessionDetail */
   getSession: (id: string) => request<SessionDetail>(`/api/v1/sessions/${encodeURIComponent(id)}`),
+  /**
+   * POST /api/v1/sessions/{id} {namespace, template, image, owner} → 201, anyOf SessionActionResult | DryRunResponse.
+   * M9's provisioning half (index row 44, WP106's route): the first create *of a machine*
+   * (C3). Not delete-adjacent — OQ-3's flagged set stays scale and host-key regeneration —
+   * so a bare POST executes and `?dryRun=true` answers the plan without the 428 detour.
+   */
+  createMachine: (id: string, body: MachineCreateRequest, opts: WriteBodyOptions = {}) =>
+    write<SessionActionResult>(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'POST', json: body, ...opts }),
+  /**
+   * DELETE /api/v1/sessions/{id} → 204. M9's teardown (index row 45): delete-adjacent, so
+   * the bare DELETE answers 428 dry_run_required and the teardown happens on the
+   * ?confirm=true replay — write()'s 428 catch replays the plan under the same key, and
+   * the caller answers the DryRunResponse arm with the confirm (the §4.7/§1.7 pair
+   * NamespaceGrantPanel established).
+   */
+  deleteMachine: (id: string, opts: WriteBodyOptions = {}) =>
+    write<void>(`/api/v1/sessions/${encodeURIComponent(id)}`, { method: 'DELETE', ...opts }),
   /** GET /api/v1/sessions/{id}/events?limit → EventList */
   sessionEvents: (id: string, limit = 50) =>
     request<EventList>(`/api/v1/sessions/${encodeURIComponent(id)}/events`, { query: { limit } }),
@@ -472,6 +497,25 @@ export const api = {
   /** DELETE /api/v1/users/{id}/namespaces/{namespace} → 204 — revoke one. */
   deleteNamespace: (id: string, namespace: string, opts: WriteBodyOptions = {}) =>
     write<void>(`/api/v1/users/${encodeURIComponent(id)}/namespaces/${encodeURIComponent(namespace)}`, {
+      method: 'DELETE',
+      ...opts,
+    }),
+
+  // ── Terminal sessions (§14 / M10, index rows 46–49) — the ts_ rows D5's store ──
+  //    holds. The family WP106 landed; the terminal page reads it to resolve a
+  //    machine's session and carries the row id across reloads.
+
+  /** GET /api/v1/terminals?namespace&limit&cursor → TerminalSessionList. A member's rows are those of their granted namespaces. */
+  listTerminals: (params: { namespace?: string; limit?: number; cursor?: string } = {}) =>
+    request<TerminalSessionList>('/api/v1/terminals', { query: params }),
+  /** POST /api/v1/terminals {machine, name?, namespace?} → 201, anyOf TerminalSession | DryRunResponse. The machine is the only required field; name and namespace derive when absent. */
+  createTerminal: (body: TerminalSessionRequest, opts: WriteBodyOptions = {}) =>
+    write<TerminalSession>('/api/v1/terminals', { method: 'POST', json: body, ...opts }),
+  /** GET /api/v1/terminals/{id} → TerminalSession. 404 for a missing row and for a member whose grant set does not name its namespace. */
+  getTerminal: (id: string) => request<TerminalSession>(`/api/v1/terminals/${encodeURIComponent(id)}`),
+  /** DELETE /api/v1/terminals/{id} → 204 — kills the tmux session, then removes the row. */
+  deleteTerminal: (id: string, opts: WriteBodyOptions = {}) =>
+    write<void>(`/api/v1/terminals/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       ...opts,
     }),

@@ -13,11 +13,11 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 
 | Measure | Count |
 |---|---|
-| components found | 45 |
-| interactive (incl. both) | 29 |
-| data-presenting (incl. both) | 45 |
+| components found | 47 |
+| interactive (incl. both) | 31 |
+| data-presenting (incl. both) | 47 |
 | asserted by e2e | 45 |
-| asserted by vitest only | 0 |
+| asserted by vitest only | 2 |
 | asserted by nothing | 0 |
 
 ## The matrix
@@ -59,6 +59,8 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Environment” |
 | FilesTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Files added here land in the configmap mounted into every machine.” |
 | KeysTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Machine SSH keys” |
+| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | vitest-only | Vitest only (`CreateMachine.test.tsx`) |
+| CreateMachine | `web/src/pages/CreateMachine.tsx` | both | vitest-only | Vitest only (`CreateMachine.test.tsx`) |
 | Login | `web/src/pages/Login.tsx` | both | e2e+vitest | `14-login-form.spec.ts` — .login-card; `15-logout.spec.ts` — .login-card; `16-oidc-login.spec.ts` — “cmxweb”; `17-tenancy.spec.ts` — “cmxweb” |
 | Logs | `web/src/pages/Logs.tsx` | both | e2e+vitest | `05-logs.spec.ts` — “Container” |
 | MachineDetail | `web/src/pages/MachineDetail.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .access-row; `13-confirm-dialog.spec.ts` — “Lifecycle” |

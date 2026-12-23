@@ -1,10 +1,16 @@
 /**
- * Terminal — xterm.js over the WebSocket exec bridge. Four contracts, and the
- * last two are the bug classes the WP calls out by name:
+ * Terminal — xterm.js over the WebSocket exec bridge. The contracts, and the
+ * bug classes the WP calls out by name:
  *
  *  - **M3**: the upgrade URL carries `session` and `container` and *nothing*
  *    else — no cols/rows query params. The size travels as the one structured
  *    frame: `{"v":1,"type":"resize",…}` sent on open and on every resize.
+ *  - **M10**: the reconnect carries the resume token — every dial after the
+ *    page hands one over presents it as `?resume=`, and a 4402 close drops it
+ *    (and reports it) rather than looping on a rejected token.
+ *  - **M10's filed pid edit**: the exec frame's pid is the session's id, so the
+ *    line names the session — "attached · session …", "rejoined · session …" —
+ *    and never prints the id as if it were a process.
  *  - **the exit frame ends the process**: after `exit`, the socket that closes
  *    must not schedule the 3s reconnect — the pre-fix code reconnected forever
  *    against a dead shell.
@@ -12,9 +18,8 @@
  *    silence the reconnect timer.
  *  - **the role gate** (project rule 5): pods/exec is write-equivalent, so a
  *    read-only role must get the locked state, not a live terminal. The gate
- *    does not exist in the page today (TerminalPage renders <Terminal/>
- *    unconditionally — FOLLOW-UP), so it is codified here as the wrapper the
- *    page will own, and the locked arm is asserted to open zero terminals.
+ *    lives in TerminalPage's wrapper as of M10, and the locked arm is asserted
+ *    to open zero terminals.
  *
  * xterm and the socket are stubbed: the surface under test is the frame
  * protocol around the widget, not the widget.
@@ -103,7 +108,7 @@ class ExecSocketStub {
   sent: unknown[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
-  onclose: (() => void) | null = null;
+  onclose: ((ev?: CloseEvent) => void) | null = null;
 
   static OPEN = 1;
 
@@ -127,10 +132,11 @@ class ExecSocketStub {
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     this.onmessage?.({ data: buf });
   }
-  close(): void {
+  /** The close — optionally carrying a code, so a test can deliver the 4402 the hub sends on a rejected resume token. */
+  close(code?: number): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    queueMicrotask(() => this.onclose?.());
+    queueMicrotask(() => this.onclose?.({ code } as CloseEvent));
   }
 }
 
@@ -199,11 +205,54 @@ describe('Terminal', () => {
     expect(sockets[0]!.sent).toContain(JSON.stringify({ v: 1, type: 'resize', cols: 120, rows: 40 }));
   });
 
-  it('the exec frame announces the shell and the pid', () => {
+  it('the exec frame announces the session — not a per-socket pid (M10)', () => {
     renderAt('/x', <Terminal session={fx.SESSION} />);
     sockets[0]!.accept();
-    sockets[0]!.say({ v: 1, type: 'exec', pid: 4242 } as unknown as ExecFrame);
-    expect(term().typed).toContain('attached · pid 4242');
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    expect(term().typed).toContain('attached · session ts_9f2c8a4e');
+    // The filed edit: the pid IS the session's id, so the line must not print it
+    // as if it were a process on the machine.
+    expect(term().typed).not.toContain('pid');
+  });
+
+  it('the reconnect carries the resume token the page handed it (M10)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
+    // The reload contract: the first dial is already attached to the session…
+    expect(new URL(sockets[0]!.url).searchParams.get('resume')).toBe('ts_9f2c8a4e');
+
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2);
+    // …and so is the retry — a reconnect that drops the token mints a fresh stream.
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBe('ts_9f2c8a4e');
+  });
+
+  it('4402 drops the token — the retry dials bare and reports the rejection', async () => {
+    vi.useFakeTimers();
+    let rejected = 0;
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_stale" onTokenRejected={() => rejected++} />);
+    expect(new URL(sockets[0]!.url).searchParams.get('resume')).toBe('ts_stale');
+
+    sockets[0]!.close(4402);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(rejected).toBe(1);
+    expect(sockets).toHaveLength(2);
+    // The bare re-dial never 4402s — the hub's (subject, machine) join still rejoins.
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBeNull();
+  });
+
+  it('a drop and rejoin re-announce the same session id — the frame says "rejoined"', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    sockets[1]!.accept();
+    sockets[1]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:04:00Z' } as unknown as ExecFrame);
+    // Continuity, not presence: the same id on both sides of the drop, labelled so.
+    expect(term().typed).toContain('rejoined · session ts_9f2c8a4e');
   });
 
   it('binary frames are the raw PTY bytes', () => {

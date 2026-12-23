@@ -5,6 +5,9 @@
  *
  * Machine sub-routes hang under /machines/:name; the detail page owns the
  * /machines/:name root and the others are siblings addressed from its tabs.
+ * M9 adds /machines/new — the provisioning wizard. It hangs off the same spine
+ * but is no machine: `new` is a reserved segment there, and the router ranks
+ * the static path above the `:name` wildcard so the wizard wins the match.
  */
 
 export interface RouteDef {
@@ -37,6 +40,8 @@ export const machineRoutes = {
   detail: (name: string) => `/machines/${encodeURIComponent(name)}`,
   logs: (name: string) => `/machines/${encodeURIComponent(name)}/logs`,
   terminal: (name: string) => `/machines/${encodeURIComponent(name)}/terminal`,
+  /** The wizard — M9. Reserved segment: no machine is ever named `new`. */
+  create: () => `/machines/new`,
 } as const;
 
 export const routeByPath = new Map(routes.map((r) => [r.path, r]));
@@ -49,6 +54,12 @@ export function crumbsFor(pathname: string): { title: string; path: string }[] {
     return hit ? [{ title: hit.title, path: hit.path }] : [];
   }
   const out = [{ title: 'Machines', path: '/machines' }];
+  if (parts[1] === 'new') {
+    // The wizard: the reserved segment crumbles to its own title, not to a
+    // machine detail that was never provisioned.
+    out.push({ title: 'New machine', path: machineRoutes.create() });
+    return out;
+  }
   if (parts[1]) out.push({ title: decodeURIComponent(parts[1]), path: machineRoutes.detail(parts[1]) });
   if (parts[2] === 'logs') out.push({ title: 'Logs', path: machineRoutes.logs(parts[1]) });
   if (parts[2] === 'terminal') out.push({ title: 'Terminal', path: machineRoutes.terminal(parts[1]) });
