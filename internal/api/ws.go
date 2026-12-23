@@ -1285,16 +1285,18 @@ func wsNewResumeToken() string {
 // the one token the page actually has: every reload pays 4402 and rejoins by the (subject, machine)
 // key-join instead. F97 — the grammar admits both ids the server can hand out.
 func wsValidResumeToken(token string) bool {
-	prefix := ""
-	switch {
-	case strings.HasPrefix(token, "rt_"):
-		prefix = "rt_"
-	case strings.HasPrefix(token, "ts_"):
-		prefix = "ts_"
-	default:
-		return false
+	for _, prefix := range [...]string{"rt_", "ts_"} {
+		if strings.HasPrefix(token, prefix) {
+			return wsValidResumeBody(token[len(prefix):])
+		}
 	}
-	body := token[len(prefix):]
+	return false
+}
+
+// wsValidResumeBody is the half both prefixes share: 8..64 hex characters and nothing else. It takes
+// the token's body so the prefix dispatch above stays a dispatch, and the length and alphabet rules
+// live in one place rather than being restated per prefix.
+func wsValidResumeBody(body string) bool {
 	if len(body) < 8 || len(body) > 64 {
 		return false
 	}
