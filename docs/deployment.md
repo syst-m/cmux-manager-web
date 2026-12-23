@@ -415,10 +415,11 @@ redundant by Kubernetes standards and deliberate: the ServiceMonitor selector (�
 `kubectl -l` someone writes by hand in this namespace will match `app`, and the existing objects
 already use it.
 
-### 6.2 ServiceAccount, Role, RoleBinding
+### 6.2 ServiceAccount, Role, RoleBinding, ClusterRole, ClusterRoleBinding
 
 ```yaml
-# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, Role, RoleBinding.
+# deploy/templates/00-rbac.yaml.tmpl — ServiceAccount, Role, RoleBinding, ClusterRole,
+# ClusterRoleBinding.
 #
 # Source of truth: docs/deployment.md §6.2. Rendered to deploy/plain-yaml/00-rbac.yaml by
 # `make render` (scripts/render-manifests.py), which substitutes four render inputs:
@@ -503,13 +504,32 @@ metadata:
 rules:
   # F-11 (the audit): the old shape listed `secrets` inside the namespace-wide read rule AND
   # granted it get/list/watch/patch/update unscoped — every Secret in ade-sandbox, readable raw
-  # by the projected token. Split into the two resourceNames rules below. The list/watch verbs
-  # on those rules authorise nothing and are harmless decoration: a request that carries a name
-  # matches the rule, but a collection LIST carries an empty resource name and matches none of
-  # them. They stay because they cost nothing and pruning them would change the rule shape for
-  # no effect. What the manager reads is a by-name GET — GetSecret (internal/kube/cache.go);
-  # the informer that used to fill a Secrets cache from a list/watch left the set in WP32, once
-  # this name restriction proved it could never LIST. The write verbs stay on the pair the
+  # by the projected token. Split into the two resourceNames rules below.
+  #
+  # The ruling this block used to carry — that the list/watch verbs here "authorise nothing and
+  # are harmless decoration", because a collection LIST carries an empty resource name and so
+  # matches no resourceNames rule — was true of an *unscoped* LIST and false of a *name-scoped*
+  # one, and F55 is the entry that caught it. apiserver's
+  # pkg/endpoints/request/requestinfo.go (v0.31.0, :247-251) sets requestInfo.Name from the
+  # parsed field selector whenever RequiresExactMatch("metadata.name") succeeds on a nameless
+  # list/watch request, and that block sits inside the `len(Name) == 0 && Verb == "get"` branch
+  # WITHOUT being behind the AuthorizeWithSelectors feature gate. So a LIST carrying
+  # `fieldSelector=metadata.name=cmux-ssh-key` is authorised as a get of cmux-ssh-key, and these
+  # verbs authorise exactly the scoped watch WP32 gave up on. WP74 proved it against the live
+  # ade-sandbox API with this app's own ServiceAccount token — scoped LIST 200, unscoped LIST 403,
+  # GET cmux-ssh-key 200, GET a Secret outside the resourceNames set 403 — and the namespace-wide
+  # LIST F-11 feared is still denied, so the narrowing is intact. The general rule, stated here
+  # because this file is where the wrong ruling was recorded and there is no docs/rbac.md to put
+  # it in: **a resourceNames rule is not decoration if the request can name the resource, and a
+  # field selector naming `metadata.name` does name it.**
+  #
+  # What the manager reads is now a watched set, not only a by-name GET: GetSecret
+  # (internal/kube/cache.go) is served from per-name informers over those very verbs (WP74's F37
+  # fix — `watchedSecretNames`, informers.go), falling through to the by-name GET the Role also
+  # grants until an informer syncs. The comment this replaces said the informer "left the set in
+  # WP32, once this name restriction proved it could never LIST", which is the sentence F55
+  # corrects: the restriction never blocked the scoped watch, and the code has since used it.
+  # The write verbs stay on the pair the
   # manager actually rotates. The cross-namespace shape of this Role was not verifiable from the
   # audit box (namespace-scoped kube context, `kubectl auth can-i` at cluster scope Forbidden);
   # the resourceNames narrowing is the fix WP27 could verify here.
@@ -576,7 +596,89 @@ subjects:
   - kind: ServiceAccount
     name: cmux-manager-web
     namespace: ade-sandbox
+---
+# ClusterRole + ClusterRoleBinding — D3's impersonation grant, shipped by wave 40's M8 spec
+# (docs/work-packages/wave40-tenancy.md, WP100).
+#
+# Why these two documents live HERE and not in a `NN-rbac-cluster.yaml.tmpl` of their own:
+# scripts/render-manifests.py maps one template to one plain-yaml file by basename, and all
+# three deploy/kustomize/*/kustomization.yaml files (base, dev/, prod/) list the plain-yaml
+# files by name. A separate template file would force an edit to all three kustomizations
+# into the blast radius; documents appended to an existing file keep them out of it.
+#
+# The guard — the actual deliverable of WP100. The ClusterRole has exactly ONE rule:
+# impersonate on users and groups, with resourceNames pinned to the three M8 groups —
+# cmux-admin, cmux-member, cmux-read-only. resourceNames is the load-bearing half: an
+# impersonation request names its target, so a name list is the only shape that can bite
+# at all. An unscoped `impersonate` would hand the manager the identity of
+# system:serviceaccount:kube-system:* and every other service account in the cluster;
+# everything outside those three names is excluded BY ABSENCE from the list, and that
+# absence is the whole control. The binding below is as much the guard as the rules are:
+# a second subject would be a second identity that can impersonate the cmux-* set.
+#
+# The residual, stated plainly: a human whose freeidp identity lands outside those three
+# groups becomes impersonable only once someone adds them by name. And the list is a
+# static manifest value — it is NOT read from namespace_grants. The grant table can grant
+# a namespace this list has never heard of, and this list can name a group the grant table
+# has never heard of; the two reconcile in the handler (if at all), not here.
+#
+# The ruling this rides on: M8 ships the ClusterRole and does NOT ship an impersonation
+# handler — nothing in M8's scope impersonates anyone; the handler lands with M9 or M10.
+# This grant is dead RBAC carried ahead of its consumer until then, the way M7 shipped pgx
+# a release before the `db:` block could reach it. The dissent — recorded in WP100's spec
+# section so the plan survives being overruled — points at the graveyard of exactly that
+# shape: auth.NewMemoryTokenStore, generate.py --check.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cmux-manager-web
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: [""]
+    resources: ["users", "groups"]
+    resourceNames: ["cmux-admin", "cmux-member", "cmux-read-only"]
+    verbs: ["impersonate"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cmux-manager-web
+  labels:
+    app: cmux-manager-web
+    app.kubernetes.io/name: cmux-manager-web
+    app.kubernetes.io/instance: cmux-manager-web
+    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: rbac
+roleRef:
+  # Same shape quirk as the RoleBinding above: no version in the group — the API server
+  # rejects `rbac.authorization.k8s.io/v1` in a roleRef ("roleRef.apiGroup: Unsupported
+  # value"), the fix the wave-1 server dry-run found and that stays fixed here.
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cmux-manager-web
+subjects:
+  - kind: ServiceAccount
+    name: cmux-manager-web
+    namespace: ade-sandbox
 ```
+
+The ClusterRole and ClusterRoleBinding are wave 40's addition (WP100, M8 tenancy): D3's
+impersonation grant, carried ahead of its consumer. The guard is the single rule's
+`resourceNames` — `cmux-admin`, `cmux-member`, `cmux-read-only` — the only shape that can bite
+on an impersonation target, because the target is a named resource; every other service account
+in the cluster, `system:serviceaccount:kube-system:*` included, is excluded by absence from the
+list. The residual is recorded in the manifest comment: humans outside those three groups are
+impersonable only once added by name, and the list is a static manifest value, not read from
+`namespace_grants`. Nothing in M8 consumes the grant — the impersonation handler lands with M9
+or M10 — so until then this is dead RBAC shipped the way M7 shipped pgx a release before the
+`db:` block could reach it, and the dissent is on record in the WP100 spec section.
 
 **Secret exposure.** The read set includes `secrets`, which is what makes the config-drift view
 possible: `ade-agent-keys` holds `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `OPENAI_API_KEY`
