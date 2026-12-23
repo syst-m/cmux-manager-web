@@ -162,9 +162,11 @@ export type Methods = Expect<Equals<keyof Declared, keyof typeof api>>;
  * passes. This is the structural inverse — `Pick`'s keyof constraint fails the
  * moment `User.namespaces` stops existing, so the WP102 mutation ("delete the
  * field from types.ts") surfaces here as a TS error even though every other
- * `Equals` assertion in the file is name-based.
+ * `Equals` assertion in the file is name-based. The `| null` is pinned too —
+ * Go's `Namespaces` carries no `omitempty`, so `null` is the wire's empty
+ * shape, and a mirror that drops it lies the other way.
  */
-export type UserGrantSet = Expect<Equals<Required<Pick<User, 'namespaces'>>['namespaces'], string[]>>;
+export type UserGrantSet = Expect<Equals<Required<Pick<User, 'namespaces'>>['namespaces'], string[] | null>>;
 
 /**
  * The per-method assertions — one line per row of the table above, and `Methods`

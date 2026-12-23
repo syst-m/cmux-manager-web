@@ -10,6 +10,10 @@
  * write is the §4.7/§1.7 pair: one idempotency key, the write and its 428
  * replay both under it — the caller replays with `confirm: true` when the
  * first answer comes back as the `DryRunResponse` arm.
+ *
+ * The WP102 review added a third constraint: the routes are `x-role: admin`,
+ * so `me?.role !== 'admin'` renders the card read-only — the rows without the
+ * add row or the Remove buttons.
  */
 
 import { useState } from 'react';
@@ -25,6 +29,13 @@ import { TypeToConfirm } from './TypeToConfirm';
 export function NamespaceGrantPanel() {
   const me = useStore(sessionStore).me;
   const grants = me?.namespaces ?? [];
+  // The three routes are `x-role: admin` (docs/api.md's row index), so a member
+  // visitor sees the card read-only: no add row, no Remove buttons. And `User`'s
+  // mirror keeps every field optional — the id is bound once here because the
+  // writes need a `string`, and the `disabled` flags need to know when it is
+  // absent (a button that looks live and silently does nothing is F53's class).
+  const id = me?.id;
+  const isAdmin = me?.role === 'admin';
   const [draft, setDraft] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
   const [confirmWord, setConfirmWord] = useState('');
@@ -32,9 +43,20 @@ export function NamespaceGrantPanel() {
   const [err, setErr] = useState<Error | null>(null);
 
   /** Re-read the server's rows after a confirmed write and mirror them into the store. */
-  async function resync(id: string): Promise<void> {
-    const list = await api.namespaces(id);
-    setMyNamespaces(list.namespaces.map((g) => g.namespace));
+  async function resync(): Promise<void> {
+    // Re-read the id from the store rather than take the click-time `id`: a
+    // resync that straddles a re-login must mirror the *current* user's grants,
+    // not read the old user's rows into the new user's `me.namespaces`.
+    const current = sessionStore.get().me?.id;
+    if (!current) return;
+    const list = await api.namespaces(current);
+    // A write whose answer lands after `me` is cleared must not resurrect the
+    // mirror into a session that no longer exists.
+    if (!sessionStore.get().me) return;
+    // Go answers `namespaces: null` when nothing is granted (the struct has no
+    // `omitempty`) — the same convention Audit.tsx and MachineDetail.tsx use.
+    const rows = list.namespaces ?? [];
+    setMyNamespaces(rows.map((g) => g.namespace));
   }
 
   /** The shared write shape: mint one key, write, replay under the same key if the gate planned. */
@@ -49,10 +71,10 @@ export function NamespaceGrantPanel() {
     toast(isDryRun(result) ? `${okMsg} (dry run)` : okMsg);
   }
 
-  // `User`'s mirror keeps every field optional, so the id is bound to a local
-  // const and guarded — the writes need a `string`, not a `string | undefined`.
+  // `User`'s mirror keeps every field optional, so the writes guard the id
+  // again here even though the buttons already disable without it — the guard
+  // is the last line, the `disabled` flag is the one a user sees.
   const grant = async (): Promise<void> => {
-    const id = me?.id;
     if (!me || !id || busy || !draft.trim()) return;
     const namespace = draft.trim();
     setBusy(true);
@@ -61,7 +83,7 @@ export function NamespaceGrantPanel() {
       const body: NamespaceGrantRequest = { namespace };
       await runWrite((opts) => api.addNamespace(id, body, opts), `Granted ${namespace}`);
       setDraft('');
-      await resync(id);
+      await resync();
     } catch (e) {
       setBusy(false);
       setErr(e instanceof Error ? e : new Error(String(e)));
@@ -69,7 +91,6 @@ export function NamespaceGrantPanel() {
   };
 
   const revoke = async (): Promise<void> => {
-    const id = me?.id;
     if (!me || !id || busy || !removing || confirmWord.trim() !== removing) return;
     const namespace = removing;
     setBusy(true);
@@ -78,7 +99,7 @@ export function NamespaceGrantPanel() {
       await runWrite((opts) => api.deleteNamespace(id, namespace, opts), `Revoked ${namespace}`);
       setRemoving(null);
       setConfirmWord('');
-      await resync(id);
+      await resync();
     } catch (e) {
       setBusy(false);
       setErr(e instanceof Error ? e : new Error(String(e)));
@@ -96,12 +117,13 @@ export function NamespaceGrantPanel() {
       {/* The rows deliberately do *not* carry the `.kv` class: Settings.test.tsx
           pins the exact `.kv` sequence of the page and is not WP102's to edit —
           the layout is inline so the grant rows render like key/value rows
-          without joining that pin. */}
-      <div className="grant-rows" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-2)' }}>
+          without joining that pin. The stack gap is the same `--s-1` the page's
+          `.kv` rows use, so the two rhythms match. */}
+      <div className="grant-rows" style={{ display: 'flex', flexDirection: 'column', gap: 'var(--s-1)' }}>
         {grants.length === 0 ? (
           <p className="hint">
-            No namespaces granted yet — the routes bind to the namespaces listed here. Grant one below; the audit
-            trail (§12) records every change.
+            No namespaces granted yet — the routes bind to the namespaces listed here.{' '}
+            {isAdmin ? 'Grant one below' : 'Ask an administrator for one'}; the audit trail (§12) records every change.
           </p>
         ) : (
           grants.map((ns) => (
@@ -112,17 +134,19 @@ export function NamespaceGrantPanel() {
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 'var(--s-3)' }}
             >
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-sm)', overflowWrap: 'anywhere' }}>{ns}</span>
-              <button
-                className="btn btn-sm btn-danger"
-                onClick={() => {
-                  setRemoving(ns);
-                  setConfirmWord('');
-                  setErr(null);
-                }}
-                disabled={busy}
-              >
-                Remove
-              </button>
+              {isAdmin && (
+                <button
+                  className="btn btn-sm btn-danger"
+                  onClick={() => {
+                    setRemoving(ns);
+                    setConfirmWord('');
+                    setErr(null);
+                  }}
+                  disabled={!id || busy}
+                >
+                  Remove
+                </button>
+              )}
             </div>
           ))
         )}
@@ -142,24 +166,26 @@ export function NamespaceGrantPanel() {
           </div>
         </div>
       )}
-      <div className="grant-add">
-        <div className="field">
-          <label htmlFor="grant-new-namespace">Grant a namespace</label>
-          <input
-            id="grant-new-namespace"
-            value={draft}
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="e.g. ade-sandbox"
-            onChange={(e) => setDraft(e.target.value)}
-          />
+      {isAdmin && (
+        <div className="grant-add">
+          <div className="field">
+            <label htmlFor="grant-new-namespace">Grant a namespace</label>
+            <input
+              id="grant-new-namespace"
+              value={draft}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="e.g. ade-sandbox"
+              onChange={(e) => setDraft(e.target.value)}
+            />
+          </div>
+          <div style={{ marginTop: 'var(--s-3)', display: 'flex', justifyContent: 'flex-end' }}>
+            <button className="btn btn-sm btn-primary" onClick={grant} disabled={!draft.trim() || !id || busy}>
+              Grant namespace
+            </button>
+          </div>
         </div>
-        <div style={{ marginTop: 'var(--s-3)', display: 'flex', justifyContent: 'flex-end' }}>
-          <button className="btn btn-sm btn-primary" onClick={grant} disabled={!draft.trim() || busy}>
-            Grant namespace
-          </button>
-        </div>
-      </div>
+      )}
     </Card>
   );
 }

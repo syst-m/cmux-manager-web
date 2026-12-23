@@ -530,9 +530,12 @@ export interface User {
   /**
    * M8's grant set (§9.2): the namespaces the namespace routes bind to the
    * user. `/api/v1/me` and the user list answer the same field, so the two
-   * cannot disagree about who holds what.
+   * cannot disagree about who holds what. Nullable because Go's
+   * `Namespaces []NamespaceGrant json:"namespaces"` carries no `omitempty`:
+   * the wire answers `null` for "nothing granted", so the spec's `required`
+   * is not honoured for the empty case.
    */
-  namespaces?: string[];
+  namespaces?: string[] | null;
   lastSeenAt?: Timestamp;
 }
 export interface UserListResponse {
@@ -598,7 +601,8 @@ export interface NamespaceGrantRequest {
 }
 /** `NamespaceListResponse` — `GET /api/v1/users/{id}/namespaces`; the array is `namespaces`, not `items`. */
 export interface NamespaceListResponse {
-  namespaces: NamespaceGrant[];
+  /** Nullable: `dto.go`'s `Namespaces` carries no `omitempty`, so `null` is the empty shape. */
+  namespaces: NamespaceGrant[] | null;
   nextCursor: string | null;
   totalCount: number;
 }
