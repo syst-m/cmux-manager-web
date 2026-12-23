@@ -373,3 +373,23 @@ func TestSchemaTimeoutOutlivesPingTimeout(t *testing.T) {
 		t.Errorf("DefaultSchemaTimeout = %v, want the review's 10–30s window", DefaultSchemaTimeout)
 	}
 }
+
+// TestPostgresListBySessionTiebreak is F5's serverless assertion: the query the rotation path
+// runs must break the issued_at tie explicitly. A bare ORDER BY issued_at DESC leaves same-
+// instant renewals in planner-chosen order; the recording driver answers the read (empty is
+// enough — the text is the contract) so the query itself is what lands under assertion.
+func TestPostgresListBySessionTiebreak(t *testing.T) {
+	rec := &recorder{}
+	db := openRecordingDB(t, rec)
+	l := &PostgresLeases{cfg: Config{Now: func() time.Time { return t0 }}, db: db}
+	if _, err := l.ListBySession(context.Background(), "session-1"); err != nil {
+		t.Fatalf("ListBySession: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 1 {
+		t.Fatalf("ListBySession sent %d statements, want 1", len(calls))
+	}
+	if !strings.Contains(calls[0].query, "ORDER BY issued_at DESC, seq DESC") {
+		t.Errorf("ListBySession query lacks the seq tiebreak (F5):\n%s", calls[0].query)
+	}
+}

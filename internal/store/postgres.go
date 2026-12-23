@@ -239,10 +239,14 @@ func (l *PostgresLeases) GetByTokenHash(ctx context.Context, tokenHash string) (
 	return doc, err
 }
 
-// ListBySession returns every lease for a session, newest first.
+// ListBySession returns every lease for a session, newest first. The tiebreak is F5's: issued_at
+// alone leaves same-instant renewals in planner-chosen order — timestamptz collisions are common
+// at renewal cadences, and the order is what the rotation path reads — so seq (insertion order)
+// breaks the tie deterministically, newest insertion first, the same reading memory's stable sort
+// gives.
 func (l *PostgresLeases) ListBySession(ctx context.Context, sessionID string) ([]lease.Lease, error) {
 	rows, err := l.db.QueryContext(ctx,
-		`SELECT `+leaseCols+` FROM leases WHERE session_id = $1 ORDER BY issued_at DESC`, sessionID)
+		`SELECT `+leaseCols+` FROM leases WHERE session_id = $1 ORDER BY issued_at DESC, seq DESC`, sessionID)
 	if err != nil {
 		return nil, err
 	}
