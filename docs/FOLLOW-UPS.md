@@ -2445,6 +2445,117 @@ cross-reference.
 
 ---
 
+## 9 · WP96's post-merge review (wave 39, M7)
+
+Seven entries, all from one review, and all of them found **after** the merge they describe. WP96
+(`internal/store/postgres.go` and its test pair) merged at `d0cd1a4`; the `reviewer` pass over
+`git diff 3b20204..2cfee87` ran afterwards and returned these. That ordering is the reason this
+section exists separately rather than as rows in section 1: the entries are not citations of
+docblocks, they are a review's verdict on a diff, and the diff is already on `main`.
+
+The severity labels are the reviewer's own. The `decision-score` route the global rules prefer for
+grading was unavailable — `mcp__halogen-npu__decide` is not in the reviewer's toolset — and the
+reviewer said so rather than substituting a gateway call for a measured grade. Two of the seven are
+**major**; the other five are one-line each.
+
+| ID | Where | One line | Status |
+|---|---|---|---|
+| F80 | `internal/store/memory.go:845-852` | `MemoryTerminalSessions.List` returns the same session repeated when `namespace == ""` | **Open — assigned to WP99** |
+| F81 | `internal/store/postgres.go:705-708`, `schema.go:71` | `terminal_sessions.name` is `UNIQUE` in the DDL; `Put` handles only `ON CONFLICT (id)`, so the two drivers diverge | **Open — assigned to WP99** |
+| F82 | `internal/store/postgres.go:96`, `schema.go:20-22` | the boot-time schema apply borrows `DefaultPingTimeout`, a probe's 2s budget | **Open — assigned to WP99** |
+| F83 | `internal/api/probes.go:48-57`, `deploy/templates/30-deployment.yaml.tmpl:119-125` | `/readyz` may spend 2s pinging; the readiness probe's `timeoutSeconds` is unset, so kubelet's 1s default fires first | **Open — unassigned** |
+| F84 | `internal/store/postgres.go:243`, `schema.go:40-43` | `ListBySession` orders by `issued_at DESC` alone — the one list that breaks the `seq` tiebreak the schema states as its own rationale | **Open — assigned to WP99** |
+| F85 | `internal/store/postgres.go:69` | the DSN parse error embeds the password in the string it prints at startup | **Open — assigned to WP99** |
+| F86 | `internal/store/postgres.go:412-415`, `memory.go:332-335` | the regex beside the `::timestamptz` cast is a shape guard, not a parse guard, so one malformed row poisons every later audit read | **Open — assigned to WP99** |
+
+**Why six of the seven went to WP99 rather than to their own package.** All six live in
+`memory.go`, `postgres.go`, and `schema.go` — the three files WP99's wave-40 brief already lists as
+its own, and the three it is editing right now. A fix folded into a pass that is already in the file
+costs one commit; the same fix as its own package costs a worktree, a branch, a merge, and a second
+read of 862 lines. The seventh, **F83**, is the exception precisely because it is *not* in WP99's
+list: `internal/api/probes.go` is WP101's half of wave 40 and `30-deployment.yaml.tmpl` is the
+render triangle's, so fixing it now would put the main session inside a package an agent owns. It
+stays open and unassigned until wave 40 merges.
+
+**F80 — `MemoryTerminalSessions.List` returns the same session repeated when `namespace == ""`.**
+The inner scan that advances `i` is guarded by `namespace != ""`, so with an empty namespace `i` is
+never decremented and every slot of `out` is filled with `s.sessions[len-1]`. Two sessions in the
+store, `List(ctx, "", 0, "")` → `[term-b, term-b]` with `total == 2`; the Postgres driver returns
+`[term-b, term-a]` for the same call, pinned at `postgres_integration_test.go:300`. With one session
+it looks correct, which is the whole reason it survived. Prescribed fix: mirror
+`MemoryConfigHistory.ListRevisions` (`memory.go:464-478`) — collect `matching` by iterating in
+reverse with a `continue` filter, then `return matching[offset:end], total, nil` — which also removes
+the O(n) inner scan.
+
+**F81 — the DDL says `terminal_sessions.name` is `UNIQUE` and only one of the two drivers obeys it.**
+`Put` uses `ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name`, which cannot satisfy a `name`
+unique constraint. Renaming a session to a name another row holds: Postgres raises raw `23505` with
+no sentinel, so a handler cannot `errors.Is` it, and memory renames in place and returns nil.
+Recreating a deleted tmux session under a fresh id while the old row lives: Postgres errors, memory
+stores a second row with the same name. The same class is **latent in `users`** — `schema.go:69`
+makes `username` unique while `MemoryUsers.index` (`memory.go:584`) is keyed on id only — and it
+stops being latent the moment WP99 adds `UsersRepository.Upsert`, which is this wave's own
+deliverable. The ruling the entry records is that `schema.go:28-29` declares the DDL to be the spec
+for these record types, so the resolution is that memory must refuse the duplicate — not that the
+constraint should be dropped.
+
+**F82 — a boot path inherits a probe's budget.** `DefaultPingTimeout` is named and documented for
+`Ping`; `OpenPostgres` reuses its 2s for the schema apply, which on a cold start includes the first
+TCP+TLS+auth connect. During a cnpg switchover the connect alone exceeds 2s and the process exits
+naming the *schema* for a *connect* problem, with the pool closed behind it — so the operator reads a
+DDL error and inspects the DDL. Fix: a separate `DefaultSchemaTimeout` (10–30s).
+
+**F83 — the readiness probe is less patient than the handler it probes.** WP96's `/readyz` change
+gave the handler a 2s ping budget; `30-deployment.yaml.tmpl:119-125` sets no `timeoutSeconds`, so
+kubelet's 1s default applies. A ping taking 1–2s answers 200 *after* kubelet has already recorded a
+timeout, and after `failureThreshold: 6` at `periodSeconds: 10` the pod leaves the Service while the
+process is healthy. The second direction is worth naming: `db.PingContext` needs a connection from a
+pool capped at `DefaultPoolSize = 10`, so ten concurrent slow queries make every pod report
+`not_ready` over a perfectly healthy Postgres — readiness now measures API concurrency as well as
+store health. Fix: `timeoutSeconds: 3` on the readiness and startup probes. The nil-guard WP96 added
+is correct on its own terms (`Deps.Store` is an interface, `Memory.Ping` never derefs its receiver,
+`OpenPostgres` never returns a non-nil-nil pair, so there is no typed-nil panic), and liveness at
+`/healthz` is correctly untouched — a Postgres outage drains pods without restarting them.
+
+**F84 — `ListBySession` drops the tiebreak the schema exists to provide.** `schema.go:40-43` states
+that the `seq` columns exist so two events in the same second must not make "newest first" ambiguous,
+and four of the five list queries honour it with `ORDER BY seq DESC` (`postgres.go:371, 489, 584,
+769`). This one uses a non-unique timestamp alone, so two leases issued in the same second come back
+in a planner-dependent order. Not a pair-divergence — memory's `sort.SliceStable` over a
+map-derived slice is equally arbitrary on ties — so it is the determinism gap the DDL comment promises
+and the query does not deliver. Fix: `ORDER BY issued_at DESC, seq DESC`.
+
+**F85 — the DSN parse error prints the password.** `fmt.Errorf("store: parse postgres url %q: %w",
+truncate(cfg.URL, 64), err)` — for `postgres://cmxweb:<password>@host:5432/db` the first 64
+characters contain the whole secret, and this error is returned from `store.Open` → `buildDeps` →
+`serve` and printed at startup. The DSN comes from a Secret reference, so the log line is the leak
+path. This is the same reason wave 39's `db:` block in `10-config.yaml.tmpl` references the DSN by
+path instead of inlining it; the fix — name host and database only, or use `cc.Host`/`cc.Database`
+after `ParseConfig` — is the code-side half of §8.2's "secrets are referenced by path, never by env".
+`Ping`'s error at `postgres.go:133` is fine: pgx's connect error carries `host=`/`user=`, not the
+password.
+
+**F86 — a shape guard standing in for a parse guard.** `'^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]'` accepts
+`2026-13-45T00:00:00Z`; the `::timestamptz` cast then raises `22P02` and aborts the whole `List`,
+while memory's `matchAudit` (`memory.go:332-335`) simply skips the row. Because the column is plain
+TEXT, `Append` accepts the malformed value — so one bad insert poisons every windowed audit read
+afterwards, which is the failure mode `postgres.go:392-394` claims the guard removes. The integration
+suite only covers `At: "yesterday-ish"`, which the regex does reject. Fix: wrap the cast in a `CASE
+WHEN … THEN … ELSE FALSE END`, which guarantees the cast is evaluated only for rows that passed the
+test — unlike `AND`, whose evaluation order the docs do not fix. On PG 16+, `pg_input_is_valid("at",
+'timestamptz')` is the exact predicate.
+
+**The finding underneath the seven.** WP96 added 408 lines to `memory.go` — three whole new
+repositories — and **zero tests for them**. The entire `memory_test.go` diff touches
+`TestOpenDrivers` and the go.mod test, and `MemoryUsers`, `MemoryNamespaceGrants` and
+`MemoryTerminalSessions` have no test references anywhere outside `memory.go` itself. F80 is what
+that looks like: a bug that is invisible with one session and obvious with two, in a function nobody
+called. The reviewer's verdict was *fix-then-ship* — the merge stands, nothing here is a revert — and
+the correction it asks for is not only the seven fixes but the test pair that should have existed on
+day one.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the

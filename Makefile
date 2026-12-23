@@ -201,7 +201,7 @@ vet:
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
 ## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
 ## doc-copies-check grades manifests→docs, and lint now runs both halves)
-lint: fmt vet lint-go openapi-check sha-check licenses-check coverage-check doc-copies-check scripts-test shell-test
+lint: fmt vet lint-go openapi-check dto-check sha-check licenses-check coverage-check doc-copies-check scripts-test shell-test
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -302,6 +302,17 @@ openapi:
 ## missing operationIds. scripts/check-openapi.py; `make lint` and the CI lint job call it.
 openapi-check:
 	python3 scripts/check-openapi.py
+
+## dto-check: internal/api/dto/dto.go is GENERATED from api/openapi.yaml by
+## internal/api/dto/generate.py and must never be hand-edited — but until now nothing in
+## `make lint` ran the generator's own --check, so drift between the spec and the Go types
+## was caught only by dtoTypeTable in spec_contract_test.go, which enumerates type NAMES
+## and not their fields (docs/wiring-audit.md:84 records the gap). openapi-check grades the
+## spec; this grades the artifact the spec is compiled into — the pair is what makes the
+## contract gate whole. No `-I` on purpose: PyYAML lives in the account's user
+## site-packages and `-I` excludes it, which is a rule for downloaded files, not repo scripts.
+dto-check:
+	python3 internal/api/dto/generate.py --check
 
 ## doc-copies-check: docs/deployment.md's embedded manifest blocks are verbatim copies of
 ## the rendered deploy/plain-yaml/*.yaml. Each ```yaml block is compared **as parsed YAML**
