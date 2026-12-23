@@ -704,6 +704,56 @@ func TestMemoryUsersUpsert(t *testing.T) {
 	}
 }
 
+// ——— terminal sessions repository ———
+
+// TestMemoryTerminalSessionsListUnfiltered pins the unfiltered read the wp96 review's F1 caught:
+// the page walk guarded its namespace filter inside the loop — `for namespace != "" && …` — and an
+// empty filter short-circuits the guard before the cursor ever decrements, so every slot of the
+// page repeats the same last row. The contract is now written the way ListRevisions writes it:
+// collect the matches newest-first, then window-slice the result.
+func TestMemoryTerminalSessionsListUnfiltered(t *testing.T) {
+	m := newTestStore(t, t0)
+	terms := m.TerminalSessions()
+	ctx := context.Background()
+
+	for _, ts := range []TerminalSession{
+		{Name: "term-a", Namespace: "ns-1"},
+		{Name: "term-b", Namespace: "ns-2"},
+	} {
+		if err := terms.Put(ctx, ts); err != nil {
+			t.Fatalf("Put(%s): %v", ts.Name, err)
+		}
+	}
+
+	page, total, err := terms.List(ctx, "", 0, "")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if total != 2 {
+		t.Fatalf("List total = %d, want 2", total)
+	}
+	if len(page) != 2 || page[0].Name != "term-b" || page[1].Name != "term-a" {
+		names := make([]string, len(page))
+		for i, s := range page {
+			names[i] = s.Name
+		}
+		t.Errorf("unfiltered page = [%s], want [term-b term-a] — F1's repeat lands here", strings.Join(names, " "))
+	}
+
+	// The same read paged: the two pages must be disjoint.
+	first, _, _ := terms.List(ctx, "", 1, "")
+	second, _, _ := terms.List(ctx, "", 1, "1")
+	if len(first) != 1 || len(second) != 1 || first[0].Name == second[0].Name {
+		t.Errorf("paged unfiltered read = [%s], [%s], want two distinct sessions", first[0].Name, second[0].Name)
+	}
+
+	// The filtered read is the contract it always claimed to be.
+	only, totalOnly, _ := terms.List(ctx, "ns-1", 0, "")
+	if totalOnly != 1 || len(only) != 1 || only[0].Name != "term-a" {
+		t.Errorf("List(ns-1) = %+v (total %d), want only term-a", only, totalOnly)
+	}
+}
+
 // ——— shared helpers ———
 
 func TestStoreNewIDShape(t *testing.T) {

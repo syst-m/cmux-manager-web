@@ -878,6 +878,13 @@ func (s *MemoryTerminalSessions) Get(_ context.Context, id string) (TerminalSess
 
 // List returns a page of sessions newest-first, filtered by namespace when non-empty, plus the
 // total matching the filter.
+//
+// The collect-then-window shape is the one MemoryConfigHistory.ListRevisions carries, and it is
+// deliberate: the previous implementation walked one cursor down and guarded the namespace skip
+// inside the loop, so an empty filter — which short-circuits the guard — never decremented the
+// cursor and every slot of the page repeated the same row (the wp96 review's F1, pinned by
+// TestMemoryTerminalSessionsListUnfiltered). Collecting the matches first makes the unfiltered
+// read and the filtered read the same walk.
 func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit int, cursor string) ([]TerminalSession, int, error) {
 	n, offset, err := page(limit, cursor)
 	if err != nil {
@@ -885,14 +892,14 @@ func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	// Count the matches first, then allocate the result at the page window's size — the F-08
-	// shape MemoryAudit.List uses: never allocate at len(s.sessions).
-	total := 0
-	for i := range s.sessions {
-		if namespace == "" || s.sessions[i].Namespace == namespace {
-			total++
+	var matching []TerminalSession
+	for i := len(s.sessions) - 1; i >= 0; i-- {
+		if namespace != "" && s.sessions[i].Namespace != namespace {
+			continue
 		}
+		matching = append(matching, s.sessions[i])
 	}
+	total := len(matching)
 	if offset >= total {
 		return []TerminalSession{}, total, nil
 	}
@@ -900,15 +907,7 @@ func (s *MemoryTerminalSessions) List(_ context.Context, namespace string, limit
 	if end > total {
 		end = total
 	}
-	out := make([]TerminalSession, end-offset)
-	i := len(s.sessions) - 1
-	for k := end - offset; k > 0; k-- {
-		for namespace != "" && s.sessions[i].Namespace != namespace {
-			i--
-		}
-		out[(end-offset)-k] = s.sessions[i]
-	}
-	return out, total, nil
+	return matching[offset:end], total, nil
 }
 
 // Delete removes a row; a missing one is ErrNotFound.
