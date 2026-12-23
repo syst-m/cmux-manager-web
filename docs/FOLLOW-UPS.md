@@ -1479,8 +1479,22 @@ the prose and the artefact the prose describes — the pair F1, F2 and F8 were f
 
 ### F78 — `make lint` runs exactly one script's test suite, so a green lint says nothing about the other shell scripts
 
-**Status: Open**, filed by the reviewer of WP94's branch (2026-12-23) while reviewing the F77 fix —
-found while reviewing a diff, which is where the register's entries keep coming from lately.
+**Status: Closed**, filed by the reviewer of WP94's branch (2026-12-23) while reviewing the F77 fix —
+found while reviewing a diff, which is where the register's entries keep coming from lately. Closed
+by WP98 on branch `wp98-scripts-tests`.
+
+Closed on: the sibling `shell-test:` target the fix shape allowed — joined to the `lint:` umbrella
+and the `.PHONY` list the way `scripts-test:` is in both — running the new
+`scripts/test_kaniko_build.sh`: `bash -n` over every `scripts/*.sh`, plus the stub-kubectl harness
+the shape named. Empty and whitespace-only `NODE` → exit 1 with the `FAIL:` line on stderr;
+derived and explicit `NODE` → exit 0 with `nodeName: <node>` in the manifest the stub teed off its
+stdin. The stub scans all its arguments (the real invocations lead with `-n ade-sandbox`, so `$1`
+is `-n`) and self-tests both that and the stdin tee, so the suite cannot pass the way the earlier
+`$1`-only stub passed every guard case by coincidence. Mutation-verified in both directions: the
+guard removed from a copy of the script → the two guard cases fail (exit 0, no FAIL line); the
+historical `$1`-only stub restored → the guard cases pass *by coincidence again* and the
+derived-NODE case plus the three stub self-tests fail. `make -s lint` exit 0, its output showing
+the suite's 10 `ok` lines alongside the gen-licenses suite.
 
 `Makefile:265`'s `scripts-test:` is one line: `python3 scripts/test_gen_licenses.py`. It is the
 test suite for `scripts/gen-licenses.py` alone — WP92 added it as F70's residue (b), and its
@@ -1506,10 +1520,19 @@ other five scripts, which is why this is a package and not a two-line edit.
 
 ### F79 — `push-local` still gives no diagnostics for a *wrong* node, which is the symptom F77's title names
 
-**Status: Open**, filed by the reviewer of WP94's branch (2026-12-23). Deliberately not folded
+**Status: Closed**, filed by the reviewer of WP94's branch (2026-12-23). Deliberately not folded
 into the fix it came from: verifying it needs a *failing* `kubectl wait`, which cannot be staged
 without a real 15-minute build, and an unverified line does not belong in a branch that has just
-been reviewed.
+been reviewed. Closed by WP98 on branch `wp98-scripts-tests`, the next Makefile package.
+
+Closed on: the prescribed block is in `push-local`, braces and all (`|| { …; exit 1; }`, since
+`set -eu` would otherwise exit on the bare failing `wait`), and `make -n push-local` renders it.
+Verified without a real build — a stub `kubectl` on `PATH` that exits 1 for `wait` and prints
+known lines for `get events`, with `apply` swallowed so `kaniko-job` never touches the cluster:
+`make push-local` against it prints the `FailedAttachVolume` lines (including a planted
+marker line) and dies through the recipe at `Makefile` `Error 1`, exit 1 instead of 900 seconds
+of silence. The stub's `wait`/`get events` behavior is also covered by the `shell-test:` suite's
+self-test cases, so the F79 diagnostic path stays graded.
 
 F77's fix cures the **empty**-derivation case in about a second. A *wrong non-empty* node — an
 operator passing `NODE=um760-1` today, or a future `$(shell)` that resolves to a node the PVC is
