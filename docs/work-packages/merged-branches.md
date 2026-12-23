@@ -87,6 +87,8 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp100-rbac-clusterrole` | `1f34a26` | `c85c409` |
 | `wp99-tenancy-core` | `8e4c427` | `5f4b98a` |
 | `wp101-api-tenancy` | `5ec562c` | `3e7d67d` |
+| `wp102-web-tenancy` | `ce12e59` | `75228e1` |
+| `wp105-exec-hub` | `f2c09bf` | `81cd845` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

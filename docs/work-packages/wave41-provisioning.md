@@ -38,8 +38,8 @@ assign numbers by counting; the wave file and the README row are the only source
 | Package | Branch | Base | State | Tip |
 |---|---|---|---|---|
 | WP104 — M9 cluster core | `wp104-provision-core` | `main` @ `1acd332` | **in flight** — launched in message 1 | — |
-| WP105 — M10 the exec hub | `wp105-exec-hub` | `main` @ `1acd332` | **in flight** — launched in message 1 | — |
-| WP106 — the API surface | `wp106-provisioning-api` | after WP101 + WP105 merge | **unblocked by WP101's merge at `3e7d67d`**; still waits on WP105 so its `api.md` prose describes merged code (C7) | — |
+| WP105 — M10 the exec hub | `wp105-exec-hub` | `main` @ `1acd332` | **merged `81cd845`** (tip `f2c09bf`) — four files, +821/−110, two commits (implementation, then fixture hygiene: hold-gate release + hub drain under `t.Cleanup`, without which a `t.Fatalf` left a zombie session in the global hub answering later resolves). `pid` is the `ts_` row id, the argv is `tmux -L cmux-<appuser> new-session -A -s <name>` with `history-limit 20000` set via a `-f` config guarded on `[ -r ]`, and the limit counts sessions, not sockets. Verified on the branch and re-verified on the merged tree: build 0, api+dto suites 0, `make -s lint` exit 0 `0 issues.`. All four spec mutations run, each compiled, each failing the named test |
+| WP106 — the API surface | `wp106-provisioning-api` | after WP101 + WP105 merge | **unblocked by WP105's merge at `81cd845`**; waits only on `wp101-review-fixes` now — the review follow-up branch touches `api/openapi.yaml`, `docs/api.md`, `internal/api/{users,login,sessions}.go` and both store files, all four of which WP106 must also edit | — |
 | WP107 — the web half | `wp107-web-m9m10` | after WP102 + WP106 merge | blocked on WP102, WP106 | — |
 | WP108 — the two journeys | `wp108-e2e-provision-terminal` | after WP103 + WP107 merge | blocked on WP103, WP107 | — |
 
