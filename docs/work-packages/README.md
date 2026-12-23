@@ -1670,3 +1670,31 @@ session that made it.
 | **`client_secret_file` is dead config** | `cmd/cmxweb/config.go:95-96` declares `client_secret_file` and `client_secret_env`, `deploy/templates/10-config.yaml.tmpl` carries them, the Deployment mounts `/etc/cmxweb/auth/oidc-client-secret`, and **nothing consumes either key** — `grep -rn ClientSecret internal/auth/*.go` returns nothing, because `auth.OIDCConfig` has no such field. The manifest has been mounting a credential into a pod that never reads it. Found while answering the freeidp session's confidential-vs-public question, and it is the reason that question had to be settled before the freeidp row is written: the row's shape depends on whether we send a secret at all, and the code currently answers "no" while the manifest answers "yes". |
 | **Audit rows on subject-less requests write a `via` the schema forbids** | Two reports, one root cause. WP31 found it from the spec side: `AuditActor.via` is `enum: [oidc, local, token]`, and `actorFrom` (`internal/api/leases.go:203-206`) returns `("", "")` whenever `auth.SubjectFrom(req)` is not ok — so a write on an open route produces `via: ""`, a value the declared enum has no member for. The e2e pass found the same defect from the Go side earlier and it was still open: login audit events carry `"actor": {}`, because the router-level `auditWrite` builds the row off the *request* while the subject of a login is only known from the login's *outcome*. The two are one bug — audit rows are written where the request is, and on these routes the subject isn't on the request yet. Fix direction for wave 12, not applied now because `leases.go` and `audit.go` are both WP28's this wave and editing under a running agent produces a merge neither of us understands: the handler that resolves a subject must hand it to the audit write rather than have the router re-derive it, and the enum needs a member for genuinely anonymous requests. Recorded here rather than only in WP31's report so it survives the wave. |
 | **`/ws/*` is real in code and unreachable through the router, and the fix is not WP29's to make** | WP29 shipped the three §13 sockets and reported the route as unreachable through `Router`; the claim is correct and the mechanism is worth recording precisely, because my first pass at it was wrong. `instrumentRoute` (`internal/api/middleware.go:172`) wraps **every** registered route (`router.go:210` applies it unconditionally, not per-method) in `responseRecorder`, which embeds `http.ResponseWriter` and defines `WriteHeader`/`Write`/`Flush` — and embedding `http.ResponseWriter` does **not** supply `Hijack()`, because `Hijack` is a separate interface, not part of `ResponseWriter`. Gorilla v1.5.4 calls `http.NewResponseController(w).Hijack()` (`server.go:175`); the controller walks the chain via `Unwrap() http.ResponseWriter`, `responseRecorder` has none, so the walk ends at `http.ErrNotSupported` and the handler returns 500 `websocket: hijack: …`. (There is no `ErrUpgradeNotHijacker` in this gorilla version at all — that constant is from an older API and was the name I had been carrying.) The fix is one method, `func (rr *responseRecorder) Unwrap() http.ResponseWriter { return rr.ResponseWriter }`, which makes the controller see through the recorder to the real writer. It is **not** WP29's to add — `middleware.go` is WP28's file this wave, and patching it under a running agent is what the ownership rule forbids — so it queues as the first item of wave 12. The tests miss it because `ws_test.go`'s fixture invokes `router.handleWSExec` directly and never traverses the chain, which is the general shape worth remembering: **a handler-level test suite on a middleware-wrapped router proves the handler, not that the router can reach it.** |
+
+## Wave 40 packages
+
+Milestone M8 — tenancy: users, namespace grants, and the server-side scope. Spec:
+[`wave40-tenancy.md`](wave40-tenancy.md).
+
+| Package | Branch | Owns | State |
+|---|---|---|---|
+| **WP99** | — | `internal/store/` (`store.go`, `memory.go`, `postgres.go`, `schema.go`, `memory_test.go`, `postgres_test.go`, `postgres_integration_test.go`), `internal/auth/` (`auth.go`, `auth_test.go`, `local.go`, `oidc.go`), `cmd/cmxweb/main.go` | not launched |
+| **WP100** | — | `deploy/templates/00-rbac.yaml.tmpl`, `deploy/plain-yaml/00-rbac.yaml`, `docs/deployment.md` §6.2 | not launched |
+| **WP101** | — | `internal/api/` (`users.go`, `sessions.go`, `login.go`, `router.go`, `users_test.go`, `sessions_test.go`), `api/openapi.yaml`, `internal/api/dto/dto.go` + `spec_contract_test.go`, `docs/api.md` | blocked on WP99 |
+| **WP102** | — | `web/src/api/` (all four files), `web/src/state/app.ts`, `web/src/pages/Settings.tsx`, new `web/src/components/NamespaceGrantPanel.tsx` + its test, `web/src/test/fixtures.ts` | blocked on WP101 |
+| **WP103** | — | new `e2e/journeys/17-tenancy.spec.ts`, `e2e/lib/session.ts`, `e2e/lib/fixtures.ts`, `e2e/fixtures/kube.json`, `e2e/COVERAGE.md` | blocked on WP101 + WP102 |
+
+The plan came from the planner and every one of its factual claims was re-checked
+against the tree before the spec was written — eleven claims, eleven confirmed. The
+one worth naming is C2: `namespace_grants` carries `UNIQUE (namespace, sub)` and no
+other index, so its implicit index is namespace-leading and the query M8 makes on
+**every authenticated request** (`WHERE sub = $1`) cannot use it. A plan that missed
+that would add a per-request sequential scan to the Postgres driver and nobody would
+notice until the table had rows in it.
+
+Two structural notes. **`internal/auth/session.go` is owned by nobody this wave** —
+`SessionStore.Issue` snapshots the `Subject`, so resolving grants at login would let a
+revoked grant stay live until the session expires; grants resolve per request instead,
+and the file that does the snapshotting deliberately takes no change. And **WP101
+reverts only together with WP99**: removing `Users().Upsert` breaks WP101's compile, so
+the rollback order is not the build order.
