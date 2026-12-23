@@ -2668,6 +2668,132 @@ projection from the single read; the error policy for the bulk read is decided w
 
 ---
 
+### F89 — the seeded user row carries a minted id, so the user route family 404s on it
+
+`cmd/cmxweb/main.go`'s local-user seeding built `store.User{…}` without `ID`, so `MemoryUsers.Upsert`
+minted `u_<8hex>` for every Secret-seeded account — while the comment above the literal claimed "the
+ids resolve from the usernames so a row keeps its identity across restarts." Consequences in any real
+deployment: `GET /api/v1/me` says `"alice"`, `GET /api/v1/users` says `"u_1a2b3c4d"` for the same
+account; `GET /api/v1/users/u_1a2b3c4d/tokens` returns `[]` because token owners are usernames; and
+`PUT /api/v1/users/alice/role` 404s, because `userByID`'s lowercase retry is skipped when the
+username is already lowercase. The suite could not see it: `internal/api/users_test.go` pins the
+fixture's row id and sub to the username, so the two id shapes never diverge under test.
+
+> **Pointed at by** `cmd/cmxweb/main.go:299` — the reviewer's finding A of 7, *blocker*, on the
+> WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `6fb776a`: the
+literal sets `ID: u.Username`, which is what its own comment always claimed and what both
+`handleMe` and every `internal/api` fixture assume. The fix was deliberately not made in
+`userByID`, which would have left `handleMe.id` and `handleUsers[].id` disagreeing. Verified on
+the merged tree and mutation-tested by the orchestrator: dropping the `ID` field fails exactly
+`TestSeededRowsCarryTheUsernameAsTheirID`.
+
+---
+
+### F90 — `seedUser` reverts `handleUserRole`'s write on the target's next login
+
+`login.go`'s `seedUser` built the row with `Role: store.Role(sub.Role)` — the claim-derived role for
+OIDC, the Secret-declared role for local — and the preserve block copied `DisplayName`, `Email`,
+`PasswordHash` and the `Source`→`both` promotion, but not `Role`. An admin demotion via
+`PUT /api/v1/users/{id}/role` was therefore silently undone the next time that user logged in,
+contradicting the contract the same diff edited: `docs/api.md`'s "freeidp group claims … propose a
+default; the stored role overrides."
+
+> **Pointed at by** `internal/api/login.go:237` — the reviewer's finding B of 7, *major*, on the
+> WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `2eb32c5`: the
+preserve block carries `existing.Role` into `row.Role` when a row exists, so the claim is a default
+only at a first-ever login. The test demotes via `PUT /users/{id}/role`, logs the user in again,
+and asserts the demotion holds.
+
+---
+
+### F91 — `seedUser`'s preserve block misses `u_xxx`-keyed rows, and the OIDC login blanks the local hash
+
+The preserve block resolved the row with `st.Users().Get(ctx, sub.ID)`, which only finds a row whose
+id *is* the subject id. With F89's minted ids the seeded row is keyed `u_xxx` with `Sub` empty, so
+the block was skipped for every local login and for every OIDC login over a Secret-seeded account.
+For the OIDC case the damage compounds: `source` is `"oidc"` so the local branch does not run,
+`row.PasswordHash` stays empty, and the `Upsert` collision retry then writes `""` over the stored
+bcrypt hash — an account's OIDC login erases its local password. The `"both"` merge `docs/api.md`
+advertises was unreachable on that path, and the `row.Source != "both"` guard was dead.
+
+> **Pointed at by** `internal/api/login.go:251` — the reviewer's finding C of 7, *major*, on the
+> WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `6ae66ce`: the
+row is resolved by both keys before it is built, and `Source`/`PasswordHash`/`Role` seed from it.
+F89 and this entry are the same defect seen from two files — A makes the lookup work, C makes the
+merge correct; both landed. The test keeps a local-seeded account's `PasswordHash` across an OIDC
+login and asserts `source: "both"`.
+
+---
+
+### F92 — `?namespace=` on the sessions list is documented, absent from the spec, and inert for admins
+
+`docs/api.md` added the `namespace` query parameter to §4.1's Params line, but `api/openapi.yaml`'s
+`listSessions` parameter list carries no such component — the prose declared a parameter the spec did
+not, and the spec is the authoritative copy the DTO is generated from. In code the 403 check and the
+pod filter both sat inside `if scope != nil`, and `sessionScope` returns `nil` for admins, so an
+admin passing `?namespace=ade-sandbox` received pods from every namespace while the documented
+reading says one.
+
+> **Pointed at by** `internal/api/sessions.go:90-111` with `api/openapi.yaml:490-495` — the
+> reviewer's finding D of 7, *major*, on the WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `ba98732`:
+declared as a component on `listSessions`, `dto.go` regenerated, and the filter applied when `scope`
+is nil too, so the parameter means one thing for admins and members alike.
+
+---
+
+### F93 — the grant PUT writes the untrimmed namespace, and swallows the re-assert read error
+
+`handleUserNamespacePut` validated `strings.TrimSpace(body.Namespace)` but wrote the raw
+`body.Namespace`, so `{"namespace": " cmux-u-bob "}` granted a namespace with the spaces intact —
+the validated value and the written value were different strings. And the held-grant lookup's
+`if existing, err := …; err == nil` swallowed the error: a transient `ListForSub` failure left
+`grantedAt` zero and `Put` stamped a fresh clock — the exact rewrite `docs/api.md`'s "a re-assert
+preserves the original `grantedAt`" promises will not happen. The sibling DELETE propagated the same
+error via `WriteAuthError`, so the two write routes of the family disagreed.
+
+> **Pointed at by** `internal/api/users.go:319` and `:327` — the reviewer's finding E of 7,
+> *minor*, on the WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `1fdfd38`:
+normalised once into `ns`, used for check and write, and the read error propagates the way the
+DELETE's does. Mutation-tested by the orchestrator: writing `body.Namespace` untrimmed again fails
+exactly `TestUserNamespacePutTrimsTheNamespace`.
+
+---
+
+### F94 — `seedUser` ran above the `Sessions == nil` guard: a 501 login still wrote
+
+At both mint paths the seeding call sat above `if r.deps.Auth.Sessions == nil { notImplemented;
+return }`. A deployment with `Store` configured and `Sessions` unset answered 501 — and still upserted
+the user row and wrote the grant: a mutation from a request that reported "not implemented".
+
+> **Pointed at by** `internal/api/login.go:94` and `:148` — the reviewer's finding G of 7, *minor*,
+> on the WP101 review pass over `1acd332..3e7d67d`.
+
+**Status: Closed**, by `ded1e5a` (main) — fixed on `wp101-review-fixes` as commit `e18c99c`: the
+call sits below the guard at both mints. Mutation-tested by the orchestrator: moving it back above
+the guard fails exactly `TestFiftyOneLoginWritesNothing`.
+
+> **The review pass as a set.** Seven findings — one *blocker*, three *major*, three *minor* — and
+> the seventh was split into **F87** and **F88** when the fix pass filed it rather than fixed it.
+> All seven merged together in `ded1e5a`, six commits on `wp101-review-fixes`, one per finding —
+> the pattern WP99 used for WP96's. What none of the gates caught: build, suites, lint, and the
+> package's own mutations were all green on `3e7d67d` before the review began. The suite could not
+> see F89 because it pins the fixture's id shapes; could not see F90/F91 because `seedUser` had
+> gained its tests one wave late; could not see F92 because the spec gate grades `dto.go` against
+> `openapi.yaml`, never `api.md` against either. The register's third review-derived pass in six
+> waves.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
