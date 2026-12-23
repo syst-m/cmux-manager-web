@@ -420,6 +420,67 @@ func (c *Client) EnsureNamespace(ctx context.Context, namespace string) (*Machin
 	return result, nil
 }
 
+// DestroyMachine is ApplyMachine's inverse: the teardown POST /api/v1/sessions/{id} calls through
+// the API side's seam. The StatefulSet goes with background propagation — the API server
+// cascades its pods, and the tmux sessions inside them die with the pod (D5's persistence is a
+// promise to a live machine). The two Services the templates name (<name> and <name>-headless) go
+// by name, and the claim template's PVCs go by prefix — both templates' volumeClaimTemplate is
+// data, so the bound claims are <name>-data-<ordinal>, and the prefix covers any replica count.
+//
+// Every delete tolerates NotFound: a retried teardown converges the way an apply does, and the
+// "granted but absent" half of the world needs no cluster read to decide either direction.
+func (c *Client) DestroyMachine(ctx context.Context, namespace, name string) (*MachineResult, error) {
+	if strings.TrimSpace(namespace) == "" {
+		return nil, fmt.Errorf("kube: DestroyMachine: the namespace is required")
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, fmt.Errorf("kube: DestroyMachine: the machine name is required")
+	}
+
+	result := &MachineResult{Name: name, Namespace: namespace}
+	background := metav1.DeletionPropagation("background")
+
+	err := c.clientset.AppsV1().StatefulSets(namespace).Delete(ctx, name, metav1.DeleteOptions{
+		PropagationPolicy: &background,
+	})
+	switch {
+	case err == nil:
+		result.Applied = append(result.Applied, "StatefulSet/"+name)
+	case !apierrors.IsNotFound(err):
+		return nil, fmt.Errorf("kube: destroy machine %q: statefulset: %w", name, err)
+	}
+
+	for _, svc := range []string{name, name + "-headless"} {
+		err := c.clientset.CoreV1().Services(namespace).Delete(ctx, svc, metav1.DeleteOptions{})
+		switch {
+		case err == nil:
+			result.Applied = append(result.Applied, "Service/"+svc)
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("kube: destroy machine %q: service %s: %w", name, svc, err)
+		}
+	}
+
+	claims, err := c.clientset.CoreV1().PersistentVolumeClaims(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("kube: destroy machine %q: list claims: %w", name, err)
+	}
+	for _, claim := range claims.Items {
+		if !strings.HasPrefix(claim.Name, name+"-data-") {
+			continue
+		}
+		err := c.clientset.CoreV1().PersistentVolumeClaims(namespace).Delete(ctx, claim.Name, metav1.DeleteOptions{})
+		switch {
+		case err == nil:
+			result.Applied = append(result.Applied, "PersistentVolumeClaim/"+claim.Name)
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("kube: destroy machine %q: claim %s: %w", name, claim.Name, err)
+		}
+	}
+
+	sort.Strings(result.Applied)
+	return result, nil
+}
+
 // mustTemplates is Templates() for the call sites that cannot fail — the embed is compiled in, so
 // the fs.Sub error is a programming error, and the one it would be is named here.
 func mustTemplates() fs.FS {

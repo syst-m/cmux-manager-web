@@ -5,9 +5,9 @@
 // M2's bar for this package is the contract's: "Handlers may return `not implemented` bodies, but the
 // routes must all exist and match api/openapi.yaml's paths." (The quote carried the count "45" —
 // WP6's number, still true when WP6 wrote it; it was stale from WP8's /me onward and read as a live
-// claim by WP40. The count itself now lives in openapi.yaml's header: 52 paths carrying 55
-// operations, over 54 unique mux patterns — :revoke and :rotate collapse into one pattern each, and
-// the three M8 tenancy routes WP101 added (index rows 41–43) are three of each.)
+// claim by WP40. The count itself now lives in openapi.yaml's header: 54 paths carrying 61
+// operations, over 60 unique mux patterns — :revoke and :rotate collapse into one pattern each, and
+// the M9/M10 routes WP106 added (index rows 44–49) are six of each.)
 // So every route is registered and
 // reachable today, the ones whose data already exists (probes, version, the OpenAPI bytes, the SPA,
 // /metrics, the Prometheus proxy, the session list and detail, leases, config history, audit, users)
@@ -26,6 +26,8 @@
 //	metrics.go     /metrics — the Prometheus exposition
 //	login.go       /login, /login/callback, /api/v1/login/local
 //	sessions.go    the 17 session paths (api.md §4)
+//	provision.go   POST/DELETE /sessions/{id} — the M9 provisioning pair (WP106)
+//	terminals.go   the /api/v1/terminals/* index — M10's reader of the ts_ rows (WP106)
 //	config.go      the namespace config surface (api.md §4.9-4.11)
 //	leases.go      the v1.1 lease endpoints (api.md §8.2)
 //	users.go       users and API tokens (api.md §9), and §2.7's whoami
@@ -300,6 +302,9 @@ func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 		// The spec's …/secrets/{key}:reveal registers as …/secrets/{key}: Go's pattern grammar cannot
 		// attach a suffix to a wildcard, so the verb lives in the captured value (auth.MuxPattern).
 		"POST /api/v1/sessions/{id}/secrets/{key}": r.handleSessionSecretReveal,
+		// provision.go — M9's pair on the bare session path (index rows 44–45).
+		"POST /api/v1/sessions/{id}":   r.handleSessionCreate,
+		"DELETE /api/v1/sessions/{id}": r.handleSessionDelete,
 
 		// config.go — api.md §4.9-§4.11's namespace config surface
 		"GET /api/v1/config/env":                  r.handleConfigEnv,
@@ -329,6 +334,13 @@ func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 		"GET /api/v1/users/{id}/namespaces":                r.handleUserNamespaces,
 		"POST /api/v1/users/{id}/namespaces":               r.handleUserNamespacePut,
 		"DELETE /api/v1/users/{id}/namespaces/{namespace}": r.handleUserNamespaceDelete,
+
+		// terminals.go — D6's terminal index (M10, index rows 46–49): the ts_ rows the exec hub
+		// mints, read back through the family C5 places in this milestone.
+		"POST /api/v1/terminals":        r.handleTerminalsCreate,
+		"GET /api/v1/terminals":         r.handleTerminalsList,
+		"GET /api/v1/terminals/{id}":    r.handleTerminalGet,
+		"DELETE /api/v1/terminals/{id}": r.handleTerminalDelete,
 
 		// audit.go — api.md §10 (v1.1)
 		"GET /api/v1/audit": r.handleAudit,

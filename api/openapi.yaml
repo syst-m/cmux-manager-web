@@ -19,7 +19,11 @@
 #   §3    x-index-row: the row number in the §3 endpoint index table.
 #   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
 #
-# Counts, re-derived by WP101 after it added the three M8 tenancy routes
+# Counts, re-derived by WP106 after it added the M9 provisioning pair
+# (POST/DELETE /api/v1/sessions/{id}) and M10's four-row terminal family
+# (GET/POST /api/v1/terminals, GET/DELETE /api/v1/terminals/{id}, index rows
+# 44–49): 54 paths carrying 61 operations over 60 unique mux patterns.
+# WP101 re-derived them before WP106, after it added the three M8 tenancy routes
 # (GET/POST /api/v1/users/{id}/namespaces and DELETE …/namespaces/{namespace},
 # index rows 41–43, §9.2): 52 paths carrying 55 operations. WP61 re-derived them
 # before it, after adding POST /api/v1/logout (index row 40, §2.8 — the logout
@@ -27,10 +31,11 @@
 # it declared the three routes auth.Default()'s table carried and this file did
 # not (/, /assets/*, /api/openapi.yaml). Note the three counts this file has been
 # quoted with — path (unique keys under `paths:`: 46 before WP40, 49 after WP40,
-# 50 after WP61, 52 after WP101), operation (method entries: 48 before WP40, 51
-# after WP40, 52 after WP61, 55 after WP101), and route pattern (what the mux
-# registers: 50 through WP40, 51 after WP61's single-verb path, 54 after WP101 —
-# :revoke and :rotate collapse into one pattern). The "45 paths" comment
+# 50 after WP61, 52 after WP101, 54 after WP106), operation (method entries: 48
+# before WP40, 51 after WP40, 52 after WP61, 55 after WP101, 61 after WP106),
+# and route pattern (what the mux registers: 50 through WP40, 51 after WP61's
+# single-verb path, 54 after WP101, 60 after WP106 — :revoke and :rotate
+# collapse into one pattern). The "45 paths" comment
 # internal/api/router.go carried was WP6's count, still true when WP6 wrote it —
 # stale from WP8's /me onward, and quoted after the table had grown to 51 rows.
 openapi: 3.1.0
@@ -541,6 +546,83 @@ paths:
         "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    # ── M9 provisioning (index rows 44–45, WP106) — POST and DELETE on the ──
+    # bare session path: the first create/delete *of a machine* (C3), the
+    # append convention leaving the get row's number where it was.
+
+    post:
+      operationId: provisionSession
+      summary: Provision a machine.
+      description: >-
+        §4 / M9. Renders the machine bundle (StatefulSet + Services) from the
+        named D8 template into the target namespace — which a member's grant
+        set must carry — and creates the namespace when it is granted but
+        absent. Confirmation is not required: provisioning is not
+        delete-adjacent (OQ-3's flagged set stays scale and host-key
+        regeneration), so a bare POST executes; ?dryRun=true answers the plan.
+      x-index-row: 44
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MachineCreateRequest"}
+      responses:
+        "201":
+          description: The provisioned session.
+          headers:
+            RequestID: {$ref: "#/components/headers/RequestID"}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/SessionActionResult"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "400": {description: invalid_request (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details, or a namespace outside the caller's grant set (M9)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: conflict — a session of that name already exists in the caller's scope (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+    delete:
+      operationId: deleteSession
+      summary: Tear a machine down.
+      description: >-
+        §4 / M9. The confirm-gated teardown: delete-adjacent like scale and
+        host-key regeneration (OQ-3), so a bare DELETE answers 428
+        dry_run_required until the replay carries ?confirm=true. The
+        StatefulSet, its Services and the workspace PVC go — the tmux sessions
+        die with the pod.
+      x-index-row: 45
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "204": {description: Deleted.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required — the plan rides in details.plan (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
 
@@ -2056,6 +2138,140 @@ paths:
         "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
 
+  # ── terminals (index rows 46–49, WP106) — D6's /api/v1/terminals/* ─────────
+  #
+  # The ts_ rows store.TerminalSessions() has held since M7 with no reader —
+  # the exec hub (WP105) made it the first by minting a row per exec session,
+  # and this family is the surface those rows were built for (C5). Appended
+  # after the namespaces rows on the same WP8/WP61/WP101 convention: appending
+  # does not renumber §3's index or the x-index-row back-pointers. Group app,
+  # role member: exec is write-equivalent (§13.3's own row), and the family
+  # reads and writes the index the terminals live on.
+
+  /api/v1/terminals:
+    get:
+      operationId: listTerminals
+      summary: List terminal sessions.
+      description: >-
+        §14 / M10. The terminal index, page by page. ?namespace= narrows it
+        and carries the list's 403 rule for a member: a value outside their
+        grant set is 403. A member's rows are those of their granted
+        namespaces.
+      x-index-row: 47
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Terminals]
+      parameters:
+        - $ref: "#/components/parameters/Namespace"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: The terminal index.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TerminalSessionList"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    post:
+      operationId: createTerminal
+      summary: Register a terminal session.
+      description: >-
+        §14 / M10. Registers a named terminal on a machine. The machine is
+        required; the tmux session name and the namespace derive when absent
+        — the name from the minted row id, the namespace from the machine's
+        pod in the informer cache. The target namespace must be one a member's
+        grant set carries.
+      x-index-row: 46
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Terminals]
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TerminalSessionRequest"}
+      responses:
+        "201":
+          description: The registered terminal.
+          headers:
+            RequestID: {$ref: "#/components/headers/RequestID"}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/TerminalSession"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "400": {description: invalid_request (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details, or a namespace outside the caller's grant set (M10)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: conflict — the terminal name already exists; names are the ts_ table's UNIQUE column (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/terminals/{id}:
+    get:
+      operationId: getTerminal
+      summary: One terminal session.
+      description: >-
+        §14 / M10. One row by id. The by-id denial follows the session spine's
+        rule: 404 for a missing row and 404 for a member whose grant set does
+        not name its namespace.
+      x-index-row: 48
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Terminals]
+      parameters:
+        - $ref: "#/components/parameters/TerminalID"
+      responses:
+        "200":
+          description: The terminal session.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TerminalSession"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: terminal_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    delete:
+      operationId: deleteTerminal
+      summary: Kill a terminal session and remove its row.
+      description: >-
+        §14 / M10. The teardown, in the order that keeps the index honest: the
+        tmux session is killed on the machine (`tmux -L <socket>
+        kill-session -t <name>`) and only then is the row removed — a row
+        without a session and a session without a row are both lies.
+      x-index-row: 49
+      x-auth-group: app
+      x-role: member
+      x-version: v1
+      tags: [Terminals]
+      parameters:
+        - $ref: "#/components/parameters/TerminalID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "204": {description: Deleted.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: terminal_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
 # --- Components ------------------------------------------------------------------
 
 components:
@@ -2120,6 +2336,7 @@ components:
     LeaseID: {name: leaseId, in: path, required: true, schema: {type: string}, description: Lease id (lease_…).}
     TokenID: {name: tokenId, in: path, required: true, schema: {type: string}}
     NamespacePath: {name: namespace, in: path, required: true, schema: {type: string}, description: Namespace name (e.g. cmux-u-alice).}
+    TerminalID: {name: id, in: path, required: true, schema: {type: string}, description: Terminal session id (ts_…).}
 
     # §1.4 pagination — reusable, on every list endpoint
     Limit:
@@ -3123,7 +3340,14 @@ components:
           required: [type, pid, startedAt]
           properties:
             type: {type: string, const: exec}
-            pid: {type: string}
+            pid:
+              type: string
+              description: >-
+                The id of the terminal session — the id of its
+                store.TerminalSessions() row. Stable for the session's whole
+                life: M10 (WP105, 81cd845) ended the per-socket mint, so the
+                same pid rides every attach across every reconnect, and it is
+                the id /api/v1/terminals/{id} addresses.
             startedAt: {$ref: "#/components/schemas/Timestamp"}
     WsResizeFrame:
       description: Client control frame — terminal window change, no in-band escape sequences.
@@ -3143,6 +3367,56 @@ components:
           properties:
             type: {type: string, const: exit}
             exitCode: {type: integer}
+
+    # — M9/M10: provisioning and the terminal index (WP106) —
+
+    MachineCreateRequest:
+      type: object
+      description: >-
+        POST /api/v1/sessions/{id}'s body. The machine's name rides in the
+        path; this carries what the render needs.
+      properties:
+        namespace: {type: string, description: Target namespace — one the caller's grant set carries (M9).}
+        template: {type: string, enum: [cmux, orca], default: cmux, description: The D8 machine template.}
+        image: {type: string, description: Container image override; empty takes the template's default.}
+        owner: {type: string, description: Who the cmux.io/owner stamp names; empty takes the actor.}
+
+    TerminalSession:
+      type: object
+      description: >-
+        One ts_ row (D4/D5): tmux holds the bytes, the store holds this
+        metadata. Socket is the tmux server the session lives on —
+        cmux-&lt;appuser&gt; — so sessions are scoped per app-user.
+      required: [id, name, machine, namespace, owner, createdAt, lastSeenAt]
+      properties:
+        id: {type: string}
+        name: {type: string, description: The tmux session name (the -s value); the ts_ table's UNIQUE column.}
+        socket: {type: ["string", "null"], description: The tmux socket the session lives on (cmux-<appuser>).}
+        machine: {type: string}
+        namespace: {type: string}
+        owner: {type: string}
+        createdAt: {$ref: "#/components/schemas/Timestamp"}
+        lastSeenAt: {$ref: "#/components/schemas/Timestamp"}
+
+    TerminalSessionList:
+      type: object
+      required: [items, nextCursor, totalCount]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/TerminalSession"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+
+    TerminalSessionRequest:
+      type: object
+      description: >-
+        POST /api/v1/terminals' body. Only the machine is required: the name
+        and namespace derive when absent — the name from the minted row id,
+        the namespace from the machine's pod.
+      required: [machine]
+      properties:
+        machine: {type: string}
+        name: {type: string, description: The tmux session name; derived from the row id when empty.}
+        namespace: {type: string, description: Defaults to the machine pod's namespace.}
 
 # Root-level default security: the app group (§2.1). Open / metrics /
 # pre-login operations override it with security: [].
@@ -3165,3 +3439,4 @@ tags:
   - {name: Secrets, description: "§12 — audited reveal"}
   - {name: Logs, description: "§5 / §13.2 — log read & stream"}
   - {name: WebSocket, description: "§13 — ws/* streams, asyncapi-style frames"}
+  - {name: Terminals, description: "§14 / M10 — the /api/v1/terminals/* index (WP106)"}

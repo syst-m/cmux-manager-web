@@ -700,3 +700,33 @@ type WsExitFrame struct {
 	Type     string `json:"type,omitempty"`
 	ExitCode int64  `json:"exitCode,omitempty"`
 }
+
+type MachineCreateRequest struct {
+	Namespace string `json:"namespace,omitempty"`
+	Template  string `json:"template,omitempty"`
+	Image     string `json:"image,omitempty"`
+	Owner     string `json:"owner,omitempty"`
+}
+
+type TerminalSession struct {
+	ID         string    `json:"id"`
+	Name       string    `json:"name"`
+	Socket     *string   `json:"socket,omitempty"`
+	Machine    string    `json:"machine"`
+	Namespace  string    `json:"namespace"`
+	Owner      string    `json:"owner"`
+	CreatedAt  Timestamp `json:"createdAt"`
+	LastSeenAt Timestamp `json:"lastSeenAt"`
+}
+
+type TerminalSessionList struct {
+	Items      []TerminalSession `json:"items"`
+	NextCursor *string           `json:"nextCursor"`
+	TotalCount int64             `json:"totalCount"`
+}
+
+type TerminalSessionRequest struct {
+	Machine   string `json:"machine"`
+	Name      string `json:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+}

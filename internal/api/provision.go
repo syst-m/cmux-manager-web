@@ -1,0 +1,223 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+
+	"github.com/syst-m/cmux-manager-web/internal/api/dto"
+	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+)
+
+// provision.go — M9's API surface: POST /api/v1/sessions/{id} and DELETE /api/v1/sessions/{id}.
+//
+// The first time this API provisions rather than mutates a read-path object (C3's corrected
+// reading of the M9 row). A POST renders the machine bundle through the WP104 seam —
+// internal/kube/machine.go — into a target namespace the caller's grant set names, and a DELETE
+// tears the machine down again. It is a new file rather than two rows appended to sessions.go
+// because sessionPod's grant logic is *called*, not forked: the delete resolves {id} through the
+// same spine the fifteen §4 routes share, and the create shares sessionScope's ruling with the
+// list.
+//
+// The write conventions are the ones §1.7 and §4.7 give every other write: ?dryRun=true answers
+// the server-computed plan (X-DryRun: true, audited as a dry-run, never as an execution), the
+// Idempotency-Key header is declared on the spec row like every sibling's, and the delete is
+// delete-adjacent — the second of OQ-3's flagged set beside scale and host-key regeneration — so
+// a bare DELETE answers 428 dry_run_required and the teardown happens on the ?confirm=true
+// replay. The create executes directly, the way restart and rollout do: provisioning is not
+// delete-adjacent even though it can be undone by one.
+
+// machineRenderer is WP104's seam, declared on the API side: the machine-bundle render and apply
+// that internal/kube/machine.go provides (StatefulSet + Services from the named template,
+// stamped cmux.io/rendered-from: sha256:<hash> and cmux.io/owner: <user> per D8), plus the
+// EnsureNamespace helper its spec names, and the DestroyMachine the teardown needs. It is an
+// interface rather than a Deps field because internal/kube was written concurrently by WP104 in
+// another worktree; the signatures settled at the merge take WP104's shapes — kube.MachineSpec
+// and kube.MachineResult are the types both sides share — and DestroyMachine is the inverse of
+// ApplyMachine, not a fourth bespoke verb.
+type machineRenderer interface {
+	// ApplyMachine renders and applies the machine bundle into the spec's namespace, creating or
+	// replacing the StatefulSet and its Services.
+	ApplyMachine(ctx context.Context, spec kube.MachineSpec) (*kube.MachineResult, error)
+	// EnsureNamespace creates the namespace when absent — the Namespace object plus the per-
+	// namespace binding the informers need — and keeps it when present. Create-or-noop: the
+	// absence half of "granted but absent" is decided cluster-side, here.
+	EnsureNamespace(ctx context.Context, namespace string) (*kube.MachineResult, error)
+	// DestroyMachine tears the machine down: the StatefulSet (cascading its pods, and the tmux
+	// sessions inside them), the two Services the template names, and the workspace PVCs.
+	DestroyMachine(ctx context.Context, namespace, name string) (*kube.MachineResult, error)
+}
+
+// The seam's load-bearing assertion: Deps.Kube is *kube.Client, so on every production router the
+// default resolver below finds a real machineRenderer as long as both packages agree on the
+// three signatures. Drift on either side fails this line at compile time — the merge-settled
+// contract, pinned against a silent 501 in production that nothing else can see.
+var _ machineRenderer = (*kube.Client)(nil)
+
+// provisionApplier resolves the seam for a request. The default is the type assertion the merged
+// tree makes real: Deps.Kube is *kube.Client, and once WP104's machine.go lands its methods on
+// the Client the assertion succeeds on every production router. It is a variable for the same
+// reason kube's defaultExecutorFactory is a field — the test fixture must hand the handler an
+// applier a fake clientset does not have, and a package-level default is the one seam that
+// needs no Deps field outside this package.
+var provisionApplier = func(r *Router) machineRenderer {
+	if m, ok := any(r.deps.Kube).(machineRenderer); ok {
+		return m
+	}
+	return nil
+}
+
+// handleSessionCreate is POST /api/v1/sessions/{id} (index row 44, M9): provision the machine
+// the {id} names.
+//
+// The order of the checks is the order a 403 and a 409 must not trade places in: the body and
+// its validation first (a malformed create must not answer conflict against a pod it never
+// named), then the grant-set check — the write counterpart of the list's scoping rule: a
+// member's target namespace is one their grant set carries, and an admin is unscoped, so the
+// same check passes every namespace they can see — and only then the conflict probe, which is
+// scoped the same way: a session that already exists *outside* the caller's grant set is not a
+// conflict they can see, and saying so would be the enumeration oracle the by-id ruling closes.
+//
+// EnsureNamespace runs on every create: it is create-or-noop, which is what makes "when the
+// target namespace is granted but absent" one sentence without a cluster read to decide the
+// "absent" half.
+func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
+	applier := provisionApplier(r)
+	if applier == nil {
+		// The machine bundle does not exist in this build — WP104's package has not merged. The
+		// route declares itself, so an unwired seam answers like every other unwired dependency.
+		notImplemented(w, req)
+		return
+	}
+	var body dto.MachineCreateRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	name := pathParam(req, "id")
+	if !dnsNameish.MatchString(name) {
+		writeValidationFailed(w, req, []string{"id: the session name must be a DNS label"})
+		return
+	}
+	template := strings.TrimSpace(body.Template)
+	if template == "" {
+		template = "cmux"
+	}
+	if template != "cmux" && template != "orca" {
+		writeValidationFailed(w, req, []string{"template: must be cmux or orca (D8's two machine templates)"})
+		return
+	}
+	ns := strings.TrimSpace(body.Namespace)
+	if ns == "" {
+		writeValidationFailed(w, req, []string{"namespace: required (a namespace the caller's grant set carries)"})
+		return
+	}
+	scope := r.sessionScope(req)
+	if scope != nil && !scope[ns] {
+		WriteErrorf(w, req, http.StatusForbidden, "forbidden",
+			"namespace %q is outside the caller's grant set — provisioning writes into a namespace the caller holds (M9)", ns)
+		return
+	}
+	owner := strings.TrimSpace(body.Owner)
+	if owner == "" {
+		if sub, ok := auth.SubjectFrom(req); ok {
+			owner = sub.Username
+		}
+	}
+	if existing, err := r.deps.Kube.GetPod(name); err == nil {
+		if scope == nil || scope[existing.Namespace] {
+			WriteErrorf(w, req, http.StatusConflict, "conflict",
+				"a session named %q already exists in %s (§1.3): a create is idempotent at the URL, not at the cluster",
+				existing.Name, existing.Namespace)
+			return
+		}
+	} else if !kube.IsNotFound(err) {
+		WriteAuthError(w, req, err)
+		return
+	}
+	plan := dto.DryRunResponse{
+		Action:    "sessions.create",
+		SessionID: strPtrIfNotEmpty(name),
+		Before:    map[string]any{"state": "absent"},
+		After:     map[string]any{"namespace": ns, "template": template, "image": body.Image, "owner": owner},
+		SideEffects: []string{
+			"the machine bundle (StatefulSet + Services) is applied in " + ns,
+			"the namespace is ensured — created when absent, kept when present",
+		},
+		Reversibility: "DELETE /api/v1/sessions/" + name + " tears the machine down again",
+	}
+	// confirmRequired false: provisioning is not delete-adjacent. The flagged set is OQ-3's —
+	// scale and host-key regeneration — and this write joins the teardown, not that pair.
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
+	if _, err := applier.EnsureNamespace(req.Context(), ns); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	if _, err := applier.ApplyMachine(req.Context(), kube.MachineSpec{
+		Name: name, Namespace: ns, Template: template, Image: strings.TrimSpace(body.Image), Owner: owner,
+	}); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	r.auditAction(req, logx.AuditEvent{
+		Action: "sessions.create", Target: name,
+		Before: plan.Before, After: plan.After,
+	})
+	_ = writeDTO(w, req, http.StatusCreated, dto.SessionActionResult{
+		SessionID: name,
+		Action:    plan.Action,
+		Before:    plan.Before,
+		After:     plan.After,
+	})
+}
+
+// handleSessionDelete is DELETE /api/v1/sessions/{id} (index row 45, M9): the confirm-gated
+// teardown. {id} resolves through sessionPod — the shared spine whose 404 covers both "no such
+// session" and the scoped member's "not yours" — so the teardown's authorization is the same
+// answer the fifteen read routes give for the same id. The gate is OQ-3's flagged half: a bare
+// DELETE answers 428 until the replay carries ?confirm=true, and the audit row is written on the
+// executed teardown alone (the dry-run arm audits itself inside writeGate).
+func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
+	applier := provisionApplier(r)
+	if applier == nil {
+		notImplemented(w, req)
+		return
+	}
+	pod, ok := r.sessionPod(w, req)
+	if !ok {
+		return
+	}
+	plan := dto.DryRunResponse{
+		Action:    "sessions.delete",
+		SessionID: strPtrIfNotEmpty(pod.Name),
+		Before: map[string]any{
+			"state":     podState(pod),
+			"namespace": pod.Namespace,
+			"startedAt": strPtrIfNotEmpty(podStartTime(pod)),
+		},
+		After: map[string]any{"state": "absent"},
+		SideEffects: []string{
+			"the StatefulSet and its Services are deleted",
+			"the workspace PVC is reclaimed unless the reclaim policy retains it",
+			"the machine's tmux sessions die with the pod",
+		},
+		Reversibility: "provisioned again by POST /api/v1/sessions/" + pod.Name +
+			" — the same identity returns when the PVC survived",
+	}
+	if !r.writeGate(w, req, plan, true) {
+		return
+	}
+	if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, pod.Name); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	r.auditAction(req, logx.AuditEvent{
+		Action: "sessions.delete", Target: pod.Name,
+		Before: plan.Before, After: plan.After,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}

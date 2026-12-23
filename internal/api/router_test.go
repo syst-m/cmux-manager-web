@@ -164,8 +164,11 @@ var specGroupDeviations = map[string]string{
 
 func TestRoutesMatchOpenAPISpec(t *testing.T) {
 	ops, paths := openAPIOperations(t)
-	if len(paths) != 52 {
-		t.Errorf("embedded spec declares %d paths, the contract says 52 (openapi.yaml's header count)",
+	// 54: WP106's six routes (the M9 provisioning pair + M10's terminal family, index rows
+	// 44–49) took the count 52 → 54. The number is pinned here and in openapi.yaml's header
+	// because both are the contract's; WP101 re-derived it from 50, and WP106 from 52.
+	if len(paths) != 54 {
+		t.Errorf("embedded spec declares %d paths, the contract says 54 (openapi.yaml's header count)",
 			len(paths))
 	}
 	table := tableIndex()
