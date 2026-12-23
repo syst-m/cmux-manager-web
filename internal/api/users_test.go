@@ -874,6 +874,83 @@ func TestUserNamespaceGrants(t *testing.T) {
 	}
 }
 
+// TestUserNamespacePutTrimsTheNamespace is WP101's review finding E: the required-check validated
+// strings.TrimSpace(body.Namespace) while the Put stored the untrimmed value, so
+// `{"namespace":"  cmux-u-bob  "}` passed the check and landed as a grant named "  cmux-u-bob  " —
+// a grant no ListForSub lookup or sessions scope ever names again, the trim living on the check
+// alone. The handler normalises once (the E commit's `ns`); this test pins the stored row to the
+// trimmed value, read back on all three surfaces that can disagree: the response body, the
+// §9.2 list route, and the store itself.
+//
+// Whitespace-only is the same TrimSpace read as a rejection: "   " fails the required-check the
+// way "" does, so a future regression that swaps the trim for a length check cannot hide behind
+// the non-empty assertion alone. The re-assert below is the E fix's other arm: a padded repeat of
+// the same grant must find the trimmed row and keep its clock — pre-E the re-assert lookup compared
+// against the raw value, missed the row, and re-stamped GrantedAt through the Put.
+func TestUserNamespacePutTrimsTheNamespace(t *testing.T) {
+	router, token, st := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+		{Username: "bob", Role: auth.RoleMember, PasswordHash: "*"},
+	})
+
+	// Whitespace-only must fail the required-check exactly as the empty string does.
+	rec := doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"   ","message":"wp101 review E"}`)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST a whitespace-only namespace = %d, want 422: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The padded grant.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"  cmux-u-bob  ","message":"wp101 review E"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the padded grant = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var grant dto.NamespaceGrant
+	if err := json.Unmarshal(rec.Body.Bytes(), &grant); err != nil {
+		t.Fatalf("decode the grant: %v (body %s)", err, truncate(rec.Body.String()))
+	}
+	if grant.Namespace != "cmux-u-bob" {
+		t.Errorf("response grant namespace = %q, want cmux-u-bob — the stored row kept the padding",
+			grant.Namespace)
+	}
+
+	// The list route reads the same trimmed row — one row, and its name has no spaces.
+	rec = doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces", token)
+	var list dto.NamespaceListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode the grant list: %v", err)
+	}
+	if list.TotalCount != 1 || len(list.Namespaces) != 1 || list.Namespaces[0].Namespace != "cmux-u-bob" {
+		t.Errorf("grant list = %+v, want exactly one row named cmux-u-bob", list)
+	}
+
+	// The store itself holds the trimmed row — the surface neither route would notice.
+	grants, err := st.Namespaces().ListForSub(context.Background(), "bob")
+	if err != nil {
+		t.Fatalf("ListForSub(bob): %v", err)
+	}
+	if len(grants) != 1 || grants[0].Namespace != "cmux-u-bob" {
+		t.Errorf("store holds %+v, want exactly one grant named cmux-u-bob", grants)
+	}
+
+	// The padded repeat: the re-assert lookup runs against the trimmed value and finds the row,
+	// so grantedAt survives — the rewrite api.md:775-776 promises.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", token, `{"namespace":"  cmux-u-bob  "}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST the padded re-assert = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var again dto.NamespaceGrant
+	if err := json.Unmarshal(rec.Body.Bytes(), &again); err != nil {
+		t.Fatalf("decode the re-asserted grant: %v", err)
+	}
+	if again.Namespace != "cmux-u-bob" {
+		t.Errorf("re-assert grant namespace = %q, want cmux-u-bob", again.Namespace)
+	}
+	if again.GrantedAt != grant.GrantedAt {
+		t.Errorf("re-assert rewrote grantedAt: %q, want the original %q — the padded lookup missed "+
+			"the trimmed row and the Put re-stamped it", again.GrantedAt, grant.GrantedAt)
+	}
+}
+
 // dryRunAction decodes a §1.7 dry-run body and returns its action.
 func dryRunAction(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()

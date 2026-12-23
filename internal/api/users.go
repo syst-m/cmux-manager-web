@@ -292,10 +292,11 @@ func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) 
 }
 
 // handleUserNamespacePut is POST /api/v1/users/{id}/namespaces (api.md §9.2 / M8, admin): grant the
-// user one namespace. The message feeds the audit entry the way §9.2's role write feeds its own,
-// and an existing grant for the same namespace is re-asserted with its grantedAt preserved — the
-// Upsert-shaped idempotency every store write in the wave shares, applied here through the one
-// Put the repository has.
+// user one namespace. The namespace is trimmed once and every later use — the required-check, the
+// re-assert lookup, the stored row, the response re-read — quotes that one value; the message
+// feeds the audit entry the way §9.2's role write feeds its own, and an existing grant for the
+// same namespace is re-asserted with its grantedAt preserved — the Upsert-shaped idempotency
+// every store write in the wave shares, applied here through the one Put the repository has.
 func (r *Router) handleUserNamespacePut(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Store == nil {
 		notImplemented(w, req)
@@ -316,25 +317,34 @@ func (r *Router) handleUserNamespacePut(w http.ResponseWriter, req *http.Request
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
 		return
 	}
-	if strings.TrimSpace(body.Namespace) == "" {
+	// The namespace as it will be stored: the required-check validates the trimmed value, so the
+	// stored value is the trimmed one — otherwise " cmux-u-bob " passes the check and lands as a
+	// grant no ListForSub or sessions scope ever names.
+	ns := strings.TrimSpace(body.Namespace)
+	if ns == "" {
 		writeValidationFailed(w, req, []string{"namespace: required (e.g. cmux-u-alice)"})
 		return
 	}
 	subKey := grantSubKey(target)
 	// A grant already held survives the write with its original clock: Put replaces the row, and
-	// re-asserting a grant must not rewrite history the audit trail could quote.
+	// re-asserting a grant must not rewrite history the audit trail could quote. The read failure
+	// propagates the way DELETE's does — a store that cannot answer the re-assertion check has no
+	// re-assertion to give.
 	grantedAt := time.Time{}
-	if existing, err := r.deps.Store.Namespaces().ListForSub(ctx, subKey); err == nil {
-		for _, g := range existing {
-			if g.Namespace == body.Namespace {
-				grantedAt = g.GrantedAt
-			}
+	existing, err := r.deps.Store.Namespaces().ListForSub(ctx, subKey)
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	for _, g := range existing {
+		if g.Namespace == ns {
+			grantedAt = g.GrantedAt
 		}
 	}
 	plan := dto.DryRunResponse{
 		Action:        auditActionForPath(req.URL.Path),
-		Before:        map[string]any{"sub": subKey, "namespace": body.Namespace, "granted": !grantedAt.IsZero()},
-		After:         map[string]any{"sub": subKey, "namespace": body.Namespace, "granted": true},
+		Before:        map[string]any{"sub": subKey, "namespace": ns, "granted": !grantedAt.IsZero()},
+		After:         map[string]any{"sub": subKey, "namespace": ns, "granted": true},
 		SideEffects:   []string{"the user's grant set gains the namespace; it takes effect on their next request — grants resolve per request (M8)"},
 		Reversibility: "the grant is removed again by DELETE …/namespaces/{namespace}",
 	}
@@ -342,7 +352,7 @@ func (r *Router) handleUserNamespacePut(w http.ResponseWriter, req *http.Request
 		return
 	}
 	if err := r.deps.Store.Namespaces().Put(ctx, store.NamespaceGrant{
-		Namespace: body.Namespace,
+		Namespace: ns,
 		Sub:       subKey,
 		Username:  target.Username,
 		GrantedAt: grantedAt,
@@ -359,12 +369,12 @@ func (r *Router) handleUserNamespacePut(w http.ResponseWriter, req *http.Request
 	})
 	// The response is the grant as the store now holds it — re-read, so grantedAt is the store's
 	// stamp and not this handler's best guess at it.
-	if grant, ok := grantByName(r.deps.Store, ctx, subKey, body.Namespace); ok {
+	if grant, ok := grantByName(r.deps.Store, ctx, subKey, ns); ok {
 		_ = writeDTO(w, req, http.StatusOK, grant)
 		return
 	}
 	WriteErrorf(w, req, http.StatusInternalServerError, "internal",
-		"grant %s/%s is not in the table after the write", subKey, body.Namespace)
+		"grant %s/%s is not in the table after the write", subKey, ns)
 }
 
 // handleUserNamespaceDelete is DELETE /api/v1/users/{id}/namespaces/{namespace} (api.md §9.2 /
