@@ -621,6 +621,17 @@ func (u *PostgresUsers) Get(ctx context.Context, id string) (User, error) {
 	return user, err
 }
 
+// GetByUsername returns one user by username — the UNIQUE column's own lookup, the twin of the
+// resolve step Upsert runs before inserting. seedUser resolves a login row by both keys.
+func (u *PostgresUsers) GetByUsername(ctx context.Context, username string) (User, error) {
+	row := u.db.QueryRowContext(ctx, `SELECT `+userCols+` FROM users WHERE username = $1`, username)
+	user, err := scanUser(row.Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, fmt.Errorf("store: user %s: %w", username, ErrNotFound)
+	}
+	return user, err
+}
+
 // SetRole writes the role — the same guard order MemoryUsers.SetRole gives: an invalid role is
 // checked before existence, so a corrupt write never reports ErrNotFound.
 func (u *PostgresUsers) SetRole(ctx context.Context, id string, role Role) error {

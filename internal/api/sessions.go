@@ -58,7 +58,9 @@ import (
 // intersection of the pod set with their grant set; ?namespace= names one of theirs, and a value
 // outside it is a 403 on the list and a 404 by id (the enumeration-oracle ruling: the list is the
 // surface that may say "that namespace is not yours", the {id} route may only say "no such
-// session", so a probe cannot walk the cluster through a denial).
+// session", so a probe cannot walk the cluster through a denial). The 403 rule binds only the
+// scoped population — for an admin the same parameter is a plain namespace filter, not a scoped
+// one (the WP101 review's D), so a nil scope never exempts it.
 func (r *Router) sessionScope(req *http.Request) map[string]bool {
 	sub, ok := auth.SubjectFrom(req)
 	if !ok || !sub.Authenticated() || sub.Role == auth.RoleAdmin {
@@ -78,8 +80,11 @@ func (r *Router) sessionScope(req *http.Request) map[string]bool {
 //
 // M8 added the tenancy scoping: a member's list is the intersection of the pod set with their grant
 // set, and ?namespace= (the M8 parameter — `filter=` is not extended for it) asks for exactly one
-// namespace, answered 403 when it falls outside the caller's set. An admin is never scoped, so
-// both readings agree with the pre-M8 behavior for the population that sees the whole cluster.
+// namespace, answered 403 when it falls outside the caller's set. The 403 rule is the member's: an
+// admin is never scoped, so for an admin the parameter is a plain filter — the WP101 review's D,
+// which moved it out of the scope branch. Before D an admin asking ?namespace=staging got every
+// namespace, and a spec parameter docs/api.md already documented was invisible to the handler's
+// only population that could not be turned away by it.
 func (r *Router) handleSessions(w http.ResponseWriter, req *http.Request) {
 	pods, err := r.deps.Kube.ListPods()
 	if err != nil {
@@ -100,14 +105,15 @@ func (r *Router) handleSessions(w http.ResponseWriter, req *http.Request) {
 		if !f.matches(summary) {
 			continue
 		}
-		if scope != nil {
-			if nsParam != "" {
-				if pod.Namespace != nsParam {
-					continue
-				}
-			} else if !scope[pod.Namespace] {
+		// ?namespace= applies to both populations: a member's value has already passed the 403
+		// above, and an admin's is a plain narrowing — the two readings of the parameter agree
+		// on "exactly this namespace, and only this namespace".
+		if nsParam != "" {
+			if pod.Namespace != nsParam {
 				continue
 			}
+		} else if scope != nil && !scope[pod.Namespace] {
+			continue
 		}
 		items = append(items, summary)
 	}

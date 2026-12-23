@@ -288,7 +288,13 @@ func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.C
 
 	// M8 (WP99) seeds the users table from that same Secret data. Upsert is idempotent — it keys
 	// on id or username — so every restart re-asserts the local accounts instead of accumulating
-	// them, and the ids resolve from the usernames so a row keeps its identity across restarts.
+	// them, and the row keeps its identity across restarts: the id is set explicitly to the
+	// username, not left for the store to mint. An empty ID asks Upsert to borrow the row's held
+	// id or mint a u_xxx of its own; either way the literal then disagrees with the comment it
+	// answers to, GET /me and GET /users name the same account under two ids, and the {id} routes
+	// resolve only the minted one. The id is the username on both legs — seedUser resolves a login
+	// row by the subject's id, which local auth sets to the username.
+	//
 	// This is the seam that makes C1 true on the day internal/api/users.go switches from
 	// auth.LocalUsers to the store: the table is not empty when the switch lands. Best-effort per
 	// user, like the Secret reads above: a failed upsert warns and the account stays missing from
@@ -298,6 +304,7 @@ func buildDeps(ctx context.Context, cfg config, f serveFlags, kubeClient *kube.C
 			continue
 		}
 		user := store.User{
+			ID:           u.Username,
 			Username:     u.Username,
 			DisplayName:  u.DisplayName,
 			Email:        u.Email,

@@ -492,6 +492,7 @@ paths:
         - $ref: "#/components/parameters/SessionSort"
         - $ref: "#/components/parameters/Limit"
         - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Namespace"
         - $ref: "#/components/parameters/Watch"
         - $ref: "#/components/parameters/IfNoneMatch"
       responses:
@@ -2133,6 +2134,19 @@ components:
       required: false
       schema: {type: string}
       description: Opaque cursor from the previous page's nextCursor; omit for the first page.
+
+    # M8 (WP101) — §9.2's tenancy parameter. A scoped (member) caller's value outside their grant
+    # set answers 403 (§4.1's ruling); an admin is unscoped, so for them it is a plain filter —
+    # the parameter was here in prose from WP101 and missing from the spec until the review's D.
+    Namespace:
+      name: namespace
+      in: query
+      required: false
+      schema: {type: string}
+      description: >-
+        §9.2 (M8/WP101) — namespace name (e.g. cmux-u-alice or ade-sandbox);
+        restricts the list to exactly that namespace. A member answering 403
+        (forbidden) when it falls outside their grant set; an admin's plain filter.
 
     # §1.6 — app-group read endpoints
     Watch:

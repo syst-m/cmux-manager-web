@@ -87,15 +87,17 @@ func (r *Router) handleLoginCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	sub := rp.Subject(claims)
-	// M8/WP101 first-login seeding: the users table gains the account the callback just
-	// established, with its default cmux-u-<username> grant. Same call on both mints — an OIDC-only
-	// account never passes through buildDeps' local-config loop, so the callback is the only place
-	// it can enter the table.
-	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
 	}
+	// M8/WP101 first-login seeding: the users table gains the account the callback just
+	// established, with its default cmux-u-<username> grant. Same call on both mints — an OIDC-only
+	// account never passes through buildDeps' local-config loop, so the callback is the only place
+	// it can enter the table. Below the 501 guard (the WP101 review's G): above it, a deployment
+	// with Store set and Sessions unset answered 501 and still wrote the row and the grant — a
+	// mint the guard rejects establishes no account, so nothing enters the table for it.
+	r.seedUser(req.Context(), sub)
 	if _, err := r.deps.Auth.Sessions.Issue(sub, w); err != nil {
 		WriteAuthError(w, req, err)
 		return
@@ -143,13 +145,15 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.deps.Auth.Local.ClearFailures(body.Username, ip)
-	// M8/WP101 first-login seeding — the second mint. Best-effort like the callback's: a failed
-	// seed warns and the login proceeds (see seedUser's note).
-	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
 	}
+	// M8/WP101 first-login seeding — the second mint. Best-effort like the callback's: a failed
+	// seed warns and the login proceeds (see seedUser's note). Below the 501 guard (the WP101
+	// review's G): above it, a deployment with Store set and Sessions unset answered 501 and
+	// still wrote the row and the grant.
+	r.seedUser(req.Context(), sub)
 	if _, err := r.deps.Auth.Sessions.Issue(sub, w); err != nil {
 		WriteAuthError(w, req, err)
 		return
@@ -203,22 +207,28 @@ func (r *Router) handleLogout(w http.ResponseWriter, req *http.Request) {
 // buildDeps only knows the one its Secret named.
 //
 // The write is Upsert, so every login is a re-assert: a repeat login replaces its row in place
-// rather than duplicating it, and an account buildDeps already seeded keeps its position. A local
-// login mints no id of its own — the row is resolved by username — and the retry with the empty id
-// is the collision path: the row buildDeps seeded carries a minted u_xxx id that the login does
-// not know, so the first attempt (ID = the subject's claim) collides on the UNIQUE username and
-// falls back to the name-keyed upsert the store offers.
+// rather than duplicating it. The row is resolved once — by the subject's id and then by the
+// username, the schema's UNIQUE second key — *before* it is built (the WP101 review's C), so the
+// Upsert and the preserve block operate on the same row even when the two keys disagree: an OIDC
+// login over a local-minted or Secret-seeded account arrives under a sub claim the row never
+// carried, and resolving by the id alone missed exactly the rows the block exists to protect. When
+// the row is found under either key the write lands on the row's own id, so the UNIQUE-username
+// error branch stays a safety net rather than the path merged accounts take.
 //
 // Fields the current credential cannot know are preserved from the existing row: an OIDC re-login
 // must not blank the display name the Secret set, and a local login must not blank the password
-// hash an admin can write through the table. When the row already carries the *other* credential's
+// hash an admin can write through the table. Role is the one preserved field the credential *can*
+// propose — §9.2's ruling, claims propose and the stored row overrides — so the claim is a
+// default for a first-ever login only. When the row already carries the *other* credential's
 // source, the merged "both" (§9.1's enum) is what the row reports — the merge the v1 read path
 // guessed at from two sources now has a row to state.
 //
 // The grant Put preserves a held grant's grantedAt the same way the POST …/namespaces route does:
-// re-asserting a login must not rewrite the grant's clock. A missing Store (a bare
-// NewRouter in a unit fixture) skips the whole seed silently; a failed Upsert warns and the login
-// proceeds — the same best-effort posture main.go's buildDeps takes over the same rows.
+// re-asserting a login must not rewrite the grant's clock. The grant lives under the account's
+// stable identity — the row's id once it exists — the key grantSubKey reads back, so a merged
+// account keeps one grant set across both credentials. A missing Store (a bare NewRouter in a unit
+// fixture) skips the whole seed silently; a failed Upsert warns and the login proceeds — the same
+// best-effort posture main.go's buildDeps takes over the same rows.
 func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 	st := r.deps.Store
 	if st == nil || sub.ID == "" {
@@ -227,6 +237,22 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 	source := "oidc"
 	if sub.Credential == auth.KindLocal {
 		source = "local"
+	}
+	// Resolve the row by both keys before building anything. Get misses the id a foreign IdP's
+	// sub claim carries just as readily as the other key hits — the row buildDeps seeded or a
+	// previous credential minted answers to the username.
+	var existing store.User
+	found := false
+	if u, err := st.Users().Get(ctx, sub.ID); err == nil {
+		existing, found = u, true
+	} else if u, err := st.Users().GetByUsername(ctx, sub.Username); err == nil {
+		existing, found = u, true
+	}
+	// The account's stable identity: the id the row carries once it exists. Until then it is the
+	// claim this login arrives under, which becomes the row's id on the write below.
+	subKey := sub.ID
+	if found {
+		subKey = existing.ID
 	}
 	row := store.User{
 		ID:         sub.ID,
@@ -250,7 +276,12 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 			row.PasswordHash = u.PasswordHash
 		}
 	}
-	if existing, err := st.Users().Get(ctx, sub.ID); err == nil {
+	if found {
+		// The row exists under either key: the write lands on the row the lookup found, even
+		// when the login's claim names a different id. Sub follows the same key, so the sub
+		// the route family reads back and the grant below share one identity.
+		row.ID = subKey
+		row.Sub = subKey
 		if row.DisplayName == "" {
 			row.DisplayName = existing.DisplayName
 		}
@@ -260,13 +291,17 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 		if row.PasswordHash == "" {
 			row.PasswordHash = existing.PasswordHash
 		}
-		if existing.Source != "" && existing.Source != row.Source && row.Source != "both" {
+		if existing.Source != "" && existing.Source != source {
 			row.Source = "both"
+		}
+		if existing.Role.Valid() {
+			row.Role = existing.Role
 		}
 	}
 	if err := st.Users().Upsert(ctx, row); err != nil {
-		// The collision path: the row the login addresses is held under a different id (a
-		// buildDeps-minted u_xxx) — retry name-keyed, which the store resolves by username.
+		// The safety net: the resolve above found no row under either key yet this write
+		// still collided — the store resolved the username to a row between the lookup and
+		// the write. Retry name-keyed; the store resolves the empty id from the username.
 		if err := st.Users().Upsert(ctx, store.User{
 			Username:     row.Username,
 			DisplayName:  row.DisplayName,
@@ -287,7 +322,7 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 	// and stamps a fresh one otherwise; a failure here is the same best-effort warning.
 	ns := "cmux-u-" + sub.Username
 	grantedAt := time.Time{}
-	if grants, err := st.Namespaces().ListForSub(ctx, sub.ID); err == nil {
+	if grants, err := st.Namespaces().ListForSub(ctx, subKey); err == nil {
 		for _, g := range grants {
 			if g.Namespace == ns {
 				grantedAt = g.GrantedAt
@@ -296,7 +331,7 @@ func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
 	}
 	if err := st.Namespaces().Put(ctx, store.NamespaceGrant{
 		Namespace: ns,
-		Sub:       sub.ID,
+		Sub:       subKey,
 		Username:  sub.Username,
 		GrantedAt: grantedAt,
 	}); err != nil {

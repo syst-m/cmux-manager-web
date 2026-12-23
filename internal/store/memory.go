@@ -572,6 +572,10 @@ type UsersRepository interface {
 	List(ctx context.Context, limit int, cursor string) ([]User, int, error)
 	// Get returns one user by id, or ErrNotFound.
 	Get(ctx context.Context, id string) (User, error)
+	// GetByUsername returns one user by username — the schema's UNIQUE second key — or
+	// ErrNotFound. The WP101 review added it: seedUser resolves a login row by both keys before
+	// building it, and Upsert resolves an empty id from the username but never reads one back.
+	GetByUsername(ctx context.Context, username string) (User, error)
 	// SetRole writes §9.2's role change. An invalid role is ErrInvalidConfig.
 	SetRole(ctx context.Context, id string, role Role) error
 	// Upsert inserts or replaces a user row, keyed on `id` **or** `username`. M8 added it for
@@ -628,6 +632,18 @@ func (u *MemoryUsers) Get(_ context.Context, id string) (User, error) {
 	i, ok := u.index[id]
 	if !ok {
 		return User{}, fmt.Errorf("store: user %s: %w", id, ErrNotFound)
+	}
+	return u.users[i], nil
+}
+
+// GetByUsername returns one user by username — the byName mirror, the second key Upsert replaces
+// on. seedUser resolves a login row by it when the subject's id misses the index.
+func (u *MemoryUsers) GetByUsername(_ context.Context, username string) (User, error) {
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	i, ok := u.byName[username]
+	if !ok {
+		return User{}, fmt.Errorf("store: user %s: %w", username, ErrNotFound)
 	}
 	return u.users[i], nil
 }

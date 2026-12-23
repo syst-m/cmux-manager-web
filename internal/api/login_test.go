@@ -436,6 +436,170 @@ func TestSeedUserMergesOntoExistingRow(t *testing.T) {
 	}
 }
 
+// TestSeedUserOIDCLoginKeepsTheLocalAccountsCredential is WP101's review finding C: the preserve
+// block resolved the row by sub.ID alone, so an OIDC login over a local-minted or Secret-seeded
+// account — one whose sub claim differs from the id the row carries — found no row, skipped the
+// block, and the first Upsert hit the UNIQUE-username branch; the retry re-upserted with an empty
+// PasswordHash (no local branch runs on an OIDC leg), wiping the stored bcrypt hash and leaving
+// the row claiming "oidc" where §9.1's enum says "both".
+//
+// The account arrives the way a deployment's does — a local login first — then logs in through the
+// OIDC leg under a sub claim the row never carried. The fix resolves by both keys before building
+// the row, so the write lands on the row the lookup found: the hash survives, the source merges,
+// and the table still holds one account.
+func TestSeedUserOIDCLoginKeepsTheLocalAccountsCredential(t *testing.T) {
+	f := newSeedFixture(t)
+	f.localLogin()
+
+	// The OIDC leg under a foreign subject id for the same account.
+	rec := f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "u-frank-oidc", "preferred_username": "frank",
+	}))
+	if rec.Code != http.StatusFound {
+		f.t.Fatalf("GET /login/callback = %d, want 302: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	row, err := f.store.Users().Get(context.Background(), "frank")
+	if err != nil {
+		f.t.Fatalf("Users().Get after the OIDC login: %v", err)
+	}
+	if row.PasswordHash != f.frankHash {
+		t.Errorf("PasswordHash = %q after the OIDC login, want the stored hash %q — the retry's "+
+			"empty-hash upsert wiped it", truncate(row.PasswordHash), truncate(f.frankHash))
+	}
+	if row.Source != "both" {
+		t.Errorf("row Source = %q after the OIDC login over a local row, want both", row.Source)
+	}
+	if row.ID != "frank" || row.Username != "frank" {
+		t.Errorf("row identity = %q/%q, want frank throughout — the OIDC subject's id must not "+
+			"fork the account", row.ID, row.Username)
+	}
+	if row.DisplayName != "Frank Frandsen" || row.Email != "frank@example.test" {
+		t.Errorf("row names %q <%s>, want the values the local leg left behind to survive",
+			row.DisplayName, row.Email)
+	}
+	if got := snapshotUsers(t, f.store); len(got) != 1 {
+		t.Errorf("after the two logins the table holds %d row(s), want 1 — the OIDC login duplicated it",
+			len(got))
+	}
+
+	// The grant: still exactly one, and its clock did not move — the OIDC login re-asserted the
+	// account under the identity its grants already live under.
+	g := f.seedGrantFor("frank")
+	if g.Namespace != "cmux-u-frank" {
+		t.Errorf("default grant = %q, want cmux-u-frank", g.Namespace)
+	}
+	if g.GrantedAt.IsZero() {
+		t.Error("the grant's GrantedAt is zero — the OIDC login re-stamped it")
+	}
+}
+
+// TestSeedUserKeepsTheStoredRoleAcrossLogin is WP101's review finding B: the preserve block copied
+// DisplayName, Email, PasswordHash and the "both" promotion — but not Role — so an admin demotion
+// written through PUT /users/{id}/role was silently undone the next time the demoted account
+// logged in, contradicting api.md §9.2's "group claims propose a default; the stored role
+// overrides". The claim is a default for a first-ever login only.
+//
+// frank's Secret role is member, so the demotion targets read-only — a role no credential source
+// proposes for him, which makes any reversion back to member measurably wrong. The demotion runs
+// through the real route on a real admin bearer token; the re-login is a second local POST, the
+// same mint the first login used.
+func TestSeedUserKeepsTheStoredRoleAcrossLogin(t *testing.T) {
+	f := newSeedFixture(t)
+	f.localLogin()
+
+	// An admin token for the demotion: the fixture's token store is empty, so mint one through the
+	// store the same way handleUserTokensCreate does.
+	ts, ok := f.router.deps.Auth.Tokens.(*auth.MemoryTokenStore)
+	if !ok {
+		f.t.Fatal("the fixture's token store is not the concrete MemoryTokenStore")
+	}
+	const adminTok = "tok_review_b_admin"
+	if err := ts.Add(adminTok, auth.TokenRecord{
+		ID: tokenID(adminTok), Owner: "frank", Role: auth.RoleAdmin,
+		CreatedAt: time.Now(), Description: "WP101 review B",
+	}); err != nil {
+		f.t.Fatalf("seed the admin token: %v", err)
+	}
+
+	// The demotion, through the route: member → read-only.
+	demote := doBody(f.router, http.MethodPut, "/api/v1/users/frank/role", adminTok, `{"role":"read-only"}`)
+	if demote.Code != http.StatusOK {
+		f.t.Fatalf("PUT /users/frank/role = %d, want 200: %s", demote.Code, truncate(demote.Body.String()))
+	}
+	if row, err := f.store.Users().Get(context.Background(), "frank"); err != nil {
+		f.t.Fatalf("Users().Get after the demotion: %v", err)
+	} else if row.Role != store.RoleReadOnly {
+		f.t.Fatalf("the demoted row reads %q, want read-only — the route's own write failed", row.Role)
+	}
+
+	// The target's next login. Pre-fix, the row's role reverts to the Secret's member here.
+	f.localLogin()
+
+	row, err := f.store.Users().Get(context.Background(), "frank")
+	if err != nil {
+		f.t.Fatalf("Users().Get after the re-login: %v", err)
+	}
+	if row.Role != store.RoleReadOnly {
+		t.Errorf("row Role = %q after the demoted account logged in again, want read-only — "+
+			"seedUser's preserve block reverted the admin's write", row.Role)
+	}
+}
+
+// TestFiftyOneLoginWritesNothing is WP101's review finding G: both mints called seedUser *above*
+// the `Auth.Sessions == nil` 501 guard, so a deployment with Store set and Sessions unset answered
+// 501 on every login and still wrote the user row and the default grant. The 501 says the session
+// mint is unimplemented; a mint the guard rejects establishes no account, so nothing may enter the
+// table for it. The seed now sits below the guard at both sites.
+//
+// The fixture is newSeedFixture with the field the guard reads nulled — auth.New always sets
+// Sessions, so the nil has to be hand-made to match the deployment shape the finding names. The
+// same logins the other seed tests demand 200 from now demand 501, and after either leg the table
+// is still empty: no row under the local leg's subject and none under the OIDC leg's foreign sub.
+func TestFiftyOneLoginWritesNothing(t *testing.T) {
+	f := newSeedFixture(t)
+	f.router.deps.Auth.Sessions = nil
+
+	// The local mint: authenticated against the real bcrypt hash, cleared, and then the guard.
+	body, err := json.Marshal(dto.LoginLocalRequest{Username: "frank", Password: "s3cret-frank"})
+	if err != nil {
+		f.t.Fatalf("marshal login body: %v", err)
+	}
+	rec := doBody(f.router, http.MethodPost, "/api/v1/login/local", "", string(body))
+	if rec.Code != http.StatusNotImplemented {
+		f.t.Fatalf("POST /api/v1/login/local with Sessions unset = %d, want 501: %s",
+			rec.Code, truncate(rec.Body.String()))
+	}
+	if rows := snapshotUsers(t, f.store); len(rows) != 0 {
+		t.Errorf("after the 501 local mint the table holds %d row(s) (%v), want none — "+
+			"seedUser ran above the guard", len(rows), rows)
+	}
+
+	// The OIDC mint: the other door, same guard. Its sub claim is foreign to the table, so the
+	// grant check below runs under both the foreign sub and the username the row would have
+	// carried.
+	rec = f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "u-frank-oidc", "preferred_username": "frank",
+	}))
+	if rec.Code != http.StatusNotImplemented {
+		f.t.Fatalf("GET /login/callback with Sessions unset = %d, want 501: %s",
+			rec.Code, truncate(rec.Body.String()))
+	}
+	if rows := snapshotUsers(t, f.store); len(rows) != 0 {
+		t.Errorf("after the 501 callback the table holds %d row(s) (%v), want none", len(rows), rows)
+	}
+	for _, key := range []string{"u-frank-oidc", "frank", "cmux-u-frank"} {
+		grants, err := f.store.Namespaces().ListForSub(context.Background(), key)
+		if err != nil {
+			f.t.Fatalf("ListForSub(%q): %v", key, err)
+		}
+		if len(grants) != 0 {
+			t.Errorf("sub %q holds %d grant(s) after the two 501 logins, want none — "+
+				"seedUser's grant Put ran above the guard: %+v", key, len(grants), grants)
+		}
+	}
+}
+
 // TestSeedUserRepeatLoginKeepsGrantClock is the "every login is a re-assert" half of seedUser's
 // contract: a second local login replaces the row in place — the table still holds exactly one
 // account — and the default grant's clock does not move. seedUser reads the held GrantedAt and
