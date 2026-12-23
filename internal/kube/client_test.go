@@ -28,6 +28,7 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
 	"github.com/syst-m/cmux-manager-web/internal/metrics"
@@ -994,4 +995,34 @@ users:
 		t.Fatalf("write the kubeconfig: %v", err)
 	}
 	return path
+}
+
+// TestStartDoesNotPollForTheFirstSync guards the one line of Start the suite could measure
+// rather than assert. The fan's informers are waited on with HasSyncedChecker() + cache.WaitFor
+// — client-go's own "wait for informers to sync, without polling", the form the factory's
+// WaitForCacheSyncWithContext uses — and the free cache.WaitForCacheSync was the polling cousin:
+// it sleeps syncedPollPeriod (100ms) whenever its first poll beats the informer's initial List.
+// On a fake clientset that is every single call, so the polling form silently cost a full poll
+// period per Start: 100ms per test fixture across the api package's 133 tests, a 3.7x suite
+// slowdown no assertion could fail. A fake clientset syncs its six informers in microseconds, so
+// 50ms is a margin of ~50x on the honest number while still catching the regression, which adds
+// a guaranteed 100ms.
+func TestStartDoesNotPollForTheFirstSync(t *testing.T) {
+	c, err := NewWithClientset(Config{Namespace: DefaultNamespace}, fake.NewSimpleClientset())
+	if err != nil {
+		t.Fatalf("NewWithClientset: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	started := time.Now()
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if took := time.Since(started); took >= 50*time.Millisecond {
+		t.Errorf("Client.Start took %v on a fake clientset — the informer wait is polling "+
+			"(cache.WaitForCacheSync) rather than blocking on the informers' done channels "+
+			"(cache.WaitFor + HasSyncedChecker), so it pays a full syncedPollPeriod per Start",
+			took)
+	}
 }

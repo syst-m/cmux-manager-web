@@ -471,11 +471,18 @@ func (c *Client) Start(ctx context.Context) error {
 		go func() { secretInf.RunWithContext(ctx) }()
 	}
 
-	syncs := make([]cache.InformerSynced, 0, len(c.fan.stores))
+	// Wait without polling. The two client-go waits differ by exactly this: the factory's own
+	// WaitForCacheSyncWithContext collects HasSyncedChecker() DoneCheckers and calls cache.WaitFor
+	// — "Wait for informers to sync, without polling" — while the free WaitForCacheSync polls at
+	// syncedPollPeriod (100ms), and its first poll lands before an informer's initial List has run
+	// on any fast client. On a fake clientset that is every call, so the polling form costs a full
+	// poll period per Start and every api-package fixture pays it. cache.WaitFor blocks on the
+	// informer's own done channel instead and returns the moment the last informer syncs.
+	syncCheckers := make([]cache.DoneChecker, 0, len(c.fan.stores))
 	for _, ni := range c.fan.stores {
-		syncs = append(syncs, ni.informer.HasSynced)
+		syncCheckers = append(syncCheckers, ni.informer.HasSyncedChecker())
 	}
-	if !cache.WaitForCacheSync(ctx.Done(), syncs...) {
+	if !cache.WaitFor(ctx, "" /* no logging */, syncCheckers...) {
 		for _, ni := range c.fan.stores {
 			if !ni.informer.HasSynced() {
 				return fmt.Errorf("kube: informer %s did not sync: %w", ni.name, ctx.Err())
