@@ -93,7 +93,9 @@ func OpenPostgres(ctx context.Context, cfg Config) (Store, error) {
 		namespaces: &PostgresNamespaceGrants{cfg: cfg, db: db},
 		terminals:  &PostgresTerminalSessions{cfg: cfg, db: db},
 	}
-	applyCtx, cancel := context.WithTimeout(ctx, DefaultPingTimeout)
+	// DefaultSchemaTimeout, not DefaultPingTimeout: the probe and the apply are different
+	// workloads (F3) — see the constant's note.
+	applyCtx, cancel := context.WithTimeout(ctx, DefaultSchemaTimeout)
 	defer cancel()
 	if _, err := db.ExecContext(applyCtx, Schema); err != nil {
 		// The schema never landed: the pool goes away with the error, not with the caller.

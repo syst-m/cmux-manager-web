@@ -360,3 +360,16 @@ func TestPostgresUniqueViolationMapping(t *testing.T) {
 		t.Errorf("Upsert under a non-unique failure: err = %v, want the raw error unwrapped", err)
 	}
 }
+
+// TestSchemaTimeoutOutlivesPingTimeout is F3's serverless assertion: OpenPostgres's schema apply
+// must not borrow the readiness probe's 2s bound. The relationship is the contract — a workload
+// that re-applies the whole DDL and may wait on a peer's lock is not the workload of a probe that
+// counts table rows.
+func TestSchemaTimeoutOutlivesPingTimeout(t *testing.T) {
+	if DefaultSchemaTimeout <= DefaultPingTimeout {
+		t.Errorf("DefaultSchemaTimeout = %v, want it to outlast DefaultPingTimeout = %v", DefaultSchemaTimeout, DefaultPingTimeout)
+	}
+	if DefaultSchemaTimeout < 10*time.Second || DefaultSchemaTimeout > 30*time.Second {
+		t.Errorf("DefaultSchemaTimeout = %v, want the review's 10–30s window", DefaultSchemaTimeout)
+	}
+}

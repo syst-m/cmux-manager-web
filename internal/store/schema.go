@@ -21,6 +21,13 @@ const DefaultPoolSize = 10
 // /readyz gates on the store, so a wedged connection has to fail the probe, not stall it.
 const DefaultPingTimeout = 2 * time.Second
 
+// DefaultSchemaTimeout bounds OpenPostgres's schema apply. The wp96 review's F3: the apply used to
+// borrow DefaultPingTimeout, and a readiness probe and a DDL application are not the same workload —
+// the apply re-runs the whole idempotent schema on every start, takes locks while a peer pod may
+// hold one, and can legitimately run slower than the table scans a probe does. Two seconds turns a
+// slow start into a CrashLoop; thirty keeps "wedged" wedged and "busy" merely busy.
+const DefaultSchemaTimeout = 30 * time.Second
+
 // Schema is the M7 DDL: the seven tables the store needs, in dependency order of nothing and
 // importance of some. Column names mirror the Go struct fields in snake_case, because the
 // repositories scan rows into structs and a mismatch compiles fine and reads the wrong value.
