@@ -428,3 +428,26 @@ func TestRedactDSNAndTheBadDSNMessage(t *testing.T) {
 		t.Errorf("the parse error did not name the redacted DSN: %v", err)
 	}
 }
+
+// TestAuditWhereGuardsTheCast is F7's assertion: the window bounds may short-circuit the shape
+// guard only through a construct with the evaluation order *promised* — CASE WHEN — because SQL's
+// AND gives no such guarantee and the planner is free to cast a bad row first. auditWhere is a
+// package-level function, so the query text lands under assertion directly, with no server.
+func TestAuditWhereGuardsTheCast(t *testing.T) {
+	from := t0.Add(-24 * time.Hour)
+	to := t0.Add(24 * time.Hour)
+	where, args := auditWhere(AuditQuery{From: from, To: to})
+	if len(args) != 2 {
+		t.Fatalf("auditWhere sent %d args, want 2", len(args))
+	}
+	if got := strings.Count(where, `CASE WHEN "at" ~ `); got != 2 {
+		t.Errorf("auditWhere has %d CASE-guarded casts, want 2:\n%s", got, where)
+	}
+	if strings.Contains(where, `AND "at"::timestamptz`) {
+		t.Errorf("auditWhere still spells the guard as regex AND cast — evaluation order unpromised:\n%s", where)
+	}
+	if !strings.Contains(where, `THEN "at"::timestamptz >= $1 ELSE FALSE END`) ||
+		!strings.Contains(where, `THEN "at"::timestamptz <= $2 ELSE FALSE END`) {
+		t.Errorf("the CASE arms lost their comparison or ELSE FALSE:\n%s", where)
+	}
+}

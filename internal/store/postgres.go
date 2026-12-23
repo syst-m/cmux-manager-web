@@ -399,9 +399,13 @@ func (a *PostgresAudit) List(ctx context.Context, q AuditQuery) ([]logx.AuditEve
 // same reading matchAudit gives in memory. The window bounds cast "at" to timestamptz for the
 // comparison: the text column keeps At byte-exact, and the cast makes the comparison chronological
 // instead of lexicographic (which only agrees with time while every value shares one offset).
-// The shape guard beside each cast drops a row whose At does not parse — an Append accepts any
-// string the caller hands it, and a bare cast would take the whole windowed read down over one
-// such row, while matchAudit simply skips it.
+// Rows whose At does not parse are dropped — an Append accepts any string the caller hands it, and
+// matchAudit simply skips it.
+//
+// The guard is F7: a CASE that evaluates the shape test *then* the cast, with ELSE FALSE. The
+// previous `regex AND cast` spelling asked PostgreSQL to short-circuit AND, and SQL gives no
+// evaluation-order guarantee — the planner is free to cast first, and one bad row takes the whole
+// windowed read down with a cast error. CASE is the construct with the order promised.
 func auditWhere(q AuditQuery) (string, []any) {
 	var where []string
 	var args []any
@@ -419,10 +423,10 @@ func auditWhere(q AuditQuery) (string, []any) {
 		bind(`actor = $N`, q.Actor)
 	}
 	if !q.From.IsZero() {
-		bind(`("at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' AND "at"::timestamptz >= $N)`, q.From)
+		bind(`CASE WHEN "at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' THEN "at"::timestamptz >= $N ELSE FALSE END`, q.From)
 	}
 	if !q.To.IsZero() {
-		bind(`("at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' AND "at"::timestamptz <= $N)`, q.To)
+		bind(`CASE WHEN "at" ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt]' THEN "at"::timestamptz <= $N ELSE FALSE END`, q.To)
 	}
 	if len(where) == 0 {
 		return "", nil
