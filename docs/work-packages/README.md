@@ -1684,6 +1684,21 @@ Milestone M8 — tenancy: users, namespace grants, and the server-side scope. Sp
 | **WP102** | — | `web/src/api/` (all four files), `web/src/state/app.ts`, `web/src/pages/Settings.tsx`, new `web/src/components/NamespaceGrantPanel.tsx` + its test, `web/src/test/fixtures.ts` | blocked on WP101 |
 | **WP103** | — | new `e2e/journeys/17-tenancy.spec.ts`, `e2e/lib/session.ts`, `e2e/lib/fixtures.ts`, `e2e/fixtures/kube.json`, `e2e/COVERAGE.md` | blocked on WP101 + WP102 |
 
+## Wave 41 packages
+
+Milestones M9 (provisioning) and M10 (the persistent terminal engine), cut by layer rather than by
+milestone. Spec: [`wave41-provisioning.md`](wave41-provisioning.md). Numbering pre-allocated
+**WP104–WP108** — no id at or above 104 is in use, and agents must not assign numbers by counting.
+
+| Package | Branch | Owns | State |
+|---|---|---|---|
+| **WP104** | `wp104-provision-core` | `internal/kube/` (`cache.go`, `write.go`, `informers.go`, `client.go`, `machine.go` + the four existing tests and `machine_test.go`), `cmd/cmxweb/config.go`, `deploy/templates/00-rbac.yaml.tmpl` + `30-deployment.yaml.tmpl`, `deploy/plain-yaml/00-rbac.yaml` + `30-deployment.yaml`, new `deploy/machine-templates/`, new `machinetemplates/embed.go`, `docs/deployment.md` | **ready** — launches in wave 41's message 1, off `main` once wave 40's WP101 merges (no file overlap with it, so it can branch earlier) |
+| **WP105** | `wp105-exec-hub` | `internal/api/ws.go`, `internal/api/ws_test.go`, new `internal/api/exechub.go` + `exechub_test.go` | **ready** — the wave's second parallel leaf; nothing in wave 40 or M9 touches these four |
+| **WP106** | `wp106-provisioning-api` | `internal/api/provision.go`, `terminals.go`, `router.go`, `api/openapi.yaml`, `internal/api/dto/dto.go` + `spec_contract_test.go`, `docs/api.md`, `provision_test.go`, `terminals_test.go` | blocked on WP101 + WP105 — five of its nine files are WP101's |
+| **WP107** | `wp107-web-m9m10` | `web/src/api/` (all four), `web/src/test/fixtures.ts`, `web/src/state/app.ts`, new `web/src/pages/CreateMachine.tsx` + test, `Machines.tsx` + test, `MachineDetail.tsx` + test, `TerminalPage.tsx` + test, `web/src/components/Terminal.tsx` + test, `web/src/routes.ts` + test, `web/src/App.tsx` | blocked on WP102 + WP106 |
+| **WP108** | `wp108-e2e-provision-terminal` | new `e2e/journeys/18-provisioning.spec.ts` + `19-terminal-persistence.spec.ts`, `e2e/fake-kube-api.mjs`, `e2e/lib/session.ts`, `e2e/lib/fixtures.ts`, `e2e/fixtures/kube.json`, `e2e/server.sh`, `e2e/COVERAGE.md`, `e2e/README.md` | blocked on WP103 + WP107 |
+
+
 The plan came from the planner and every one of its factual claims was re-checked
 against the tree before the spec was written — eleven claims, eleven confirmed. The
 one worth naming is C2: `namespace_grants` carries `UNIQUE (namespace, sub)` and no
