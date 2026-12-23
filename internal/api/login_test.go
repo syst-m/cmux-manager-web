@@ -436,6 +436,64 @@ func TestSeedUserMergesOntoExistingRow(t *testing.T) {
 	}
 }
 
+// TestSeedUserOIDCLoginKeepsTheLocalAccountsCredential is WP101's review finding C: the preserve
+// block resolved the row by sub.ID alone, so an OIDC login over a local-minted or Secret-seeded
+// account — one whose sub claim differs from the id the row carries — found no row, skipped the
+// block, and the first Upsert hit the UNIQUE-username branch; the retry re-upserted with an empty
+// PasswordHash (no local branch runs on an OIDC leg), wiping the stored bcrypt hash and leaving
+// the row claiming "oidc" where §9.1's enum says "both".
+//
+// The account arrives the way a deployment's does — a local login first — then logs in through the
+// OIDC leg under a sub claim the row never carried. The fix resolves by both keys before building
+// the row, so the write lands on the row the lookup found: the hash survives, the source merges,
+// and the table still holds one account.
+func TestSeedUserOIDCLoginKeepsTheLocalAccountsCredential(t *testing.T) {
+	f := newSeedFixture(t)
+	f.localLogin()
+
+	// The OIDC leg under a foreign subject id for the same account.
+	rec := f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "u-frank-oidc", "preferred_username": "frank",
+	}))
+	if rec.Code != http.StatusFound {
+		f.t.Fatalf("GET /login/callback = %d, want 302: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	row, err := f.store.Users().Get(context.Background(), "frank")
+	if err != nil {
+		f.t.Fatalf("Users().Get after the OIDC login: %v", err)
+	}
+	if row.PasswordHash != f.frankHash {
+		t.Errorf("PasswordHash = %q after the OIDC login, want the stored hash %q — the retry's "+
+			"empty-hash upsert wiped it", truncate(row.PasswordHash), truncate(f.frankHash))
+	}
+	if row.Source != "both" {
+		t.Errorf("row Source = %q after the OIDC login over a local row, want both", row.Source)
+	}
+	if row.ID != "frank" || row.Username != "frank" {
+		t.Errorf("row identity = %q/%q, want frank throughout — the OIDC subject's id must not "+
+			"fork the account", row.ID, row.Username)
+	}
+	if row.DisplayName != "Frank Frandsen" || row.Email != "frank@example.test" {
+		t.Errorf("row names %q <%s>, want the values the local leg left behind to survive",
+			row.DisplayName, row.Email)
+	}
+	if got := snapshotUsers(t, f.store); len(got) != 1 {
+		t.Errorf("after the two logins the table holds %d row(s), want 1 — the OIDC login duplicated it",
+			len(got))
+	}
+
+	// The grant: still exactly one, and its clock did not move — the OIDC login re-asserted the
+	// account under the identity its grants already live under.
+	g := f.seedGrantFor("frank")
+	if g.Namespace != "cmux-u-frank" {
+		t.Errorf("default grant = %q, want cmux-u-frank", g.Namespace)
+	}
+	if g.GrantedAt.IsZero() {
+		t.Error("the grant's GrantedAt is zero — the OIDC login re-stamped it")
+	}
+}
+
 // TestSeedUserKeepsTheStoredRoleAcrossLogin is WP101's review finding B: the preserve block copied
 // DisplayName, Email, PasswordHash and the "both" promotion — but not Role — so an admin demotion
 // written through PUT /users/{id}/role was silently undone the next time the demoted account
