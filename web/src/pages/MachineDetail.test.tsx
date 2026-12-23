@@ -154,4 +154,54 @@ describe('MachineDetail', () => {
     expect(text(m.container)).toContain('Drift check unavailable.');
     expect(m.container.querySelector('.meter-row')).toBeTruthy();
   });
+
+  it('the pause dialog carries the tmux warning — the third filed spec edit (M10)', async () => {
+    const m = mount(`/machines/${fx.SESSION}`, page);
+    await m.load();
+    await m.load();
+
+    const pause = [...m.container.querySelectorAll('button')].find((b) => b.textContent === 'Pause');
+    click(pause as Element);
+    await m.load(); // the ?dryRun=true probe resolves
+
+    const dialog = m.container.querySelector('.dialog') as HTMLElement;
+    // The original half the e2e confirm-dialog journey pins:
+    expect(text(dialog)).toContain('Scaled to zero: the machine pauses until resumed.');
+    // The filed half: replicas 0 kills the machine's tmux sessions.
+    expect(text(dialog)).toContain("Replicas 0 kills the machine's tmux sessions");
+    // Its guard is the replicas, not the copy — and it rides beside the `p` the
+    // journey's `.dialog-body > p:not(.hint)` locator matches, so it is a div,
+    // outside that selector and outside the plan hint's.
+    expect(dialog.querySelector('.dialog-body > .pause-note')?.textContent).toContain('hibernate takes the pod');
+    expect(dialog.querySelector('.pause-note')?.closest('p')).toBeNull();
+
+    // The pause is the dangerous direction — Confirm wears btn-danger there.
+    const confirm = dialog.querySelector('.dialog-actions .btn-danger') as Element;
+    click(confirm);
+    await m.load();
+    expect(m.container.querySelector('.dialog')).toBeNull();
+  });
+
+  it('the resume dialog carries no tmux warning — the guard is replicas === 0', async () => {
+    // A paused machine: the trigger says Resume, the call is replicas 1 — and
+    // the warning belongs to the pause alone. Flip the guard to `=== 1` and this
+    // test and the one above fail together: the warning's condition, not its copy.
+    const m = mount(
+      `/machines/${fx.SESSION}`,
+      page,
+      tableWith({ [`GET /api/v1/sessions/${fx.SESSION}`]: res({ ...fx.sessionDetail, state: 'paused' }) }),
+    );
+    await m.load();
+    await m.load();
+
+    const resume = [...m.container.querySelectorAll('button')].find((b) => b.textContent === 'Resume');
+    click(resume as Element);
+    await m.load();
+
+    const dialog = m.container.querySelector('.dialog') as HTMLElement;
+    expect(dialog.querySelector('h2')?.textContent).toBe(`Resume ${fx.SESSION}`);
+    expect(text(dialog)).toContain('Scaled back up on its committed spec.');
+    expect(dialog.querySelector('.pause-note')).toBeNull();
+    expect(text(dialog)).not.toContain('tmux sessions');
+  });
 });

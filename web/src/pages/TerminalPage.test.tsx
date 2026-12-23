@@ -1,23 +1,53 @@
 /**
  * Render test for `/machines/:name/terminal`.
  *
- * The xterm surface is lazy-loaded (and pulls in a stylesheet), so it is
- * mocked here — the page's own contract is the `connect` read it makes and the
- * bar it renders from it: the host:port the shell dials, and the known-hosts
- * note + fix that first connects hinge on. The mock also proves the lazy
- * import resolves and the Suspense fallback is replaced.
+ * The page's own contract is threefold: the `connect` read and the bar it
+ * renders from it (the host:port the shell dials, and the known-hosts note +
+ * fix that first connects hinge on); the M10 terminal-session resolution —
+ * list `/api/v1/terminals`, take the machine's row, POST one on first attach;
+ * and the token it carries. The token is the reload contract: the page seeds
+ * from sessionStorage, persists the resolved id, and the real `Terminal`
+ * (xterm mocked, the socket stubbed) dials it as `?resume=` — a reload
+ * re-attaches instead of minting, and the reconnect carries the same token.
+ * Strip the resume query from Terminal.tsx's reconnect URL and the reconnect
+ * test below is what fails: if the suite passes without it, the reconnect was
+ * cosmetic.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
 import { Route, Routes } from 'react-router-dom';
 
-vi.mock('../components/Terminal', () => ({
-  Terminal: ({ session }: { session: string }) => <div className="term-mock" data-session={session} />,
+// xterm.js is the mock here (as in Terminal.test.tsx); the Terminal *component*
+// is real, because the resume token flows through it into the socket URL.
+vi.mock('@xterm/xterm', () => {
+  class TermStub {
+    cols = 80;
+    rows = 24;
+    loadAddon(): void {}
+    open(): void {}
+    fit(): void {}
+    write(): void {}
+    onData(): { dispose: () => void } {
+      return { dispose: () => undefined };
+    }
+    onResize(): { dispose: () => void } {
+      return { dispose: () => undefined };
+    }
+    dispose(): void {}
+  }
+  return { Terminal: TermStub };
+});
+vi.mock('@xterm/addon-fit', () => ({
+  FitAddon: class {
+    fit(): void {}
+    dispose(): void {}
+  },
 }));
 
 import { TerminalPage } from './TerminalPage';
 import * as fx from '../test/fixtures';
-import { mount, res, resetStores, tableWith, text } from '../test/harness';
+import { mount, res, resetStores, stubWebSocket, tableWith, text } from '../test/harness';
 
 const page = (
   <Routes>
@@ -25,19 +55,51 @@ const page = (
   </Routes>
 );
 
-describe('TerminalPage', () => {
-  beforeEach(() => resetStores());
+const TOKEN = `cmxweb.terminal.${fx.SESSION}`;
 
+/** The default table carries no `/api/v1/terminals` stub — every test that resolves gets one. */
+const WITH_TERMINALS = tableWith({ 'GET /api/v1/terminals': fx.terminalSessionList });
+
+/**
+ * Settle the lazy xterm chunk. The module graph behind `lazy(() => import(...))`
+ * takes more than one microtask drain under vitest (the mock makes it cheap but
+ * not instant), so the skeleton is polled out rather than assumed.
+ */
+async function settleLazy(m: { container: HTMLElement }): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    // The macrotask inside `act` is the load-bearing part: the chunk's import
+    // chain settles, the stubbed fetches drain, and React flushes the resolved
+    // Suspense boundary — in one tick, inside one act.
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+    if (!m.container.querySelector('.skel-rows[aria-busy="true"]')) return;
+  }
+}
+
+/** Every socket the stub recorded this test — reassigned in beforeEach. */
+let sockets: ReturnType<typeof stubWebSocket> = [];
+const dial = (i: number): URL => new URL(sockets[i]!.url);
+
+beforeEach(() => {
+  resetStores();
+  sockets = stubWebSocket();
+  sessionStorage.clear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('TerminalPage', () => {
   it('reads the connect info and renders the bar with the host, port and known-hosts guidance', async () => {
-    const m = mount(`/machines/${fx.SESSION}/terminal`, page);
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
     // The lazy xterm's Suspense fallback is the page's skeleton: the page is
     // skeleton until the lazy module resolves and the fallback is replaced.
     expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeTruthy();
-    expect(m.container.querySelector('.term-mock')).toBeNull();
-    await m.load();
+    await settleLazy(m);
     expect(m.container.querySelector('.skel-rows[aria-busy="true"]')).toBeNull();
 
-    expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET /api/v1/sessions/${fx.SESSION}/connect`]);
     expect(m.container.querySelector('h1')?.textContent).toBe(fx.SESSION);
 
     const bar = m.container.querySelector('.term-bar') as HTMLElement;
@@ -49,8 +111,59 @@ describe('TerminalPage', () => {
     expect(text(m.container)).toContain(fx.connectInfo.knownHosts?.note);
     expect(text(m.container)).toContain(fx.connectInfo.knownHosts?.fix);
 
-    // The lazy xterm surface resolved and replaced the Suspense fallback.
-    expect(m.container.querySelector('.term-mock')?.getAttribute('data-session')).toBe(fx.SESSION);
+    // The real xterm surface resolved and replaced the Suspense fallback.
+    expect(m.container.querySelector('.term')).toBeTruthy();
+  });
+
+  it("resolves the machine's terminal session and persists its id", async () => {
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    // The terminals read leads; the connect read follows. The list answers the
+    // machine's existing row, so no POST happens.
+    expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET /api/v1/sessions/${fx.SESSION}/connect`, 'GET /api/v1/terminals']);
+    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
+  });
+
+  it('creates the row on first attach and persists what came back', async () => {
+    const m = mount(
+      `/machines/${fx.SESSION}/terminal`,
+      page,
+      tableWith({ 'GET /api/v1/terminals': fx.emptyTerminalList, 'POST /api/v1/terminals': fx.terminalSession }),
+    );
+    await settleLazy(m);
+    const post = m.calls.find((c) => c.method === 'POST' && c.url === '/api/v1/terminals');
+    expect(post, "first attach POSTs the machine's row").toBeTruthy();
+    expect(JSON.parse(post!.body!)).toEqual({ machine: fx.SESSION });
+    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
+    // The first dial went out bare; the re-dial after the resolved token
+    // arrived carries it.
+    expect(dial(0).searchParams.get('resume')).toBeNull();
+    expect(dial(sockets.length - 1).searchParams.get('resume')).toBe(fx.terminalSession.id);
+  });
+
+  it('carries the persisted token on the very first dial — the reload contract', async () => {
+    // The reload case: the key already holds the previous session's id before
+    // a single request answers.
+    sessionStorage.setItem(TOKEN, fx.terminalSession.id);
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    expect(dial(0).searchParams.get('resume')).toBe(fx.terminalSession.id);
+    // The row the stub answers is the same id the seed held, so the token never
+    // changes mid-mount — one dial, no re-mount flash.
+    await settleLazy(m);
+    expect(sockets).toHaveLength(1);
+  });
+
+  it("the reconnect carries the same token — M10's filed edit, tested from the page", async () => {
+    sessionStorage.setItem(TOKEN, fx.terminalSession.id);
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    // Settle on real timers first — the fake clock would freeze settleLazy's
+    // macrotask tick — then take the clock for the drop and the 3s retry.
+    await settleLazy(m);
+    vi.useFakeTimers();
+    sockets[0]!.onclose?.();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2);
+    expect(dial(1).searchParams.get('resume')).toBe(fx.terminalSession.id);
   });
 
   it('keeps the terminal up when the connect read fails', async () => {
@@ -62,6 +175,6 @@ describe('TerminalPage', () => {
     await m.load();
     // The page degrades to the bare bar (`ws/exec`, no host) rather than blanking.
     expect(text(m.container.querySelector('.term-bar .ctl') as HTMLElement)).toBe('ws/exec');
-    expect(m.container.querySelector('.term-mock')).toBeTruthy();
+    expect(m.container.querySelector('.term')).toBeTruthy();
   });
 });

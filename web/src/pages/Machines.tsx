@@ -3,19 +3,29 @@
  * Search and state filter run client-side over the live-patched store; the
  * sort is server semantics (name / started / restarts) applied locally so
  * the list never re-sorts underneath the reader mid-scroll.
+ *
+ * M9 (WP107) adds both ends of the lifecycle: the "New machine" entry into
+ * the provisioning wizard, and the delete leg — DELETE /api/v1/sessions/{id},
+ * confirm-gated by TypeToConfirm on the machine's own name. The teardown is the
+ * §4.7/§1.7 pair NamespaceGrantPanel established: the bare DELETE answers 428,
+ * the client replays the plan under the operation's key, and the confirmed
+ * replay carries ?confirm=true — one logical operation, one key, three legs.
  */
 
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../api/client';
-import { machinesStore } from '../state/app';
+import { api, errorName, newIdempotencyKey } from '../api/client';
+import { isDryRun } from '../api/types';
+import { machinesStore, toast } from '../state/app';
 import { useStore } from '../state/store';
 import type { MachineState, SessionSummary } from '../api/types';
 import { MachineCard } from '../components/MachineCard';
 import { StatusDot, uiState } from '../components/StatusDot';
 import { EmptyState, ErrorPanel } from '../components/EmptyState';
 import { SkelCards } from '../components/Skeleton';
+import { TypeToConfirm } from '../components/TypeToConfirm';
 import { gib, humanQuantity, relTime } from '../lib/format';
+import { machineRoutes } from '../routes';
 
 type SortKey = 'name' | 'started' | 'restarts';
 
@@ -27,6 +37,10 @@ export function Machines() {
   const [query, setQuery] = useState('');
   const [state, setState] = useState<MachineState | 'all'>('all');
   const [sort, setSort] = useState<SortKey>('name');
+  // The teardown leg: the machine raised for deletion, and the phrase typed.
+  const [tearing, setTearing] = useState<string | null>(null);
+  const [confirmWord, setConfirmWord] = useState('');
+  const [busy, setBusy] = useState(false);
 
   // Bootstrap once; the live stream maintains it after that.
   useEffect(() => {
@@ -53,11 +67,41 @@ export function Machines() {
     });
   }, [items, query, state, sort]);
 
+  /** The §4.7 teardown: bare DELETE → the 428 plan → the confirmed replay, one key. */
+  async function teardown(): Promise<void> {
+    if (!tearing || busy || confirmWord.trim() !== tearing) return;
+    const name = tearing;
+    setBusy(true);
+    const key = newIdempotencyKey();
+    try {
+      const planned = await api.deleteMachine(name, { idempotencyKey: key });
+      if (isDryRun(planned)) await api.deleteMachine(name, { idempotencyKey: key, confirm: true });
+      // The torn-down machine leaves the store here — the live stream will not
+      // re-snapshot it, and the next boot's stream re-seeds the fleet anyway.
+      machinesStore.set((prev) => ({ ...prev, items: prev.items.filter((m) => m.id !== name) }));
+      setTearing(null);
+      setConfirmWord('');
+      toast(`Tore down ${name}`);
+    } catch (e) {
+      toast(errorName(e), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const raiseTearDown = (name: string): void => {
+    setTearing(name);
+    setConfirmWord('');
+  };
+
   return (
     <>
       <div className="page-head">
         <h1>Machines</h1>
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 'var(--s-2)', flexWrap: 'wrap', alignItems: 'center' }}>
+          <Link className="btn btn-primary" to={machineRoutes.create()}>
+            New machine
+          </Link>
           <div className="seg" role="group" aria-label="View">
             <button aria-pressed={view === 'grid'} onClick={() => setView('grid')}>
               Grid
@@ -85,6 +129,32 @@ export function Machines() {
         <input value={query} placeholder="Filter by name, node, runtime…" onChange={(e) => setQuery(e.target.value)} aria-label="Filter machines" />
       </div>
 
+      {tearing && (
+        <div className="teardown-panel" style={{ marginBottom: 'var(--s-4)' }}>
+          <TypeToConfirm
+            word={tearing}
+            value={confirmWord}
+            onChange={setConfirmWord}
+            hint="Tears the machine down: the StatefulSet, its Services and the workspace PVC go — the tmux sessions die with the pod."
+          />
+          <div style={{ marginTop: 'var(--s-3)', display: 'flex', justifyContent: 'flex-end', gap: 'var(--s-2)' }}>
+            <button
+              className="btn btn-sm"
+              onClick={() => {
+                setTearing(null);
+                setConfirmWord('');
+              }}
+              disabled={busy}
+            >
+              Cancel
+            </button>
+            <button className="btn btn-sm btn-danger" onClick={() => void teardown()} disabled={confirmWord.trim() !== tearing || busy}>
+              Delete {tearing}
+            </button>
+          </div>
+        </div>
+      )}
+
       {status === 'loading' && <SkelCards />}
 
       {status === 'error' && <ErrorPanel err={new Error(error ?? 'unknown')} />}
@@ -102,7 +172,16 @@ export function Machines() {
       )}
 
       {status === 'ready' && filtered.length > 0 && view === 'grid' && (
-        <div className="grid">{filtered.map((m) => <MachineCard key={m.id} m={m} />)}</div>
+        <div className="grid">
+          {filtered.map((m) => (
+            <div className="mcell" key={m.id}>
+              <MachineCard m={m} />
+              <button className="btn btn-ghost btn-sm teardown-trigger" onClick={() => raiseTearDown(m.id)} style={{ marginTop: 'var(--s-2)' }}>
+                Tear down
+              </button>
+            </div>
+          ))}
+        </div>
       )}
 
       {status === 'ready' && filtered.length > 0 && view === 'list' && (
@@ -118,6 +197,7 @@ export function Machines() {
                 <th className="num">Mem</th>
                 <th className="num">Restarts</th>
                 <th>Started</th>
+                <th className="teardown-col">Tear down</th>
               </tr>
             </thead>
             <tbody>
@@ -137,6 +217,11 @@ export function Machines() {
                   <td className="num">{m.resources?.limits?.memory ? `${gib(m.resources.limits.memory)}Gi` : '—'}</td>
                   <td className="num">{m.restarts}</td>
                   <td title={m.startedAt ?? undefined}>{relTime(m.startedAt)}</td>
+                  <td>
+                    <button className="btn btn-ghost btn-sm teardown-trigger" onClick={() => raiseTearDown(m.id)}>
+                      Tear down
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>

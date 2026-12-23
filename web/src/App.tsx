@@ -41,6 +41,7 @@ import { Toasts } from './components/Toasts';
 import { Login } from './pages/Login';
 import { Overview } from './pages/Overview';
 import { Machines } from './pages/Machines';
+import { CreateMachine } from './pages/CreateMachine';
 import { Attention } from './pages/Attention';
 import { MachineDetail } from './pages/MachineDetail';
 import { Logs } from './pages/Logs';
@@ -144,6 +145,10 @@ export function App() {
                         <Routes>
                           <Route path="/overview" element={<Overview />} />
                           <Route path="/machines" element={<Machines />} />
+                          {/* M9: the wizard. Listed above the `:name` wildcard — the
+                              router ranks the static segment higher anyway, and reading
+                              order should not depend on that. */}
+                          <Route path="/machines/new" element={<CreateMachine />} />
                           <Route path="/attention" element={<Attention />} />
                           <Route path="/machines/:name" element={<MachineDetail />} />
                           <Route path="/machines/:name/logs" element={<Logs />} />

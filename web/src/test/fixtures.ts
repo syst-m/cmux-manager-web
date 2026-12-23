@@ -31,6 +31,7 @@ import type {
   LeaseWithToken,
   LogPage,
   LoginResult,
+  MachineCreateRequest,
   NamespaceGrant,
   NamespaceListResponse,
   QueryResult,
@@ -43,6 +44,8 @@ import type {
   SessionMetrics,
   SessionStats,
   SessionSummary,
+  TerminalSession,
+  TerminalSessionList,
   TokenCreateResult,
   TokenListResponse,
   User,
@@ -104,6 +107,42 @@ export const namespaceGrantList: NamespaceListResponse = {
   nextCursor: null,
   totalCount: 2,
 };
+
+// ─── M9/M10: the wizard's body and the terminal index (WP106's API, WP107's web) ─
+
+/**
+ * `MachineCreateRequest` — the wizard's wire body. The name rides in the path;
+ * this carries the render's four fields. Resources, storage size and key are the
+ * template's committed values until a milestone carries them through.
+ */
+export const machineCreateRequest: MachineCreateRequest = {
+  namespace: 'cmux-u-sam',
+  template: 'cmux',
+  image: 'ghcr.io/ade/cmux:v1.1.0',
+  owner: 'sam',
+};
+
+/** One ts_ row (§14 / M10): the metadata half of a terminal — its `id` is the `/ws/exec` frame's pid. */
+export const terminalSession: TerminalSession = {
+  id: 'ts_9f2c8a4e',
+  name: 'term-9f2c8a4e',
+  socket: 'cmux-sam',
+  machine: SESSION,
+  namespace: 'cmux-u-sam',
+  owner: 'sam',
+  createdAt: '2026-12-18T09:00:00Z',
+  lastSeenAt: '2026-12-18T09:12:00Z',
+};
+
+/** The terminal index — a machine's session resolved by the terminal page. */
+export const terminalSessionList: TerminalSessionList = {
+  items: [terminalSession],
+  nextCursor: null,
+  totalCount: 1,
+};
+
+/** The empty index — the first-attach shape: the page POSTs the row into it. */
+export const emptyTerminalList: TerminalSessionList = { items: [], nextCursor: null, totalCount: 0 };
 
 // ─── Sessions ───────────────────────────────────────────────────────────────
 
