@@ -88,6 +88,13 @@ spec:
             # Explicit rather than the kubelet default, because automount is off (§1.4).
             - name: CMXW_KUBE_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            # M9 (WP104): the managed namespace *set*. Operators widen it by hand — a comma-
+            # separated list, e.g. "ade-sandbox,ade-team-two" — once each namespace carries the
+            # RoleBinding 00-rbac.yaml ships and the manager's provisioner grant covers. Unset or
+            # empty, kube.Config.Normalize folds CMXW_KUBE_NAMESPACE's own value in and the set is
+            # exactly the single namespace above: the pre-M9 behaviour, byte-identical.
+            - name: CMXW_KUBE_NAMESPACES
+              value: "ade-sandbox"
             - name: CMXW_KUBE_API
               value: https://kubernetes.default.svc
             - name: CMXW_KUBE_TOKEN_FILE

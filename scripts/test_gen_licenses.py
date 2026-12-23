@@ -102,7 +102,11 @@ def build_tree(root: str) -> None:
     # module provides package …/web` — and go-licenses exits 1 — unless both the
     # package file and its embedded tree are present. Only those two are copied;
     # web/node_modules is a worktree symlink the tree has no use for.
-    for pkg in ("cmd", "internal", "api", os.path.join("web", "dist")):
+    # machinetemplates/ rides along for the same reason it rides along in the
+    # Dockerfile (WP104): it is a top-level Go package and internal/kube imports
+    # it — drop it and the missing import breaks `go list ./...` in this tree the
+    # same way, and go-licenses exits 1.
+    for pkg in ("cmd", "internal", "api", "machinetemplates", os.path.join("web", "dist")):
         src = os.path.join(REPO_ROOT, pkg)
         if os.path.isdir(src):  # absent in a young worktree: not load-bearing here
             shutil.copytree(src, os.path.join(root, pkg), dirs_exist_ok=True)

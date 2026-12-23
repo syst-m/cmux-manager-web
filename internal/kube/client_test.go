@@ -22,6 +22,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,9 +69,41 @@ func TestConfigNormalizeFillsTheDefaults(t *testing.T) {
 	}
 
 	// Normalize is idempotent, which is what lets New call it once and hand the result to everything.
-	if twice := (Config{}).Normalize().Normalize(); twice != got {
+	// (A DeepEqual, not a ==: M9's Namespaces slice makes Config incomparable — the M104 lesson
+	// the three comparisons in this file all carry now.)
+	if twice := (Config{}).Normalize().Normalize(); !reflect.DeepEqual(twice, got) {
 		t.Errorf("Normalize is not idempotent: %+v then %+v", got, twice)
 	}
+
+	// The M9 default: an unset Namespaces degenerates to the set the old single key implied —
+	// exactly [Namespace]. This is the rollback lever's other end: unset CMXW_KUBE_NAMESPACES
+	// and the client watches the one namespace it watched before WP104.
+	if len(got.Namespaces) != 1 || got.Namespaces[0] != DefaultNamespace {
+		t.Errorf("empty Namespaces normalised to %v, want [%s] — the set's default IS Namespace's "+
+			"value and must never be empty", got.Namespaces, DefaultNamespace)
+	}
+
+	// An explicit set survives, deduped and trimmed, with Namespace prepended: a caller may name
+	// the manager's own namespace inside the list, or pad it with blanks, and the set is the same.
+	multi := Config{Namespace: "ade-home", Namespaces: []string{"ade-home", " beta ", "beta", "gamma", ""}}.Normalize()
+	if want := []string{"ade-home", "beta", "gamma"}; !slicesEqual(multi.Namespaces, want) {
+		t.Errorf("Namespaces %+v normalised to %+v, want %v (deduped, trimmed, Namespace first)",
+			multi.Namespaces, multi.Namespaces, want)
+	}
+}
+
+// slicesEqual compares two string slices by value; Config's Namespaces field makes it the only
+// way to compare two Configs' sets in this file.
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // TestInClusterIsTheDocumentedDeploymentConfig pins the shape the Deployment runs with. It is the one
@@ -87,7 +120,11 @@ func TestInClusterIsTheDocumentedDeploymentConfig(t *testing.T) {
 		t.Errorf("InCluster() named credentials (%+v); in-cluster means the mounted service account "+
 			"volume supplies them", got)
 	}
-	if n := got.Normalize(); n != got {
+	if want := []string{DefaultNamespace}; !slicesEqual(got.Namespaces, want) {
+		t.Errorf("InCluster().Namespaces = %v, want %v — the Deployment's single-namespace shape",
+			got.Namespaces, want)
+	}
+	if n := got.Normalize(); !reflect.DeepEqual(n, got) {
 		t.Errorf("InCluster() is not already normalised: %+v vs %+v", got, n)
 	}
 }
@@ -645,8 +682,8 @@ func TestTheClientExposesWhatItWasBuiltWith(t *testing.T) {
 	cfg := Config{Namespace: "ade-other", API: "https://explicit.example:6443", Resync: 30 * time.Second}
 	client := newTestClient(t, cfg)
 
-	if got := client.Config(); got != cfg.Normalize() {
-		t.Errorf("Config() = %+v, want the normalised %+v", got, cfg.Normalize())
+	if got, want := client.Config(), cfg.Normalize(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Config() = %+v, want the normalised %+v", got, want)
 	}
 	rc := client.RESTConfig()
 	if rc == nil {

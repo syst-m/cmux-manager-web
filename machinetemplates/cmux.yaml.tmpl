@@ -1,0 +1,112 @@
+# cmux machine bundle — D8's template, WP104.
+#
+# NOT rendered by scripts/render-manifests.py: that script owns deploy/templates/ and the
+# cluster-side manifests. This file is rendered at runtime by internal/kube/machine.go, which
+# substitutes the seven placeholders below, stamps every document with cmux.io/rendered-from
+# (sha256 of this file's raw bytes) and cmux.io/owner (the requesting user), and applies the
+# result. Its gate is internal/kube/machine_test.go.
+#
+# Placeholders:
+#   __NAME__       the machine's name — the StatefulSet and Service names and every house label
+#   __NAMESPACE__  the namespace the machine lives in
+#   __IMAGE__      the dev image the machine runs
+#   __REPLICAS__   StatefulSet replicas (1 unless a caller says otherwise)
+#   __CPU__        per-replica CPU request
+#   __MEMORY__     per-replica memory request
+#   __STORAGE__    the data volumeClaimTemplate's size
+#
+# The cmux machine is the sshd development shell: port 2222 is the daemon, 7777 the web terminal
+# (the ws-pty endpoint a browser terminal attaches to).
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: cmux
+spec:
+  replicas: __REPLICAS__
+  serviceName: __NAME__-headless
+  selector:
+    matchLabels:
+      app: __NAME__
+  template:
+    metadata:
+      labels:
+        app: __NAME__
+        app.kubernetes.io/name: __NAME__
+        app.kubernetes.io/instance: __NAME__
+        app.kubernetes.io/part-of: ade-sandbox
+        app.kubernetes.io/component: cmux
+    spec:
+      containers:
+        - name: dev
+          image: __IMAGE__
+          ports:
+            - name: cmux
+              containerPort: 2222
+            - name: ws-pty
+              containerPort: 7777
+          resources:
+            requests:
+              cpu: __CPU__
+              memory: __MEMORY__
+          volumeMounts:
+            - name: data
+              mountPath: /home/dev
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        resources:
+          requests:
+            storage: __STORAGE__
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__-headless
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: cmux
+spec:
+  clusterIP: None
+  selector:
+    app: __NAME__
+  ports:
+    - name: cmux
+      port: 2222
+    - name: ws-pty
+      port: 7777
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: __NAME__
+  namespace: __NAMESPACE__
+  labels:
+    app: __NAME__
+    app.kubernetes.io/name: __NAME__
+    app.kubernetes.io/instance: __NAME__
+    app.kubernetes.io/part-of: ade-sandbox
+    app.kubernetes.io/component: cmux
+spec:
+  type: ClusterIP
+  selector:
+    app: __NAME__
+  ports:
+    - name: cmux
+      port: 2222
+    - name: ws-pty
+      port: 7777
