@@ -1,23 +1,38 @@
 package api
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
-// users.go — api.md §9 (v1.1): the user list, the role write, and the API-token CRUD. §2.7's
-// whoami read lives here too: it answers the same dto.User the list is made of, so the file owns
-// the one user-shaped response in the API.
+// users.go — api.md §9 (v1.1): the user list, the role write, the namespace grant routes, and the
+// API-token CRUD. §2.7's whoami read lives here too: it answers the same dto.User the list is made
+// of, so the file owns the one user-shaped response in the API.
 //
-// v1 has no users table — plan.md puts it in v1.1 and api.md §2.3 says roles resolve per request from
-// the Secret / freeidp group claim — so the "list" is the local credential source (auth.LocalUsers)
-// plus each account's token count, which is exactly what v1 knows. The endpoint exists now so the
-// v1.1 table has a route to answer through instead of a route to add.
+// M8 (WP101) moved the read and the role write off auth.LocalUsers and onto the store. The v1 read
+// path was the local credential source (auth.LocalUsers) plus each account's token count — which is
+// what v1 knew — and the table only existed so the v1.1 route had a route to answer through. Now
+// store.Users() is the single user surface: buildDeps seeds the table from the auth Secret, login.go
+// seeds it again at both mints (seedUser), and OIDC-only accounts — rows whose PasswordHash is the
+// empty string LocalUsers structurally refuses to index — finally appear on the list. C1's
+// consequence for this file: the `Auth.Local == nil → notImplemented` guard is gone, replaced by the
+// guard the route always belonged behind (`Store == nil`), and source/sub come from the row instead
+// of the credential that happened to authenticate.
+//
+// The grant routes are the same table's tenancy face: GET/POST /api/v1/users/{id}/namespaces and
+// DELETE …/namespaces/{namespace} read and write store.Namespaces() — D2's bindings, keyed on the
+// sub claim — the same rows auth.Config.Grants answers per request and login.go's default
+// cmux-u-<username> seed creates. They are also what the session routes scope against: a member's
+// session list is the intersection of the pod set with their grant set (sessions.go).
 //
 // The token routes are implemented against auth.MemoryTokenStore, the only v1 implementation: the
 // Authenticator carries the TokenStore *interface* (Lookup only), and listing, minting or revoking
@@ -28,8 +43,10 @@ import (
 // subject projected onto dto.User, the same schema §9's list is built from, not a second user type.
 //
 // B1: the SPA called this URL before the spec declared it (WP7 closed the client half); WP8 gave
-// it the spec entry, the doc row, and this handler in one commit. M3 fills body detail against
-// the signature below — web/src/api/types.ts's User is what the SPA keeps deserialising either way.
+// it the spec entry, the doc row, and this handler in one commit. M8 added the one field the
+// subject now carries that the table alone cannot answer: Namespaces — the grant set authenticate
+// attached per request. C9 asserts it by value on the OIDC leg, which is what keeps §9.2's new
+// User.namespaces field honest on this route.
 func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 	sub, ok := auth.SubjectFrom(req)
 	if !ok {
@@ -40,12 +57,13 @@ func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	user := dto.User{
-		ID:       sub.ID,
-		Username: sub.Username,
-		Source:   userSource(sub, r.deps.Auth),
-		Sub:      sub.ID,
-		Groups:   sub.Groups,
-		Role:     dto.Role(sub.Role),
+		ID:         sub.ID,
+		Username:   sub.Username,
+		Source:     userSource(sub, r.deps.Auth),
+		Sub:        sub.ID,
+		Groups:     sub.Groups,
+		Role:       dto.Role(sub.Role),
+		Namespaces: sub.Namespaces,
 	}
 	if tokens, hasTokens := r.tokenStore(); hasTokens {
 		user.TokenCount = countTokens(tokens, sub.ID)
@@ -55,7 +73,7 @@ func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 
 // userSource maps the subject's credential onto the spec's User.source enum (oidc | local | both).
 // A Bearer token carries its owner, not its source: an owner in the local list reports the source
-// that account has (§9.1's merge — the v1.1 users table decides "both"), and every other subject
+// that account has (§9.1's merge — the store's row decides "both"), and every other subject
 // arrived via freeidp.
 func userSource(sub auth.Subject, a *auth.Authenticator) string {
 	switch sub.Credential {
@@ -73,66 +91,97 @@ func userSource(sub auth.Subject, a *auth.Authenticator) string {
 	}
 }
 
-// handleUsers is GET /api/v1/users (api.md §9.1, admin): the accounts v1 knows, with their roles and
-// token counts.
+// handleUsers is GET /api/v1/users (api.md §9.1, admin): the accounts the table holds, with their
+// roles, token counts and grant sets. Store-driven since WP101 — the row's source and sub are the
+// row's own, which is the only way an OIDC-only account (a row with the empty PasswordHash) is
+// visible here at all: it was never in LocalUsers' index to begin with.
 func (r *Router) handleUsers(w http.ResponseWriter, req *http.Request) {
-	if r.deps.Auth == nil || r.deps.Auth.Local == nil {
+	if r.deps.Store == nil {
 		notImplemented(w, req)
 		return
 	}
+	ctx := req.Context()
 	tokens, hasTokens := r.tokenStore()
-	users := r.deps.Auth.Local.Users()
+	users, total, err := r.deps.Store.Users().List(ctx, limit(req), req.URL.Query().Get("cursor"))
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	// List is newest-first (the seq order); the route has always answered sorted by username, and
+	// a page is sorted the same way so two pages of the same table read as one table.
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 
-	body := dto.UserListResponse{TotalCount: int64(len(users))}
-	for _, u := range users {
-		body.Users = append(body.Users, localUserDTO(u, tokens, hasTokens))
+	body := dto.UserListResponse{TotalCount: int64(total)}
+	for _, row := range users {
+		u := store.UserDTO(row)
+		if hasTokens {
+			u.TokenCount = countTokens(tokens, row.Username)
+		}
+		u.Namespaces = namespacesOf(r.deps.Store, ctx, row)
+		body.Users = append(body.Users, u)
 	}
+	body.NextCursor = cursor(total, len(body.Users))
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
-// localUserDTO is one local account projected onto dto.User — the projection §9.1's list is built from
-// and §9.2's role write answers with, so the two endpoints cannot describe the same account differently.
-// The token count rides only when the concrete store is available (see tokenStore's note).
-func localUserDTO(u auth.LocalUser, tokens *auth.MemoryTokenStore, hasTokens bool) dto.User {
-	user := dto.User{
-		ID:       u.Username,
-		Username: u.Username,
-		Source:   "local",
-		Sub:      u.Username,
-		Role:     dto.Role(u.Role),
+// grantSubKey is the key a user's namespace grants are written and read under: the sub claim when
+// the row carries one (every OIDC-minted row does — auth's grantSub names the same claim), and the
+// row's id otherwise, which is the username for a local account. F64 pins the claim; this is the
+// handler-side reader of the same convention.
+func grantSubKey(u store.User) string {
+	if u.Sub != "" {
+		return u.Sub
 	}
-	if hasTokens {
-		user.TokenCount = countTokens(tokens, u.Username)
-	}
-	return user
+	return u.ID
 }
 
-// handleUserRole is PUT /api/v1/users/{id}/role (api.md §9.2, admin): set one account's role, with the
-// body's message feeding the audit entry and §1.7's dry-run path alongside it.
+// namespacesOf is one row's grant set — what User.namespaces carries on the list, the per-row
+// twin of the field /api/v1/me answers from the subject. A failing read leaves it nil: the list
+// is a read surface, and one bad grant lookup must not take the whole table down.
+func namespacesOf(st store.Store, ctx context.Context, u store.User) []string {
+	grants, err := st.Namespaces().ListForSub(ctx, grantSubKey(u))
+	if err != nil || len(grants) == 0 {
+		// nil for "nothing granted", the same null handleMe answers from a subject whose
+		// Namespaces authenticate left nil — the two read surfaces share one empty shape.
+		return nil
+	}
+	out := make([]string, len(grants))
+	for i, g := range grants {
+		out[i] = g.Namespace
+	}
+	return out
+}
+
+// userByID resolves a {id} path parameter against the users table. Get is keyed on id; the route
+// family has always accepted any casing of it (a write addressed as BOB resolved to bob), and
+// rows carry the name as their id — so a miss retries once lowercased. Any other error propagates
+// for the caller to map.
+func userByID(ctx context.Context, repo store.UsersRepository, id string) (store.User, error) {
+	u, err := repo.Get(ctx, id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) || id == strings.ToLower(id) {
+			return store.User{}, err
+		}
+		if lower, lerr := repo.Get(ctx, strings.ToLower(id)); lerr == nil {
+			return lower, nil
+		}
+	}
+	return u, err
+}
+
+// handleUserRole is PUT /api/v1/users/{id}/role (api.md §9.2, admin): set one account's role, with
+// the body's message feeding the audit entry and §1.7's dry-run path alongside it.
 //
-// The stub's objection to implementing this was that "v1's auth.LocalUsers has no per-user update — only
-// SetUsers, which replaces the whole list", so a role write "would work today and be rewritten the day
-// the table exists". The brief asks why that objection is wrong, and there are two answers, one provable
-// and one about what a route contract is:
-//
-//   - SetUsers(Users()) is lossless, so the write is expressible rather than approximated.
-//     auth.NewLocalUsers indexes only accounts with a non-empty PasswordHash, Users() returns exactly
-//     that index, and SetUsers skips an account whose hash is empty and errors only on an empty username
-//     or an unparseable role. Every account Users() can hand back is therefore one SetUsers re-indexes
-//     unchanged, so replacing the list with itself and one role field changed cannot drop or mutate
-//     another account. The "replaces the whole list" risk the comment named is empty for this call shape.
-//   - "Rewritten when the table exists" describes where the role is stored, not what the route promises.
-//     §9.2's contract is four things: set one account's role, feed the message to the audit entry, answer
-//     the user with the new role, support ?dryRun=true. All four are satisfiable now, and v1.1 swaps the
-//     storage behind this body rather than the body. A 501 on a route whose behaviour is fully specified
-//     and fully implementable is the worse answer — openapi declares its response and web/src/pages/
-//     Settings.tsx renders the control that calls it.
+// The write went through SetUsers(replaced) until M8: read the whole list, change one account's
+// role, replace the list — lossless, but a rewrite of every row to move one field. The store now
+// owns the row (WP99's UsersRepository), so the write is Users().SetRole: one row, no collateral
+// by construction, and the response is the account re-read from the same table.
 func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) {
-	if r.deps.Auth == nil || r.deps.Auth.Local == nil {
+	if r.deps.Store == nil {
 		notImplemented(w, req)
 		return
 	}
+	ctx := req.Context()
 	id := pathParam(req, "id")
 	var body dto.RoleChangeRequest
 	if err := decodeJSON(req, &body); err != nil {
@@ -147,8 +196,12 @@ func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) {
 		writeValidationFailed(w, req, []string{err.Error()})
 		return
 	}
-	target, found := r.deps.Auth.Local.Get(id)
-	if !found {
+	target, err := userByID(ctx, r.deps.Store.Users(), id)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			WriteAuthError(w, req, err)
+			return
+		}
 		notFound(w, req, "user", id)
 		return
 	}
@@ -163,17 +216,8 @@ func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) {
 	if !r.writeGate(w, req, plan, false) {
 		return
 	}
-	// The write: the whole list, with one account's role replaced. See the comment above for why that is
-	// lossless here, and why the v1.1 users table changes this line and not the route.
-	users := r.deps.Auth.Local.Users()
-	replaced := make([]auth.LocalUser, 0, len(users))
-	for _, u := range users {
-		if strings.EqualFold(u.Username, target.Username) {
-			u.Role = role
-		}
-		replaced = append(replaced, u)
-	}
-	if err := r.deps.Auth.Local.SetUsers(replaced); err != nil {
+	// The write: one row's role, through the repository that owns the row.
+	if err := r.deps.Store.Users().SetRole(ctx, target.ID, store.Role(role)); err != nil {
 		WriteAuthError(w, req, err)
 		return
 	}
@@ -187,16 +231,228 @@ func (r *Router) handleUserRole(w http.ResponseWriter, req *http.Request) {
 	// The response is the account as the store now holds it, re-read rather than echoed: openapi's
 	// putUserRole answers "The user with the new role", and re-reading is what proves the write happened
 	// instead of asserting it.
-	updated, ok := r.deps.Auth.Local.Get(target.Username)
-	if !ok {
-		// SetUsers accepted the list, so the account is indexed; a miss here means the store changed
+	updated, err := r.deps.Store.Users().Get(ctx, target.ID)
+	if err != nil {
+		// SetRole accepted the write, so the row exists; a miss here means the store changed
 		// under the request, which is a wiring failure rather than a 404 about an account the caller
 		// just successfully wrote.
 		WriteErrorf(w, req, http.StatusInternalServerError, "internal",
-			"user %s is not indexed after the role write", target.Username)
+			"user %s is not in the table after the role write", target.Username)
 		return
 	}
-	_ = writeDTO(w, req, http.StatusOK, localUserDTO(updated, tokens, hasTokens))
+	_ = writeDTO(w, req, http.StatusOK, rowUserDTO(r.deps.Store, ctx, updated, tokens, hasTokens))
+}
+
+// rowUserDTO projects a store row onto the wire user: the shared store.UserDTO plus the two fields
+// the row does not carry — the token count, when the concrete token store is available, and the
+// grant set. The list and the role write answer through it, so the two cannot describe the same
+// account differently.
+func rowUserDTO(st store.Store, ctx context.Context, u store.User, tokens *auth.MemoryTokenStore, hasTokens bool) dto.User {
+	user := store.UserDTO(u)
+	if hasTokens {
+		user.TokenCount = countTokens(tokens, u.Username)
+	}
+	user.Namespaces = namespacesOf(st, ctx, u)
+	return user
+}
+
+// handleUserNamespaces is GET /api/v1/users/{id}/namespaces (api.md §9.2 / M8, admin): the user's
+// namespace grants, row by row — the same set User.namespaces carries on the list, projected with
+// the sub and the grant clock instead of as a bare name list.
+func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Store == nil {
+		notImplemented(w, req)
+		return
+	}
+	ctx := req.Context()
+	target, err := userByID(ctx, r.deps.Store.Users(), pathParam(req, "id"))
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			WriteAuthError(w, req, err)
+			return
+		}
+		notFound(w, req, "user", pathParam(req, "id"))
+		return
+	}
+	grants, err := r.deps.Store.Namespaces().ListForSub(ctx, grantSubKey(target))
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	body := dto.NamespaceListResponse{TotalCount: int64(len(grants))}
+	for _, g := range grants {
+		body.Namespaces = append(body.Namespaces, dto.NamespaceGrant{
+			Namespace: g.Namespace,
+			Sub:       g.Sub,
+			Username:  g.Username,
+			GrantedAt: rfc3339(g.GrantedAt),
+		})
+	}
+	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// handleUserNamespacePut is POST /api/v1/users/{id}/namespaces (api.md §9.2 / M8, admin): grant the
+// user one namespace. The message feeds the audit entry the way §9.2's role write feeds its own,
+// and an existing grant for the same namespace is re-asserted with its grantedAt preserved — the
+// Upsert-shaped idempotency every store write in the wave shares, applied here through the one
+// Put the repository has.
+func (r *Router) handleUserNamespacePut(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Store == nil {
+		notImplemented(w, req)
+		return
+	}
+	ctx := req.Context()
+	target, err := userByID(ctx, r.deps.Store.Users(), pathParam(req, "id"))
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			WriteAuthError(w, req, err)
+			return
+		}
+		notFound(w, req, "user", pathParam(req, "id"))
+		return
+	}
+	var body dto.NamespaceGrantRequest
+	if err := decodeJSON(req, &body); err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	if strings.TrimSpace(body.Namespace) == "" {
+		writeValidationFailed(w, req, []string{"namespace: required (e.g. cmux-u-alice)"})
+		return
+	}
+	subKey := grantSubKey(target)
+	// A grant already held survives the write with its original clock: Put replaces the row, and
+	// re-asserting a grant must not rewrite history the audit trail could quote.
+	grantedAt := time.Time{}
+	if existing, err := r.deps.Store.Namespaces().ListForSub(ctx, subKey); err == nil {
+		for _, g := range existing {
+			if g.Namespace == body.Namespace {
+				grantedAt = g.GrantedAt
+			}
+		}
+	}
+	plan := dto.DryRunResponse{
+		Action:        auditActionForPath(req.URL.Path),
+		Before:        map[string]any{"sub": subKey, "namespace": body.Namespace, "granted": !grantedAt.IsZero()},
+		After:         map[string]any{"sub": subKey, "namespace": body.Namespace, "granted": true},
+		SideEffects:   []string{"the user's grant set gains the namespace; it takes effect on their next request — grants resolve per request (M8)"},
+		Reversibility: "the grant is removed again by DELETE …/namespaces/{namespace}",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
+	if err := r.deps.Store.Namespaces().Put(ctx, store.NamespaceGrant{
+		Namespace: body.Namespace,
+		Sub:       subKey,
+		Username:  target.Username,
+		GrantedAt: grantedAt,
+	}); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	r.auditAction(req, logx.AuditEvent{
+		Action: auditActionForPath(req.URL.Path),
+		Target: target.Username,
+		Before: plan.Before,
+		After:  plan.After,
+		Extra:  map[string]any{"message": body.Message},
+	})
+	// The response is the grant as the store now holds it — re-read, so grantedAt is the store's
+	// stamp and not this handler's best guess at it.
+	if grant, ok := grantByName(r.deps.Store, ctx, subKey, body.Namespace); ok {
+		_ = writeDTO(w, req, http.StatusOK, grant)
+		return
+	}
+	WriteErrorf(w, req, http.StatusInternalServerError, "internal",
+		"grant %s/%s is not in the table after the write", subKey, body.Namespace)
+}
+
+// handleUserNamespaceDelete is DELETE /api/v1/users/{id}/namespaces/{namespace} (api.md §9.2 /
+// M8, admin): revoke one namespace. A delete has no response body (§1.1), so the answer is a bare
+// 204. This is the mirror of the session routes' denial: a member who does not hold a namespace
+// is scoped out of it here, and a member the table still holds is taken off their list.
+func (r *Router) handleUserNamespaceDelete(w http.ResponseWriter, req *http.Request) {
+	if r.deps.Store == nil {
+		notImplemented(w, req)
+		return
+	}
+	ctx := req.Context()
+	target, err := userByID(ctx, r.deps.Store.Users(), pathParam(req, "id"))
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) {
+			WriteAuthError(w, req, err)
+			return
+		}
+		notFound(w, req, "user", pathParam(req, "id"))
+		return
+	}
+	ns := pathParam(req, "namespace")
+	subKey := grantSubKey(target)
+	// The trailing /{namespace} segment is the grant's identity, not part of the action — the
+	// row and the dry-run plan both name the auditActionForPath of the grant family itself.
+	action := auditActionForPath(strings.TrimSuffix(req.URL.Path, "/"+ns))
+	// Existence is checked before the gate so the 404 does not depend on a dry run — and an
+	// unknown grant answers 404 rather than staging a delete for nothing.
+	grants, err := r.deps.Store.Namespaces().ListForSub(ctx, subKey)
+	if err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	if !containsGrant(grants, ns) {
+		notFound(w, req, "namespace", ns)
+		return
+	}
+	plan := dto.DryRunResponse{
+		Action:        action,
+		Before:        map[string]any{"sub": subKey, "namespace": ns, "granted": true},
+		After:         map[string]any{"sub": subKey, "namespace": ns, "granted": false},
+		SideEffects:   []string{"the user's grant set loses the namespace; it takes effect on their next request — grants resolve per request (M8)"},
+		Reversibility: "the grant is written back by POST …/namespaces with the namespace in the body",
+	}
+	if !r.writeGate(w, req, plan, false) {
+		return
+	}
+	if err := r.deps.Store.Namespaces().Delete(ctx, subKey, ns); err != nil {
+		WriteAuthError(w, req, err)
+		return
+	}
+	r.auditAction(req, logx.AuditEvent{
+		Action: action,
+		Target: target.Username,
+		Before: plan.Before,
+		After:  plan.After,
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// grantByName re-reads one grant for the write response. A miss after a successful write is a
+// wiring failure, so the caller treats it as such rather than as a 404.
+func grantByName(st store.Store, ctx context.Context, sub, namespace string) (dto.NamespaceGrant, bool) {
+	grants, err := st.Namespaces().ListForSub(ctx, sub)
+	if err != nil {
+		return dto.NamespaceGrant{}, false
+	}
+	for _, g := range grants {
+		if g.Namespace == namespace {
+			return dto.NamespaceGrant{
+				Namespace: g.Namespace,
+				Sub:       g.Sub,
+				Username:  g.Username,
+				GrantedAt: rfc3339(g.GrantedAt),
+			}, true
+		}
+	}
+	return dto.NamespaceGrant{}, false
+}
+
+// containsGrant reports whether the user holds the namespace.
+func containsGrant(grants []store.NamespaceGrant, namespace string) bool {
+	for _, g := range grants {
+		if g.Namespace == namespace {
+			return true
+		}
+	}
+	return false
 }
 
 // handleUserTokensList is GET /api/v1/users/{id}/tokens (api.md §9.2, admin): the account's tokens —

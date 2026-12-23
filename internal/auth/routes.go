@@ -51,9 +51,11 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: the 50 paths api/openapi.yaml declares, the SPA shell trio
+// Default returns the v1 table: the 52 paths api/openapi.yaml declares, the SPA shell trio
 // (`/`, `/assets/*`, `/api/openapi.yaml`) among them — WP40 declared all three after the spec
-// covered only the 46 API paths and the table carried three routes the spec did not describe.
+// covered only the 46 API paths and the table carried three routes the spec did not describe. WP101
+// took the table 50 → 52 paths with M8's three tenancy routes (index rows 41–43); the row count
+// overall (52 → 55) is what internal/api's Register check and router test assert.
 //
 // The group assignment follows api.md §2.1's table with one documented addition: /login and
 // /login/callback exist in the spec and in the OIDC flow (§2.2) but in none of the table's rows.
@@ -143,6 +145,10 @@ func Default() Table {
 		{Method: http.MethodGet, Path: "/api/v1/users/{id}/tokens", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodPost, Path: "/api/v1/users/{id}/tokens", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodDelete, Path: "/api/v1/users/{id}/tokens/{tokenId}", Group: GroupApp, Role: RoleAdmin},
+		// --- app: M8 tenancy (WP101) — the namespace-grant family, index rows 41–43 ----------
+		{Method: http.MethodGet, Path: "/api/v1/users/{id}/namespaces", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodPost, Path: "/api/v1/users/{id}/namespaces", Group: GroupApp, Role: RoleAdmin},
+		{Method: http.MethodDelete, Path: "/api/v1/users/{id}/namespaces/{namespace}", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodGet, Path: "/api/v1/audit", Group: GroupApp, Role: RoleAdmin},
 
 		// --- app: Prometheus proxy (api.md §11) --------------------------------------------

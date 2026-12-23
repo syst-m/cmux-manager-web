@@ -1,6 +1,7 @@
 package api
 
-// login_test.go — WP61's coverage of POST /api/v1/logout (api.md §2.8, index row 40).
+// login_test.go — WP61's coverage of POST /api/v1/logout (api.md §2.8, index row 40), plus M8's
+// coverage of seedUser (WP101): the users-table row both login mints establish.
 //
 // The logout is the handler half of F10's missing combined method: handleLogout delegates both
 // halves to auth.SessionStore.Logout, so the tests here assert the two things the response owes a
@@ -9,16 +10,34 @@ package api
 // session_test.go proves the same two halves one layer down; this file proves the route exists, the
 // gate lets a logged-in caller through it (cookie with §2.5's CSRF header, or Bearer), and the body
 // is the ended credential's summary — §2.3's LoginResult, not a logout-only type.
+//
+// The seedUser half (the tests after the "seedUser" banner below) closes WP101's verification gap:
+// the coordinator's `if true { return }` mutation right after the Store nil-check survived the
+// whole suite — the seam between auth and the M8 users table had no assertion on it. The four
+// tests below pin the behaviour login.go's comment claims: the local mint, the OIDC mint, the
+// merge onto an existing row (the `existing` branch's "both" source), and the grant clock's
+// preservation across a repeat login.
 
 import (
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // logoutFixture is newAuthRouter over a both-mode authenticator, plus the session store handle the
@@ -122,5 +141,325 @@ func TestLogoutBearerCaller(t *testing.T) {
 	}
 	if got.Username != "tester" || got.Role != dto.Role(auth.RoleAdmin) {
 		t.Errorf("logout body = %s/%s, want tester/admin", got.Username, got.Role)
+	}
+}
+
+// ——— M8 (WP101): seedUser ———
+
+// seedFixture is a both-mode authenticator with one local account and a fake IdP. The IdP is an
+// httptest server answering two paths: /jwks publishes the public half of a test-minted RSA key
+// (the modulus and exponent, base64url big-endian per RFC 7517 §6.3.1), and /token answers the code
+// exchange with whatever id_token idToken holds — the exchange itself is unmodelled, so any code
+// works. The OIDC config names the same server for issuer, token endpoint and JWKS endpoint, so
+// Verify's `iss` check passes against a claim the fixture writes itself. The auth package's own
+// test harness (mustRP, testKeys) lives in _test.go files of package auth and cannot be imported
+// from here, so the fixture signs its own JWS: the module has no JWT dependency by design (jwks.go's
+// header note), and RS256 over SHA-256 is a few lines of crypto/rsa.
+//
+// The local account carries a real bcrypt hash: seedUser copies the credential source's hash onto
+// the row, so the assertion compares against the exact string auth.HashPassword minted. The "*"
+// the other fixtures use would accept nothing and would not tell the copy from a placeholder.
+type seedFixture struct {
+	t         *testing.T
+	router    *Router
+	store     *store.Memory
+	idpURL    string
+	key       *rsa.PrivateKey
+	frankHash string
+
+	// idToken is the token /token answers with; each test sets it before driving the callback.
+	// The mutex keeps the handler goroutine's read of it honest under -race.
+	idToken string
+	mu      sync.Mutex
+}
+
+const seedFixtureKid = "seed-test-key"
+
+func newSeedFixture(t *testing.T) *seedFixture {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	f := &seedFixture{t: t, key: key}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/jwks":
+			n := base64.RawURLEncoding.EncodeToString(key.PublicKey.N.Bytes())
+			e := base64.RawURLEncoding.EncodeToString(new(big.Int).SetInt64(int64(key.PublicKey.E)).Bytes())
+			w.Header().Set("Content-Type", "application/json")
+			// The recorder's writes cannot fail; the explicit discard satisfies errcheck, which
+			// lint-go runs over the test files too.
+			_, _ = fmt.Fprintf(w, `{"keys":[{"kty":"RSA","kid":%q,"use":"sig","alg":"RS256","n":%q,"e":%q}]}`,
+				seedFixtureKid, n, e)
+		case "/token":
+			f.mu.Lock()
+			tok := f.idToken
+			f.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"access_token":"seed-test-access","token_type":"Bearer","expires_in":3600,"id_token":%q}`, tok)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	f.idpURL = srv.URL
+
+	frankHash, err := auth.HashPassword("s3cret-frank")
+	if err != nil {
+		t.Fatalf("auth.HashPassword: %v", err)
+	}
+	f.frankHash = frankHash
+
+	a, err := auth.New(auth.Config{
+		Auth: "both", AuthMetrics: "none", Tokens: auth.NewMemoryTokenStore(),
+		OnAuthError: WriteAuthError,
+		OIDC: auth.OIDCConfig{
+			Issuer: srv.URL, AuthorizationURL: srv.URL + "/authorize",
+			TokenURL: srv.URL + "/token", JWKSURL: srv.URL + "/jwks",
+			ClientID: "cmxweb",
+		},
+		Local: auth.LocalConfig{Users: []auth.LocalUser{
+			{Username: "frank", DisplayName: "Frank Frandsen", Email: "frank@example.test",
+				Role: auth.RoleMember, PasswordHash: frankHash},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	f.router, f.store = newAuthRouter(t, a)
+	return f
+}
+
+// signIDToken hand-builds the id_token: an RS256 JWS over the fixture's key, carrying iss (the
+// fake issuer), aud (the client id Verify checks), a future exp, and any extra claims the test
+// names. Only the claims the Claims struct reads are set; the rest of the token is whatever a
+// minimal JWS needs.
+func (f *seedFixture) signIDToken(extra map[string]any) string {
+	b64 := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	claims := map[string]any{
+		"iss": f.idpURL,
+		"aud": "cmxweb",
+		"exp": time.Now().Add(time.Hour).Unix(),
+	}
+	for k, v := range extra {
+		claims[k] = v
+	}
+	payload, err := json.Marshal(claims)
+	if err != nil {
+		f.t.Fatalf("marshal id_token claims: %v", err)
+	}
+	signingInput := b64([]byte(`{"alg":"RS256","typ":"JWT","kid":"`+seedFixtureKid+`"}`)) +
+		"." + b64(payload)
+	sum := sha256.Sum256([]byte(signingInput))
+	sig, err := rsa.SignPKCS1v15(rand.Reader, f.key, crypto.SHA256, sum[:])
+	if err != nil {
+		f.t.Fatalf("rsa.SignPKCS1v15: %v", err)
+	}
+	return signingInput + "." + b64(sig)
+}
+
+// oidcLogin drives the §2.2 flow the callback needs: GET /login mints the state and 302s to the
+// authorize URL whose query carries it, and the callback replays that state with a code the fake
+// token endpoint accepts. Returns the callback's recorder.
+func (f *seedFixture) oidcLogin(idToken string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	f.mu.Lock()
+	f.idToken = idToken
+	f.mu.Unlock()
+	rec := doRequest(f.router, http.MethodGet, "/login", "")
+	if rec.Code != http.StatusFound {
+		f.t.Fatalf("GET /login = %d, want 302: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		f.t.Fatalf("parse /login Location %q: %v", rec.Header().Get("Location"), err)
+	}
+	state := loc.Query().Get("state")
+	if state == "" {
+		f.t.Fatalf("no state parameter in the /login redirect: %q", rec.Header().Get("Location"))
+	}
+	return doRequest(f.router, http.MethodGet, "/login/callback?code=seed-code&state="+url.QueryEscape(state), "")
+}
+
+// localLogin posts frank's credentials to /api/v1/login/local and demands the 200.
+func (f *seedFixture) localLogin() {
+	f.t.Helper()
+	body, err := json.Marshal(dto.LoginLocalRequest{Username: "frank", Password: "s3cret-frank"})
+	if err != nil {
+		f.t.Fatalf("marshal login body: %v", err)
+	}
+	if rec := doBody(f.router, http.MethodPost, "/api/v1/login/local", "", string(body)); rec.Code != http.StatusOK {
+		f.t.Fatalf("POST /api/v1/login/local = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// seedGrantFor is the grant assertion in one shape: the subject holds exactly one namespace grant,
+// and the caller checks what it is. One entry is the point — the idempotence test leans on it.
+func (f *seedFixture) seedGrantFor(sub string) store.NamespaceGrant {
+	f.t.Helper()
+	grants, err := f.store.Namespaces().ListForSub(context.Background(), sub)
+	if err != nil {
+		f.t.Fatalf("ListForSub(%q): %v", sub, err)
+	}
+	if len(grants) != 1 {
+		f.t.Fatalf("sub %q holds %d namespace grants, want exactly 1: %+v", sub, len(grants), grants)
+	}
+	return grants[0]
+}
+
+// TestSeedUserLocalMint is the local credential's call on seedUser: a POST /api/v1/login/local
+// for an account the store has never seen establishes the row — resolved by username, so the row's
+// ID is the credential's own — with the source "local", the display name and mail the Secret
+// carries, and the PasswordHash copied verbatim from the credential source. The `existing` branch
+// is inert here (the store starts empty), so the row is seedUser's row literal and nothing else.
+func TestSeedUserLocalMint(t *testing.T) {
+	f := newSeedFixture(t)
+	if got := snapshotUsers(t, f.store); len(got) != 0 {
+		t.Fatalf("the fixture must start with an empty users table, found %v", got)
+	}
+	f.localLogin()
+
+	row, err := f.store.Users().Get(context.Background(), "frank")
+	if err != nil {
+		t.Fatalf("Users().Get after the local mint: %v", err)
+	}
+	if row.Source != "local" {
+		t.Errorf("seeded row Source = %q, want local", row.Source)
+	}
+	if row.ID != "frank" || row.Username != "frank" || row.Sub != "frank" {
+		t.Errorf("seeded row identity = %q/%q (sub %q), want frank throughout", row.ID, row.Username, row.Sub)
+	}
+	if row.PasswordHash != f.frankHash {
+		t.Errorf("seeded PasswordHash = %q, want the credential source's hash %q", row.PasswordHash, f.frankHash)
+	}
+	if row.DisplayName != "Frank Frandsen" || row.Email != "frank@example.test" {
+		t.Errorf("seeded row names %q <%s>, want the Secret's display name and mail",
+			row.DisplayName, row.Email)
+	}
+
+	g := f.seedGrantFor("frank")
+	if g.Namespace != "cmux-u-frank" {
+		t.Errorf("default grant = %q, want cmux-u-frank", g.Namespace)
+	}
+	if g.GrantedAt.IsZero() {
+		t.Error("the default grant's GrantedAt is zero — Put stamped nothing")
+	}
+}
+
+// TestSeedUserOIDCMint is the OIDC credential's call on seedUser: the callback's subject — ID is
+// the sub claim, the username the preferred_username claim — establishes the row with the source
+// "oidc" and the display name and mail the claims carry. No local credential stands behind this
+// subject, and the store starts empty, so the row's PasswordHash stays empty: an OIDC-only account
+// enters the table through the callback and nothing else.
+func TestSeedUserOIDCMint(t *testing.T) {
+	f := newSeedFixture(t)
+	rec := f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "u-dana", "preferred_username": "dana",
+		"name": "Dana Delacroix", "email": "dana@example.test",
+	}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /login/callback = %d, want 302: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	row, err := f.store.Users().Get(context.Background(), "u-dana")
+	if err != nil {
+		t.Fatalf("Users().Get after the OIDC mint: %v", err)
+	}
+	if row.Source != "oidc" {
+		t.Errorf("seeded row Source = %q, want oidc", row.Source)
+	}
+	if row.ID != "u-dana" || row.Sub != "u-dana" || row.Username != "dana" {
+		t.Errorf("seeded row identity = %q/%q (sub %q), want u-dana/dana (sub u-dana)",
+			row.ID, row.Username, row.Sub)
+	}
+	if row.DisplayName != "Dana Delacroix" || row.Email != "dana@example.test" {
+		t.Errorf("seeded row names %q <%s>, want the claims' name and email",
+			row.DisplayName, row.Email)
+	}
+	if row.PasswordHash != "" {
+		t.Errorf("seeded PasswordHash = %q, want empty — the OIDC leg carries no hash to copy",
+			row.PasswordHash)
+	}
+
+	g := f.seedGrantFor("u-dana")
+	if g.Namespace != "cmux-u-dana" {
+		t.Errorf("default grant = %q, want cmux-u-dana", g.Namespace)
+	}
+}
+
+// TestSeedUserMergesOntoExistingRow exercises the branch the two mint tests leave inert: the row
+// already exists (the shape buildDeps' local-config loop leaves behind), and the OIDC leg knows
+// none of the fields it carries — no `name` or `email` claim, no hash — so the `existing` branch
+// preserves all three, and the source merges: the row said "local", the login says "oidc", and
+// §9.1's enum reports the union, "both". Without the branch the OIDC login would blank the name,
+// the mail and the hash an admin had written through the table.
+func TestSeedUserMergesOntoExistingRow(t *testing.T) {
+	f := newSeedFixture(t)
+	const legacyHash = "$2a$10$existingrowhashmustsurvivethemerge0000000000000000000000"
+	if err := f.store.Users().Upsert(context.Background(), store.User{
+		ID: "dana", Username: "dana", Source: "local", Sub: "dana",
+		DisplayName: "Dana Local", Email: "dana@secret.test", PasswordHash: legacyHash,
+	}); err != nil {
+		t.Fatalf("pre-seed the existing row: %v", err)
+	}
+
+	// No name or email claim: the subject arrives blank in all three preserved fields.
+	rec := f.oidcLogin(f.signIDToken(map[string]any{
+		"sub": "dana", "preferred_username": "dana",
+	}))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("GET /login/callback = %d, want 302: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	row, err := f.store.Users().Get(context.Background(), "dana")
+	if err != nil {
+		t.Fatalf("Users().Get after the merge: %v", err)
+	}
+	if row.Source != "both" {
+		t.Errorf("merged row Source = %q, want both — the existing row said local and the login says oidc",
+			row.Source)
+	}
+	if row.DisplayName != "Dana Local" {
+		t.Errorf("merged DisplayName = %q, want the existing row's to survive", row.DisplayName)
+	}
+	if row.Email != "dana@secret.test" {
+		t.Errorf("merged Email = %q, want the existing row's to survive", row.Email)
+	}
+	if row.PasswordHash != legacyHash {
+		t.Errorf("merged PasswordHash = %q, want the existing row's to survive", row.PasswordHash)
+	}
+
+	g := f.seedGrantFor("dana")
+	if g.Namespace != "cmux-u-dana" {
+		t.Errorf("default grant = %q, want cmux-u-dana", g.Namespace)
+	}
+}
+
+// TestSeedUserRepeatLoginKeepsGrantClock is the "every login is a re-assert" half of seedUser's
+// contract: a second local login replaces the row in place — the table still holds exactly one
+// account — and the default grant's clock does not move. seedUser reads the held GrantedAt and
+// hands it back to Put; without that preservation the grant would be re-stamped and the account's
+// age in its own namespace would reset on every login.
+func TestSeedUserRepeatLoginKeepsGrantClock(t *testing.T) {
+	f := newSeedFixture(t)
+	f.localLogin()
+	first := f.seedGrantFor("frank").GrantedAt
+	if first.IsZero() {
+		t.Fatal("the first login's grant has a zero GrantedAt")
+	}
+
+	// A real gap, so a re-stamped clock is measurably later than the held one.
+	time.Sleep(60 * time.Millisecond)
+	f.localLogin()
+
+	if got := snapshotUsers(t, f.store); len(got) != 1 {
+		t.Errorf("after two logins the table holds %d row(s), want 1 — the repeat login duplicated it",
+			len(got))
+	}
+	second := f.seedGrantFor("frank").GrantedAt
+	if !second.Equal(first) {
+		t.Errorf("grant GrantedAt moved %s → %s across the repeat login; the clock must hold",
+			first.Format(time.RFC3339Nano), second.Format(time.RFC3339Nano))
 	}
 }

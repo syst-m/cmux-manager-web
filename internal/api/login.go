@@ -1,12 +1,17 @@
 package api
 
 import (
+	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/logx"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // login.go — api.md §2.2 and §2.3, the three entry points that establish a credential — plus
@@ -82,6 +87,11 @@ func (r *Router) handleLoginCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	sub := rp.Subject(claims)
+	// M8/WP101 first-login seeding: the users table gains the account the callback just
+	// established, with its default cmux-u-<username> grant. Same call on both mints — an OIDC-only
+	// account never passes through buildDeps' local-config loop, so the callback is the only place
+	// it can enter the table.
+	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
@@ -133,6 +143,9 @@ func (r *Router) handleLoginLocal(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.deps.Auth.Local.ClearFailures(body.Username, ip)
+	// M8/WP101 first-login seeding — the second mint. Best-effort like the callback's: a failed
+	// seed warns and the login proceeds (see seedUser's note).
+	r.seedUser(req.Context(), sub)
 	if r.deps.Auth.Sessions == nil {
 		notImplemented(w, req)
 		return
@@ -182,6 +195,114 @@ func (r *Router) handleLogout(w http.ResponseWriter, req *http.Request) {
 	// serialising the actor as {} (WP36's fix, same shape).
 	r.setAuditSubject(req, sub)
 	_ = writeDTO(w, req, http.StatusOK, dto.LoginResult{Username: sub.Username, Role: dto.Role(sub.Role)})
+}
+
+// seedUser is M8's first-login seed (WP101): the users table row a login establishes, plus the
+// account's default cmux-u-<username> namespace grant. Both mints call it — the OIDC callback and
+// the local POST — because the table has two entry points an account can arrive through and
+// buildDeps only knows the one its Secret named.
+//
+// The write is Upsert, so every login is a re-assert: a repeat login replaces its row in place
+// rather than duplicating it, and an account buildDeps already seeded keeps its position. A local
+// login mints no id of its own — the row is resolved by username — and the retry with the empty id
+// is the collision path: the row buildDeps seeded carries a minted u_xxx id that the login does
+// not know, so the first attempt (ID = the subject's claim) collides on the UNIQUE username and
+// falls back to the name-keyed upsert the store offers.
+//
+// Fields the current credential cannot know are preserved from the existing row: an OIDC re-login
+// must not blank the display name the Secret set, and a local login must not blank the password
+// hash an admin can write through the table. When the row already carries the *other* credential's
+// source, the merged "both" (§9.1's enum) is what the row reports — the merge the v1 read path
+// guessed at from two sources now has a row to state.
+//
+// The grant Put preserves a held grant's grantedAt the same way the POST …/namespaces route does:
+// re-asserting a login must not rewrite the grant's clock. A missing Store (a bare
+// NewRouter in a unit fixture) skips the whole seed silently; a failed Upsert warns and the login
+// proceeds — the same best-effort posture main.go's buildDeps takes over the same rows.
+func (r *Router) seedUser(ctx context.Context, sub auth.Subject) {
+	st := r.deps.Store
+	if st == nil || sub.ID == "" {
+		return
+	}
+	source := "oidc"
+	if sub.Credential == auth.KindLocal {
+		source = "local"
+	}
+	row := store.User{
+		ID:         sub.ID,
+		Username:   sub.Username,
+		Source:     source,
+		Sub:        sub.ID,
+		Groups:     sub.Groups,
+		Role:       store.Role(sub.Role),
+		LastSeenAt: now(),
+	}
+	if sub.DisplayName != "" {
+		row.DisplayName = sub.DisplayName
+	}
+	if sub.Email != "" {
+		row.Email = sub.Email
+	}
+	if source == "local" && r.deps.Auth != nil && r.deps.Auth.Local != nil {
+		if u, found := r.deps.Auth.Local.Get(sub.Username); found {
+			row.DisplayName = u.DisplayName
+			row.Email = u.Email
+			row.PasswordHash = u.PasswordHash
+		}
+	}
+	if existing, err := st.Users().Get(ctx, sub.ID); err == nil {
+		if row.DisplayName == "" {
+			row.DisplayName = existing.DisplayName
+		}
+		if row.Email == "" {
+			row.Email = existing.Email
+		}
+		if row.PasswordHash == "" {
+			row.PasswordHash = existing.PasswordHash
+		}
+		if existing.Source != "" && existing.Source != row.Source && row.Source != "both" {
+			row.Source = "both"
+		}
+	}
+	if err := st.Users().Upsert(ctx, row); err != nil {
+		// The collision path: the row the login addresses is held under a different id (a
+		// buildDeps-minted u_xxx) — retry name-keyed, which the store resolves by username.
+		if err := st.Users().Upsert(ctx, store.User{
+			Username:     row.Username,
+			DisplayName:  row.DisplayName,
+			Email:        row.Email,
+			Source:       row.Source,
+			Sub:          row.Sub,
+			Groups:       row.Groups,
+			Role:         row.Role,
+			PasswordHash: row.PasswordHash,
+			LastSeenAt:   row.LastSeenAt,
+		}); err != nil {
+			logx.Named(r.deps.Logger, logx.LoggerAPI).Warn("seed user on login failed",
+				slog.String("username", row.Username), slog.String("error", err.Error()))
+			return
+		}
+	}
+	// The default grant: cmux-u-<username>, D2's convention. Put preserves a held grant's clock
+	// and stamps a fresh one otherwise; a failure here is the same best-effort warning.
+	ns := "cmux-u-" + sub.Username
+	grantedAt := time.Time{}
+	if grants, err := st.Namespaces().ListForSub(ctx, sub.ID); err == nil {
+		for _, g := range grants {
+			if g.Namespace == ns {
+				grantedAt = g.GrantedAt
+			}
+		}
+	}
+	if err := st.Namespaces().Put(ctx, store.NamespaceGrant{
+		Namespace: ns,
+		Sub:       sub.ID,
+		Username:  sub.Username,
+		GrantedAt: grantedAt,
+	}); err != nil {
+		logx.Named(r.deps.Logger, logx.LoggerAPI).Warn("seed namespace grant on login failed",
+			slog.String("username", sub.Username), slog.String("error", err.Error()))
+	}
 }
 
 // sanitizeReturnTo validates the returnTo query parameter before it is stored in the login state

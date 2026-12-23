@@ -427,8 +427,8 @@ func TestConfigSurface(t *testing.T) {
 		t.Errorf("GET config/history/rev_nope/diff = %d, want 404", rec.Code)
 	}
 
-	// The users read, with Local users configured: the fixture's tester shows up with the token
-	// the wiring test's family mints… and here the store is fresh, so the count is zero.
+	// The users read, with Local users configured: the fixture's tester shows up — as the row
+	// buildFixture seeds, the same read the table's other assertions make.
 	rec = doRequest(router, http.MethodGet, "/api/v1/users", token)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/users = %d, want 200", rec.Code)

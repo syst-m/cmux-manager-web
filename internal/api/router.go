@@ -5,8 +5,9 @@
 // M2's bar for this package is the contract's: "Handlers may return `not implemented` bodies, but the
 // routes must all exist and match api/openapi.yaml's paths." (The quote carried the count "45" —
 // WP6's number, still true when WP6 wrote it; it was stale from WP8's /me onward and read as a live
-// claim by WP40. The count itself now lives in openapi.yaml's header: 50 paths carrying 52
-// operations, over 50 unique mux patterns — :revoke and :rotate collapse into one pattern each.)
+// claim by WP40. The count itself now lives in openapi.yaml's header: 52 paths carrying 55
+// operations, over 54 unique mux patterns — :revoke and :rotate collapse into one pattern each, and
+// the three M8 tenancy routes WP101 added (index rows 41–43) are three of each.)
 // So every route is registered and
 // reachable today, the ones whose data already exists (probes, version, the OpenAPI bytes, the SPA,
 // /metrics, the Prometheus proxy, the session list and detail, leases, config history, audit, users)
@@ -190,9 +191,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) { r.Handler
 // already wrapped with its group's auth gate and its metrics.
 //
 // Register validates this map against the table at startup, so the two cannot drift in either
-// direction — which is the property that makes "all 52 rows exist" checkable rather than
+// direction — which is the property that makes "all 55 rows exist" checkable rather than
 // aspirational. (The comment carried "all 46 routes" — the count as of WP8, quoted here as if live;
-// see the package comment.)
+// see the package comment. WP101's three tenancy routes took it 52 → 55.)
 func (r *Router) handlers() map[string]http.Handler {
 	raw := r.rawHandlers()
 	out := make(map[string]http.Handler, len(r.table))
@@ -242,7 +243,7 @@ func (r *Router) refreshOnUse(next http.Handler) http.Handler {
 // the body in the file named after the row's resource group.
 //
 // Adding an endpoint to the spec means adding a row to auth.Default() and a line here — and
-// NewRouter fails at startup if either is missing, which is what makes "all 52 rows exist" a
+// NewRouter fails at startup if either is missing, which is what makes "all 55 rows exist" a
 // checkable property rather than an aspiration.
 func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
@@ -324,6 +325,10 @@ func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 		"GET /api/v1/users/{id}/tokens":              r.handleUserTokensList,
 		"POST /api/v1/users/{id}/tokens":             r.handleUserTokensCreate,
 		"DELETE /api/v1/users/{id}/tokens/{tokenId}": r.handleUserTokenDelete,
+		// users.go — M8's tenancy routes (WP101, index rows 41–43): the namespace-grant family.
+		"GET /api/v1/users/{id}/namespaces":                r.handleUserNamespaces,
+		"POST /api/v1/users/{id}/namespaces":               r.handleUserNamespacePut,
+		"DELETE /api/v1/users/{id}/namespaces/{namespace}": r.handleUserNamespaceDelete,
 
 		// audit.go — api.md §10 (v1.1)
 		"GET /api/v1/audit": r.handleAudit,

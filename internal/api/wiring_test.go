@@ -374,7 +374,9 @@ func newNoStoreRouter(t *testing.T) (*Router, string) {
 // buildFixture is the shared body of the two fixtures: the token-authenticated router over the
 // objects the caller declares. st is the router's Store dep — the memory Store in the write-path
 // fixtures, nil in the nil-Store configuration. The lease issuer always runs over its own memory
-// repository, so the lease routes are real in both configurations.
+// repository, so the lease routes are real in both configurations. With a Store, the fixture also
+// carries M8's wiring — the per-request Grants closure and the tester's own user row and
+// cmux-u-tester grant — so the users reads answer from the table the way production's do.
 func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Router, string) {
 	t.Helper()
 
@@ -406,6 +408,35 @@ func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Rou
 	})
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
+	}
+	if st != nil {
+		// M8/WP101: buildDeps' shape, the same one — the grant set resolves per request from
+		// the store's binding rows, and the tester account holds its users-table row and default
+		// grant so the four read paths see what production wires them to. (The nil-Store fixture
+		// skips all of it, which is the configuration those rows guard against.)
+		authenticator.Grants = func(ctx context.Context, sub string) ([]string, error) {
+			grants, err := st.Namespaces().ListForSub(ctx, sub)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, len(grants))
+			for i, g := range grants {
+				out[i] = g.Namespace
+			}
+			return out, nil
+		}
+		seedCtx := context.Background()
+		if err := st.Users().Upsert(seedCtx, store.User{
+			ID: "tester", Username: "tester", Source: "local", Sub: "tester",
+			Role: store.Role(auth.RoleAdmin), PasswordHash: "*",
+		}); err != nil {
+			t.Fatalf("seed the tester user row: %v", err)
+		}
+		if err := st.Namespaces().Put(seedCtx, store.NamespaceGrant{
+			Namespace: "cmux-u-tester", Sub: "tester", Username: "tester",
+		}); err != nil {
+			t.Fatalf("seed the tester namespace grant: %v", err)
+		}
 	}
 	issuerRepo := store.NewMemory()
 	issuer, err := lease.NewIssuer(lease.Config{}, issuerRepo.Leases())

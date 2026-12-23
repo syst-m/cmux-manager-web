@@ -8,6 +8,12 @@ package api
 // side: "a discriminator written as a substring test for `cmux` classifies the manager itself as a
 // session".
 //
+// WP101 (M8) added one more axis to the same fixtures: the tenancy scope. A member subject's
+// session list is the pod set intersected with their grant set, `?namespace=` names one of those
+// grants or answers 403, and a pod outside the set answers 404 by id — the enumeration-oracle
+// ruling — so sessionRouter carries buildDeps' Grants wiring and TestSessionTenancyScoping pins
+// all three readings against a scoped and an unscoped subject.
+//
 // WP21 replaced the substring test with a four-entry allowlist and overcorrected: the fixture
 // cluster's other machines — cmux-web, cmux-api, orca-ml — classified as no runtime at all, and
 // podConnect's switch left all three of them without a connect pair. Machine names are an open
@@ -299,6 +305,9 @@ const (
 // sessionRouter is wiring_test.go's buildFixture with the two knobs the session routes need and it
 // does not take: the Store, so a test can read the audit rows a write produced instead of trusting the
 // response body alone, and the Collector, which two routes have to be tested with and without.
+// M8's Grants closure rides along with a non-nil Store — the same per-request shape main.go's
+// buildDeps installs — so a session test can seed grants through the store and a scoped subject
+// comes out of authenticate.
 func sessionRouter(t *testing.T, st store.Store, col *collector.Client, objects ...runtime.Object) (*Router, string) {
 	t.Helper()
 	tokens := auth.NewMemoryTokenStore()
@@ -319,6 +328,19 @@ func sessionRouter(t *testing.T, st store.Store, col *collector.Client, objects 
 	})
 	if err != nil {
 		t.Fatalf("auth.New: %v", err)
+	}
+	if st != nil {
+		authenticator.Grants = func(ctx context.Context, sub string) ([]string, error) {
+			grants, err := st.Namespaces().ListForSub(ctx, sub)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]string, len(grants))
+			for i, g := range grants {
+				out[i] = g.Namespace
+			}
+			return out, nil
+		}
 	}
 	clientset, err := kube.NewWithClientset(kube.Config{Namespace: kube.DefaultNamespace},
 		fake.NewSimpleClientset(objects...))
@@ -1937,4 +1959,154 @@ func mustJSON(t *testing.T, m map[string]any) string {
 		t.Fatalf("marshal %+v: %v", m, err)
 	}
 	return string(raw)
+}
+
+// ——— M8: the tenancy scope ———
+
+// TestSessionTenancyScoping is WP101's pin. bob is the scoped subject: a row in the users table
+// with one grant (cmux-u-bob) and a token whose subject authenticate carries that grant set; admin
+// tester is the unscoped control. Three readings, one subject:
+//
+//   - the unfiltered list is the intersection of the pod set with the grant set. Every pod in the
+//     cluster lives in ade-sandbox (the fixture's namespace) or staging; cmux-u-bob holds neither,
+//     so bob's list is the empty intersection — the assertion that dies when the default
+//     intersection is dropped, because then the list returns every namespace he can name.
+//   - ?namespace= scopes the list to exactly one of his grants, and a value outside the set —
+//     ade-sandbox included — answers 403 with code "forbidden".
+//   - by id, a pod outside the set answers 404, not 403: cmux-dev-0 exists in the cache and in
+//     the fixture's namespace; bob simply may not see it. (The enumeration-oracle ruling: the
+//     {id} route may only ever say "no such session".)
+//
+// Then the grants route drives the scoping: an admin grants bob ade-sandbox, and bob's world
+// changes on his very next request — grants resolve per request, with no cache to invalidate.
+func TestSessionTenancyScoping(t *testing.T) {
+	st := store.NewMemory()
+	dev := stubPod("cmux-dev-0", fixtureImage, labelled("cmux-dev"))
+	web := stubPod("cmux-web-1", "registry.local/cmux-web:1.4.0", labelled("cmux-web"))
+	// The foreign-namespace pod. The fake clientset's watch never re-Replaces the informer after
+	// Start, so it goes straight into the indexer — the one door an object added post-sync has.
+	// It keeps the by-id 404 honest: GetPod finds it, and the scope check is what turns it away.
+	foreign := stubPod("cmux-foreign-0", fixtureImage, func(p *corev1.Pod) {
+		p.Namespace = "staging"
+		p.Labels = map[string]string{"app.kubernetes.io/name": "cmux-dev"}
+	})
+	router, adminToken := sessionRouter(t, st, nil, dev, web)
+
+	ctx := context.Background()
+	if err := st.Users().Upsert(ctx, store.User{
+		ID: "bob", Username: "bob", Source: "local", Sub: "bob", Role: store.RoleMember,
+	}); err != nil {
+		t.Fatalf("seed bob's user row: %v", err)
+	}
+	seedGrants(t, st, "bob", "cmux-u-bob")
+	tokens, ok := router.tokenStore()
+	if !ok {
+		t.Fatal("the fixture's TokenStore is not the memory implementation the helper installs")
+	}
+	if err := tokens.Add("cmxweb_bob", auth.TokenRecord{
+		ID: "tok_bob", Owner: "bob", Role: auth.RoleMember, CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("tokens.Add(bob): %v", err)
+	}
+	bobToken := "cmxweb_bob"
+	if err := router.deps.Kube.Informers().Pods.Informer().GetIndexer().Add(foreign); err != nil {
+		t.Fatalf("index the foreign-namespace pod: %v", err)
+	}
+
+	// The unfiltered list: the empty intersection.
+	rec := doRequest(router, http.MethodGet, "/api/v1/sessions", bobToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob's list = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var list dto.SessionList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode bob's list: %v", err)
+	}
+	if list.TotalCount != 0 || len(list.Items) != 0 {
+		t.Errorf("bob's unfiltered list = %+v, want the empty intersection", list)
+	}
+
+	// ?namespace= naming one of his grants: 200, and still empty — scoping holds.
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions?namespace=cmux-u-bob", bobToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob's list ?namespace=cmux-u-bob = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	list = dto.SessionList{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode the scoped list: %v", err)
+	}
+	if list.TotalCount != 0 || len(list.Items) != 0 {
+		t.Errorf("bob's list ?namespace=cmux-u-bob = %+v, want the empty namespace", list)
+	}
+
+	// ?namespace= outside the set: the 403 the parameter ruling fixes.
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions?namespace=ade-sandbox", bobToken)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("bob's list ?namespace=ade-sandbox = %d, want 403: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code := errorCode(t, rec); code != "forbidden" {
+		t.Errorf("403 code = %q, want forbidden", code)
+	}
+
+	// By id: both existing pods — the fixture's and the foreign one — answer 404 to bob.
+	for _, id := range []string{"cmux-dev-0", "cmux-foreign-0"} {
+		rec = doRequest(router, http.MethodGet, "/api/v1/sessions/"+id, bobToken)
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("bob GET sessions/%s = %d, want 404: %s", id, rec.Code, truncate(rec.Body.String()))
+		}
+	}
+
+	// The admin control: never scoped. The full list, and the Namespace field says where each pod
+	// lives — the same field the member's scoping reads.
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions", adminToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin's list = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	list = dto.SessionList{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode the admin's list: %v", err)
+	}
+	if list.TotalCount != 2 || len(list.Items) != 2 {
+		t.Fatalf("admin's list = %+v, want the two fixture pods", list)
+	}
+	for _, s := range list.Items {
+		if s.Namespace != kube.DefaultNamespace {
+			t.Errorf("session %s namespace = %q, want %q", s.ID, s.Namespace, kube.DefaultNamespace)
+		}
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions/cmux-dev-0", adminToken)
+	if rec.Code != http.StatusOK {
+		t.Errorf("admin GET sessions/cmux-dev-0 = %d, want 200", rec.Code)
+	}
+
+	// Phase 2: the grants route grants bob ade-sandbox. From his next request onward the grant
+	// set — and with it every scoping reading above — has moved.
+	rec = doBody(router, http.MethodPost, "/api/v1/users/bob/namespaces", adminToken, `{"namespace":"ade-sandbox"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("grant bob ade-sandbox = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var granted dto.NamespaceGrant
+	if err := json.Unmarshal(rec.Body.Bytes(), &granted); err != nil {
+		t.Fatalf("decode the grant: %v", err)
+	}
+	if granted.Namespace != "ade-sandbox" || granted.Sub != "bob" || granted.GrantedAt == "" {
+		t.Errorf("the grant = %+v, want ade-sandbox/bob with a store-stamped GrantedAt", granted)
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions", bobToken)
+	list = dto.SessionList{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode bob's list after the grant: %v", err)
+	}
+	if list.TotalCount != 2 || len(list.Items) != 2 {
+		t.Errorf("bob's list after the grant = %+v, want both fixture pods", list)
+	}
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions/cmux-dev-0", bobToken)
+	if rec.Code != http.StatusOK {
+		t.Errorf("bob GET sessions/cmux-dev-0 after the grant = %d, want 200", rec.Code)
+	}
+	// And the 403 is now a 200: the namespace he was turned away from is his.
+	rec = doRequest(router, http.MethodGet, "/api/v1/sessions?namespace=ade-sandbox", bobToken)
+	if rec.Code != http.StatusOK {
+		t.Errorf("bob ?namespace=ade-sandbox after the grant = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
 }

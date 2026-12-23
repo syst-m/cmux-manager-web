@@ -292,12 +292,17 @@ carry the same precision: a failed role check closes with a defined code.
 
 The identity read: the authenticated subject — cookie session or Bearer token — projected onto the
 `User` schema of §9.1. The same schema `GET /api/v1/users` lists, **not a second, whoami-only
-shape**: `id`, `username`, `source`, `sub`, `groups`, `role`, `tokenCount`, `lastSeenAt`. The SPA
+shape**: `id`, `username`, `source`, `sub`, `groups`, `role`, `namespaces`, `tokenCount`,
+`lastSeenAt`. The SPA
 calls it before it renders anything — avatar, admin gating, Settings — so a failed read that is not
 a 401 is an error state, not a logout (§2.6's split). Endpoint index row **39**: appended at the
 end of the table rather than beside the auth rows above, so the insertion did not renumber it
 (WP8). In v1 roles resolve per request from the Secret / freeidp group claim; `lastSeenAt` fills
 with v1.1's users table.
+
+`namespaces` (M8, WP101) is the caller's grant set: the namespaces their sessions may live in,
+the same set §4.1's `?namespace=` scoping intersects the session list with. `null` when nothing
+is granted — the answer is honestly empty, not an omitted field.
 
 ### 2.8 `POST /api/v1/logout` — log out [v1]
 
@@ -363,6 +368,9 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 | 38 | WS | `/api/v1/ws/exec` | terminal (pods/exec bridge) | M | app | v1 |
 | 39 | GET | `/api/v1/me` | whoami — the caller's own user | R | app | v1 |
 | 40 | POST | `/api/v1/logout` | log out — revoke the caller's session, clear the cookie | R | app | v1 |
+| 41 | GET | `/api/v1/users/{id}/namespaces` | the user's namespace grants | A | app | v1.1 |
+| 42 | POST | `/api/v1/users/{id}/namespaces` | grant a namespace | A | app | v1.1 |
+| 43 | DELETE | `/api/v1/users/{id}/namespaces/{namespace}` | revoke one namespace grant | A | app | v1.1 |
 
 ---
 
@@ -371,11 +379,17 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 ### 4.1 `GET /api/v1/sessions` — list [v1]
 
 Params: `filter` (repeatable: `runtime=cmux`, `state=running`, `drift=true`), `sort`
-(`name|state|restarts|startedAt`, `-` prefix desc), `limit`, `cursor`.
+(`name|state|restarts|startedAt`, `-` prefix desc), `limit`, `cursor`, and — M8 (WP101) —
+`namespace` (§9.2). A non-admin caller's list is the pod set **intersected with their grant set**;
+`?namespace=` names exactly one of those namespaces and answers 403 (`forbidden`) when the value
+falls outside it. `filter=` is deliberately **not** extended for it: tenancy is not a filter key.
+An admin is never scoped, so both readings agree with the pre-M8 behavior for the population that
+sees the whole cluster. Each item also carries its pod's `namespace`.
 
 ```json
 {"items": [{
-  "id": "cmux-dev-0", "runtime": "cmux", "state": "running", "ready": true,
+  "id": "cmux-dev-0", "namespace": "ade-sandbox",
+  "runtime": "cmux", "state": "running", "ready": true,
   "readyContainers": 1, "node": "k3s-node-1", "restarts": 2,
   "startedAt": "2026-10-10T14:22:07Z",
   "resources": {"requests": {"cpu": "4", "memory": "16Gi"},
@@ -727,17 +741,48 @@ on the member side of the line even though it *feels* read-only. On mobile in v1
 not offered (log view only), but enforcement is server-side regardless: a phone choosing not to
 type is a courtesy, not a control.
 
+**M8 (WP101): the grant set is the fourth per-user attribute.** Alongside role sits `namespaces`
+— the namespaces the user's sessions may live in, the convention being `cmux-u-<username>` by
+default and every login seeding that grant (`Users().Upsert` on both mints: the OIDC callback and
+the local POST, so an OIDC-only account enters the users table without passing through the
+deployment's local-config loop). Grants resolve **per request** — no cache, no invalidation: a
+grant written through §9.2's routes takes effect on the subject's next request. They drive §4.1's
+session scoping (the intersection above) and the §9.2 routes read and write them:
+
+```json
+{"namespaces": [{"namespace": "cmux-u-alice", "sub": "u_1", "username": "alice",
+                 "grantedAt": "2026-12-16T22:41:09Z"}], "nextCursor": null, "totalCount": 1}
+```
+
 ### 9.2 Endpoints
 
 - `GET /api/v1/users` → `{"users": [{"id": "u_1", "username": "alice", "source": "freeidp",
   "sub": "…", "groups": ["freeidp.admin"], "role": "admin", "tokenCount": 2,
-  "lastSeenAt": "2026-12-16T22:41:09Z"}], "nextCursor": null, "totalCount": 1}`. `source` is
-  `oidc|local|both`.
+  "namespaces": ["cmux-u-alice"], "lastSeenAt": "2026-12-16T22:41:09Z"}],
+  "nextCursor": null, "totalCount": 1}`. `source` is `oidc|local|both`. The list reads the
+  **users table**, not the configured local-user list — an OIDC-only account whose
+  `password_hash` is empty appears on it (M8, WP101). `namespaces` is the grant set of §9.1,
+  `null` when nothing is granted.
 - `PUT /api/v1/users/{id}/role` — `{"role": "member", "message": "…"}`; the message feeds the
   audit entry. Role resolution: freeidp group claims (`freeidp.admin` → admin) propose a
   default; the stored role overrides.
 - `GET/POST /api/v1/users/{id}/tokens`, `DELETE …/tokens/{tokenId}` — token CRUD; creation
   returns the cleartext token once (§2.4).
+- `GET /api/v1/users/{id}/namespaces` (WP101) — the user's grant set, sorted by namespace, in the
+  shape §9.1's block shows: `{"namespaces": [...], "nextCursor": null, "totalCount": N}`. An
+  unknown `{id}` answers 404.
+- `POST /api/v1/users/{id}/namespaces` (WP101) — `{"namespace": "cmux-u-bob", "message": "…"}`;
+  grants one namespace and answers the grant as the store holds it (a re-assert preserves the
+  grant's original `grantedAt`; a fresh grant is stamped). Re-asserting a held grant renews the
+  binding without rewriting its clock.
+- `DELETE /api/v1/users/{id}/namespaces/{namespace}` (WP101) — revokes one grant, `204` on
+  success; an unknown `{id}` or `{namespace}` answers 404. All three routes are audited under
+  the action `users.{id}.namespaces`, and the two write routes honour the `?dryRun` plan shape
+  of §1.7 — the plan is built before the write and the gate answers it without performing it.
+
+Session scoping is the read side of the same table: §4.1's intersection and `?namespace=` ruling
+(the 403-for-the-parameter, 404-for-the-{id} split that keeps a denial from becoming an
+enumeration oracle) both read the grant set these routes write.
 
 ---
 

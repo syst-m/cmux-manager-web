@@ -19,14 +19,17 @@
 #   §3    x-index-row: the row number in the §3 endpoint index table.
 #   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
 #
-# Counts, re-derived by WP61 after it added POST /api/v1/logout (index row 40,
-# §2.8 — the logout the app never had): 50 paths carrying 52 operations.
-# WP40 re-derived them after it declared the three routes auth.Default()'s table
-# carried and this file did not (/, /assets/*, /api/openapi.yaml). Note the
-# three counts this file has been quoted with — path (unique keys under
-# `paths:`: 46 before WP40, 49 after WP40, 50 after WP61), operation (method
-# entries: 48 before WP40, 51 after WP40, 52 after WP61), and route pattern (what
-# the mux registers: 50 through WP40, 51 after WP61's single-verb path, because
+# Counts, re-derived by WP101 after it added the three M8 tenancy routes
+# (GET/POST /api/v1/users/{id}/namespaces and DELETE …/namespaces/{namespace},
+# index rows 41–43, §9.2): 52 paths carrying 55 operations. WP61 re-derived them
+# before it, after adding POST /api/v1/logout (index row 40, §2.8 — the logout
+# the app never had): 50 paths carrying 52 operations. WP40 re-derived them after
+# it declared the three routes auth.Default()'s table carried and this file did
+# not (/, /assets/*, /api/openapi.yaml). Note the three counts this file has been
+# quoted with — path (unique keys under `paths:`: 46 before WP40, 49 after WP40,
+# 50 after WP61, 52 after WP101), operation (method entries: 48 before WP40, 51
+# after WP40, 52 after WP61, 55 after WP101), and route pattern (what the mux
+# registers: 50 through WP40, 51 after WP61's single-verb path, 54 after WP101 —
 # :revoke and :rotate collapse into one pattern). The "45 paths" comment
 # internal/api/router.go carried was WP6's count, still true when WP6 wrote it —
 # stale from WP8's /me onward, and quoted after the table had grown to 51 rows.
@@ -1943,6 +1946,115 @@ paths:
         "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
 
+  # ── namespaces (§9.2, M8, WP101) — the per-user namespace grant rows ───────
+  #
+  # Index rows 41–43, appended after the logout row rather than placed beside
+  # the users rows above — the WP8/WP61 append convention: appending does not
+  # renumber §3's index or the x-index-row back-pointers. Group app, role admin:
+  # these are the management writes §9.1 reserves for the admin role. They read
+  # and write store.Namespaces() — D2's binding rows, keyed on the sub claim —
+  # the same rows auth.Config.Grants answers per request and the same rows
+  # login.go seeds with a default cmux-u-<username> at first login.
+
+  /api/v1/users/{id}/namespaces:
+    get:
+      operationId: listUserNamespaces
+      summary: Namespace grants for one user.
+      description: >-
+        §9.2 / M8. The cmux-u-<username> bindings store.Namespaces() holds for
+        the user — the same grant set /api/v1/me answers as User.namespaces,
+        projected row by row (namespace, sub, username, grantedAt).
+      x-index-row: 41
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: The user's namespace grants.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NamespaceListResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    post:
+      operationId: addUserNamespace
+      summary: Namespace grants — grant one.
+      description: >-
+        §9.2 / M8. Grant the user one namespace. An existing grant for the same
+        namespace is re-asserted — its grantedAt survives — so the write is
+        idempotent like every Upsert-shaped route. The message feeds the audit
+        entry, the way §9.2's role write feeds its own.
+      x-index-row: 42
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NamespaceGrantRequest"}
+      responses:
+        "200":
+          description: The grant as the store now holds it.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/NamespaceGrant"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: validation_failed (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: Response., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  /api/v1/users/{id}/namespaces/{namespace}:
+    delete:
+      operationId: deleteUserNamespace
+      summary: Namespace grants — revoke one.
+      description: >-
+        §9.2 / M8. Revoke one namespace from the user. The denial shape the
+        session routes use — a namespace the caller does not hold — is the
+        mirror of this write: it revokes the grant that made it hold them.
+      x-index-row: 43
+      x-auth-group: app
+      x-role: admin
+      x-version: v1.1
+      tags: [Users]
+      parameters:
+        - $ref: "#/components/parameters/UserID"
+        - $ref: "#/components/parameters/NamespacePath"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      responses:
+        "204": {description: Deleted.}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: Not found (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
 # --- Components ------------------------------------------------------------------
 
 components:
@@ -2006,6 +2118,7 @@ components:
     UserID: {name: id, in: path, required: true, schema: {type: string}, description: User id (e.g. u_1).}
     LeaseID: {name: leaseId, in: path, required: true, schema: {type: string}, description: Lease id (lease_…).}
     TokenID: {name: tokenId, in: path, required: true, schema: {type: string}}
+    NamespacePath: {name: namespace, in: path, required: true, schema: {type: string}, description: Namespace name (e.g. cmux-u-alice).}
 
     # §1.4 pagination — reusable, on every list endpoint
     Limit:
@@ -2205,9 +2318,17 @@ components:
 
     SessionSummary:
       type: object
-      required: [id, runtime, state, ready, restarts, drift]
+      required: [id, runtime, state, ready, namespace, restarts, drift]
       properties:
         id: {type: string}
+        namespace:
+          type: string
+          description: >-
+            The pod's namespace — the M8 tenancy field. Every machine lives in
+            cmux-u-<username> except the manager's own namespace, and a member's
+            session list is intersected with the namespaces their grant set
+            carries. The one wire field that crosses three packages: kube reads
+            it, the API scopes on it, the SPA shows it.
         runtime:
           type: string
           description: >-
@@ -2701,6 +2822,7 @@ components:
       enum: [read-only, member, admin]
     User:
       type: object
+      required: [id, username, source, sub, groups, role, tokenCount, namespaces]
       properties:
         id: {type: string, example: u_1}
         username: {type: string}
@@ -2709,12 +2831,44 @@ components:
         groups: {type: array, items: {type: string}}
         role: {$ref: "#/components/schemas/Role"}
         tokenCount: {type: integer}
+        namespaces:
+          type: array
+          items: {type: string}
+          description: >-
+            The M8 grant set — the namespaces §9.2's namespace routes bind to
+            the user. Null or empty for a user nobody has granted a namespace
+            yet; the list and /api/v1/me answer the same field, so the two
+            cannot disagree about who holds what.
         lastSeenAt: {$ref: "#/components/schemas/Timestamp"}
     UserListResponse:
       type: object
       required: [users, nextCursor, totalCount]
       properties:
         users: {type: array, items: {$ref: "#/components/schemas/User"}}
+        nextCursor: {type: ["string", "null"]}
+        totalCount: {type: integer}
+    NamespaceGrant:
+      type: object
+      description: >-
+        One namespace↔user binding (D2): the cmux-u-<username> grant the
+        namespace routes read and write, keyed on the OIDC sub claim.
+      required: [namespace, sub, username, grantedAt]
+      properties:
+        namespace: {type: string, example: cmux-u-alice}
+        sub: {type: string}
+        username: {type: string}
+        grantedAt: {$ref: "#/components/schemas/Timestamp"}
+    NamespaceGrantRequest:
+      type: object
+      required: [namespace]
+      properties:
+        namespace: {type: string}
+        message: {type: string, description: Feeds the audit entry.}
+    NamespaceListResponse:
+      type: object
+      required: [namespaces, nextCursor, totalCount]
+      properties:
+        namespaces: {type: array, items: {$ref: "#/components/schemas/NamespaceGrant"}}
         nextCursor: {type: ["string", "null"]}
         totalCount: {type: integer}
     RoleChangeRequest:
