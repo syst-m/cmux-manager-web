@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -113,6 +114,17 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
+
+	// M10: exec sessions outlive the sockets attached to them — the whole point of the hub — so a
+	// test that ends without its shell exiting leaves its streams and their §14 slots standing in
+	// the package-global hub for every later test to resolve. Close whatever is still open so the
+	// registry is empty again when the next test starts. Close waits for the stream's executor to
+	// finish, and a held fake stays held until a goroutine releases it, hence the goroutine.
+	t.Cleanup(func() {
+		for _, sess := range wsExecHub.snapshot() {
+			go func(s *execSession) { _ = s.stream.Close() }(sess)
+		}
+	})
 
 	return &wsFixture{
 		router:  router,
@@ -298,6 +310,25 @@ func wsCloseError(t *testing.T, conn *websocket.Conn) int {
 	return closeErr.Code
 }
 
+// wsReadFrameOK reads one frame, tolerating the server having closed the socket instead of
+// answering it: a close yields the close code with ok=false. The limit test needs to tell "served"
+// from "closed 4409" without t.Fatalf-ing into the very failure it is trying to observe.
+func wsReadFrameOK(t *testing.T, conn *websocket.Conn) (messageType int, body []byte, closeCode int, ok bool) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	messageType, body, err := conn.ReadMessage()
+	if err != nil {
+		var closeErr *websocket.CloseError
+		if errors.As(err, &closeErr) {
+			return 0, nil, closeErr.Code, false
+		}
+		t.Fatalf("read message: %v", err)
+	}
+	return messageType, body, 0, true
+}
+
 // wsFindDelta returns the first delta with the given op and id. A poll's frames are a set the test picks
 // out of rather than a sequence to pin, because the ETag scheme makes some of them side effects — see
 // TestWSLivePollDiff.
@@ -317,6 +348,12 @@ type fakeExecutor struct {
 	script wsExecScript
 	sizes  chan remotecommand.TerminalSize
 	stdin  chan []byte
+
+	// execURLs records the URL of every exec stream dialed. The kube client carries the argv in
+	// the URL's query (PodExecOptions rides VersionedParams), so the factory's URL argument is
+	// where a test reads the command back — the argv assertion's only observation point.
+	mu       sync.Mutex
+	execURLs []*url.URL
 }
 
 func newFakeExecutor(script wsExecScript) *fakeExecutor {
@@ -328,7 +365,23 @@ func newFakeExecutor(script wsExecScript) *fakeExecutor {
 }
 
 func (f *fakeExecutor) executor() func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) {
-	return func(*rest.Config, string, *url.URL) (remotecommand.Executor, error) { return f, nil }
+	return func(_ *rest.Config, _ string, u *url.URL) (remotecommand.Executor, error) {
+		f.mu.Lock()
+		f.execURLs = append(f.execURLs, u)
+		f.mu.Unlock()
+		return f, nil
+	}
+}
+
+// execCommands returns the argv each exec stream dialed with, one []string per dial in order.
+func (f *fakeExecutor) execCommands() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([][]string, 0, len(f.execURLs))
+	for _, u := range f.execURLs {
+		out = append(out, u.Query()["command"])
+	}
+	return out
 }
 
 // Stream is the deprecated half of the interface; it forwards so a fake cannot behave differently for a
@@ -421,8 +474,9 @@ func TestWSExecAttachResizeAndExit(t *testing.T) {
 	if attached.V != wsProtocolVersion || attached.Type != "exec" {
 		t.Errorf("first frame = %+v, want v=%d type=exec", attached, wsProtocolVersion)
 	}
-	if !strings.HasPrefix(attached.Pid, "exec_") {
-		t.Errorf("exec pid = %q, want an app-minted exec_ id (pods/exec reports no process id)", attached.Pid)
+	if !strings.HasPrefix(attached.Pid, "ts_") {
+		t.Errorf("exec pid = %q, want a ts_ terminal-session row id — M10 made the pid the store row "+
+			"of the session's identity (pods/exec reports no process id)", attached.Pid)
 	}
 	if _, err := time.Parse(time.RFC3339, attached.StartedAt); err != nil {
 		t.Errorf("exec startedAt = %q: %v", attached.StartedAt, err)
@@ -574,26 +628,130 @@ func TestWSExecInbound(t *testing.T) {
 	}
 }
 
-// TestWSExecPerSubjectLimit is §14's two-concurrent-terminal-sessions rule: the third socket for one
-// subject closes 4409, the code §13 reserves for it.
+// TestWSExecPerSubjectLimit is §14's two-concurrent-terminal rule after M10 re-read it: the budget
+// counts SESSIONS, not sockets. Two sockets on sess-one are one session and the second attaches
+// for free; the 4409 is a THIRD SESSION, not a third socket. The sockets that would have burned
+// slots under the old per-socket count are the regression the test pins — a count of sockets
+// closes the sess-two dial here, having spent both slots on sess-one's two tabs.
 func TestWSExecPerSubjectLimit(t *testing.T) {
 	hold := make(chan struct{})
-	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-one"))
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember,
+		wsPod("sess-one"), wsPod("sess-two"), wsPod("sess-three"))
 
-	// Reading each socket's exec frame is what proves its handler reached (and took) a slot — the
-	// acquire happens before the frame is written.
+	// Reading each socket's exec frame is what proves its handler resolved a session — and for the
+	// first socket of each pair, that taking a slot happened before the frame is written.
 	first := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
 	var firstFrame dto.WsExecFrame
 	wsReadJSON(t, first, &firstFrame)
+	// The second socket on the same session: a free attach — the same pid, and no slot taken.
 	second := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
 	var secondFrame dto.WsExecFrame
 	wsReadJSON(t, second, &secondFrame)
+	if secondFrame.Pid != firstFrame.Pid {
+		t.Errorf("second socket's pid = %q, want the same session %q — a second tab is not a second terminal",
+			secondFrame.Pid, firstFrame.Pid)
+	}
 
-	third := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
-	if code := wsCloseError(t, third); code != wsCloseStreamLimit {
-		t.Errorf("third socket closed with %d, want %d (§14's per-user stream limit)", code, wsCloseStreamLimit)
+	// The second session: a fresh pid, and the room to exist.
+	third := fixture.socket(t, "/api/v1/ws/exec?session=sess-two", fixture.router.handleWSExec)
+	_, thirdBody, closeCode, served := wsReadFrameOK(t, third)
+	if !served {
+		t.Fatalf("the sess-two dial closed with %d, want served: two sockets on sess-one are ONE session, and §14 counts sessions", closeCode)
+	}
+	var thirdFrame dto.WsExecFrame
+	if err := json.Unmarshal(thirdBody, &thirdFrame); err != nil {
+		t.Fatalf("decode the third socket's frame %s: %v", thirdBody, err)
+	}
+	if thirdFrame.Pid == firstFrame.Pid {
+		t.Errorf("sess-two resolved to session %q, want a session of its own", thirdFrame.Pid)
+	}
+
+	// The third session: now the budget is full, and 4409 is the code §13 reserves for it.
+	fourth := fixture.socket(t, "/api/v1/ws/exec?session=sess-three", fixture.router.handleWSExec)
+	if code := wsCloseError(t, fourth); code != wsCloseStreamLimit {
+		t.Errorf("a third session closed with %d, want %d (§14's per-user stream limit)", code, wsCloseStreamLimit)
 	}
 	close(hold)
+}
+
+// TestWSExecReconnectKeepsOutputAndPid is M10's reconnect protocol over one session's life: the tab
+// closes mid-run, the session outlives it (nothing tears the stream down on a detach), the next
+// dial rejoins by resume token — and the rejoined socket prints the same pid the dropped one did,
+// because the pid is the ts_ row and the row outlives the socket, and then receives the session's
+// output: the bytes the shell produces while the second socket watches are the same stream the
+// first socket started.
+func TestWSExecReconnectKeepsOutputAndPid(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{
+		output: "hello again after the reconnect\r\n",
+		hold:   hold,
+	}, auth.RoleMember, wsPod("sess-one"))
+	path := "/api/v1/ws/exec?session=sess-one"
+
+	first := fixture.socket(t, path, fixture.router.handleWSExec)
+	var firstFrame dto.WsExecFrame
+	wsReadJSON(t, first, &firstFrame)
+
+	// The tab drops mid-run. The session keeps running: a detached terminal is a terminal.
+	if err := first.Close(); err != nil {
+		t.Fatalf("close the first socket: %v", err)
+	}
+
+	// The token the hub minted for the session — what a client echoes back on reconnect.
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "")
+	if live == nil {
+		t.Fatal("wsExecResolve found no live session after the first socket closed — a detach killed the session")
+	}
+	if !wsValidResumeToken(live.token) {
+		t.Fatalf("live session's token %q is not a well-formed rt_ token", live.token)
+	}
+
+	second := fixture.socket(t, path+"&resume="+live.token, fixture.router.handleWSExec)
+	var secondFrame dto.WsExecFrame
+	wsReadJSON(t, second, &secondFrame)
+	if secondFrame.Pid != firstFrame.Pid {
+		t.Errorf("rejoined session's pid = %q, want the dropped socket's %q — the row must survive the reconnect",
+			secondFrame.Pid, firstFrame.Pid)
+	}
+
+	// The shell prints; the rejoined socket receives the session's bytes.
+	close(hold)
+	messageType, body := wsRead(t, second)
+	if messageType != websocket.BinaryMessage || string(body) != "hello again after the reconnect\r\n" {
+		t.Errorf("output after reconnect = (%d, %q), want binary %q",
+			messageType, body, "hello again after the reconnect\r\n")
+	}
+
+	var exit dto.WsExitFrame
+	wsReadJSON(t, second, &exit)
+	if exit.ExitCode != 0 {
+		t.Errorf("exit frame = %+v, want exitCode 0", exit)
+	}
+}
+
+// TestWSExecCapturedArgv pins the argv the hub attaches: the D4/D5 terminal line —
+// tmux -L cmux-<appuser> new-session -A -s <name> — with D5's history-limit set explicitly through
+// the config file the script writes first. The argv rides the exec URL's query (PodExecOptions
+// through VersionedParams), so the assertion reads the very argv the kube client dialed.
+func TestWSExecCapturedArgv(t *testing.T) {
+	fixture := newWSFixtureWith(t, wsExecScript{output: "x\r\n"}, auth.RoleMember, wsPod("sess-one"))
+	conn := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var attached dto.WsExecFrame
+	wsReadJSON(t, conn, &attached)
+
+	commands := fixture.exec.execCommands()
+	if len(commands) != 1 || len(commands[0]) == 0 {
+		t.Fatalf("exec dialed with %d argv sets, want exactly one", len(commands))
+	}
+	argv := strings.Join(commands[0], " ")
+	for _, want := range []string{"tmux", "-L cmux-", "new-session -A -s", "history-limit 20000"} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("argv = %q, missing %q", argv, want)
+		}
+	}
+	if !strings.Contains(argv, "-L cmux-tester") {
+		t.Errorf("argv = %q, want the tmux socket named for the appuser (cmux-tester)", argv)
+	}
 }
 
 // TestWSExecUnknownSessionIsNotFound checks the pre-upgrade half of the route: an unknown session is a
