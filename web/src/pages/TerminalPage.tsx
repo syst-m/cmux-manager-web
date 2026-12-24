@@ -5,19 +5,21 @@
  * where users get stuck.
  *
  * M10 (WP107): the page also resolves the machine's terminal session — the
- * ts_ row behind the exec hub. It lists `/api/v1/terminals` and takes the row
- * this machine owns; on first attach there is no row and the page POSTs one.
- * The row's id is the identity the exec frame's pid carries, and the page
- * persists it in sessionStorage so a reload hands it back: `Terminal` dials
- * with it as `?resume=` and re-attaches instead of minting a fresh stream. If
+ * ts_ row behind the exec hub. F98 fixes the identity: **the hub is the sole
+ * minter**. The page never POSTs a row — a row minted here names nothing the
+ * hub knows, and the resume protocol never engages. Instead: the first dial
+ * goes bare, the hub mints its own row, and the exec frame answers with that
+ * row's id as the pid (`onSession`). The page persists *that* in sessionStorage
+ * so a reload hands it back: `Terminal` dials with it as `?resume=` and
+ * re-attaches to the very session the frame named. The list read stays — a
+ * cross-tab visitor seeds the token from the row the hub already minted. If
  * the hub rejects the token (4402) the page drops its copy and Terminal
  * re-dials bare — the hub's (subject, machine) join still rejoins the session.
  */
 
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
-import { isDryRun } from '../api/types';
 import type { ConnectInfo, TerminalSession } from '../api/types';
 import { SkelRows } from '../components/Skeleton';
 
@@ -61,14 +63,12 @@ export function TerminalPage() {
     let live = true;
     const resolve = async (): Promise<void> => {
       try {
-        // List first: a machine that has been attached before already owns its row.
-        let row: TerminalSession | null | undefined = (await api.listTerminals()).items?.find((t) => t.machine === name);
-        if (!row) {
-          // First attach: register the row. Only `machine` is required — the name
-          // and namespace derive server-side.
-          const made = await api.createTerminal({ machine: name });
-          row = isDryRun(made) ? null : made;
-        }
+        // The list read is cross-tab consistency only: a machine attached
+        // before already owns a hub-minted row, and this tab can seed the
+        // token from it. F98: the page never POSTs one — a row minted here
+        // names nothing the hub knows (a phantom with no deleter), and the
+        // identity the resume protocol speaks is the exec frame's pid.
+        const row: TerminalSession | null | undefined = (await api.listTerminals()).items?.find((t) => t.machine === name);
         if (!row || !live) return;
         setToken(row.id);
         try {
@@ -85,6 +85,25 @@ export function TerminalPage() {
       live = false;
     };
   }, [name]);
+
+  /**
+   * F98: the hub is the sole minter of session identity. The exec frame the
+   * hub answers a dial with carries the pid — the ts_ row's id — and this is
+   * the only thing the page persists for the next mount. Deliberately not
+   * `setToken`: the in-memory prop would re-run Terminal's dial effect and
+   * re-open the very socket the frame just announced; the local token inside
+   * Terminal carries the id for this mount's reconnects.
+   */
+  const onSession = useCallback(
+    (pid: string): void => {
+      try {
+        sessionStorage.setItem(tokenKey(name), pid);
+      } catch {
+        /* storage can throw; this mount's reconnects still carry the pid */
+      }
+    },
+    [name],
+  );
 
   return (
     <>
@@ -109,6 +128,7 @@ export function TerminalPage() {
         <Terminal
           session={name}
           resumeToken={token}
+          onSession={onSession}
           onTokenRejected={() => {
             // The hub outlived the token — drop the persisted copy so the next
             // mount resolves fresh instead of replaying a rejected one.

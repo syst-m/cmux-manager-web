@@ -52,9 +52,15 @@ interface Props {
    * a token the hub already rejected until its next mount.
    */
   onTokenRejected?: () => void;
+  /**
+   * The exec frame named a session: the pid IS the ts_ row's id and, since
+   * F98, the only identity the page persists — the hub is the sole minter and
+   * this is the moment the page learns what to hand back on the next reload.
+   */
+  onSession?: (pid: string) => void;
 }
 
-export function Terminal({ session, container, resumeToken, onTokenRejected }: Props) {
+export function Terminal({ session, container, resumeToken, onTokenRejected, onSession }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
 
@@ -114,6 +120,12 @@ export function Terminal({ session, container, resumeToken, onTokenRejected }: P
                     `\r\n\x1b[2m${seen === null ? 'attached' : 'rejoined'} · session ${frame.pid}\x1b[0m\r\n`,
                   );
                   seen = frame.pid;
+                  // F98: the hub minted (or rejoined) its session and the frame
+                  // carries the identity — hand it to the page to persist, and
+                  // carry it on this mount's own reconnects so a drop after a
+                  // first attach rejoins instead of minting a fresh stream.
+                  token = frame.pid;
+                  onSession?.(frame.pid);
                   return;
                 case 'exit':
                   ended = true;

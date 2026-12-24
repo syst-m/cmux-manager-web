@@ -205,6 +205,30 @@ describe('Terminal', () => {
     expect(sockets[0]!.sent).toContain(JSON.stringify({ v: 1, type: 'resize', cols: 120, rows: 40 }));
   });
 
+  it('the exec frame reports the session id to the page — F98: the hub mints, the page persists', () => {
+    const minted: string[] = [];
+    renderAt('/x', <Terminal session={fx.SESSION} onSession={(pid) => minted.push(pid)} />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    expect(minted).toEqual(['ts_9f2c8a4e']);
+  });
+
+  it('a first attach carries the minted pid on its own reconnects (F98)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    // Bare dial: nothing to resume yet.
+    expect(new URL(sockets[0]!.url).searchParams.get('resume')).toBeNull();
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_newmint', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The re-dial presents the minted id: the drop rejoins the session instead
+    // of minting a second one — the page's token and the socket's agree.
+    expect(sockets).toHaveLength(2);
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBe('ts_newmint');
+  });
+
   it('the exec frame announces the session — not a per-socket pid (M10)', () => {
     renderAt('/x', <Terminal session={fx.SESSION} />);
     sockets[0]!.accept();

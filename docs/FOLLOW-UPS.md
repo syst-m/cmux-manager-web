@@ -2883,9 +2883,15 @@ terminal on accumulates one permanent lie, plus one hub row per shell exit.
 > `terminals.go:77-101`, `exechub.go:283-345`, and the absence of any `TerminalSessions().Get` in
 > `exechub.go`.
 
-**Status: Open** — fix direction: the hub is the sole minter of session identity. The SPA stops
-POSTing a row before the first dial; `Terminal` already receives the exec frame's `pid`, and the
-page persists that. `POST /terminals` stays as API surface. The fix branch closes this entry.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F98 (the merge names it). The hub is
+now the sole minter: the SPA's resolve effect lists `/api/v1/terminals` for cross-tab consistency
+and never POSTs; `Terminal` reports the exec frame's pid through a new `onSession` prop, and
+`TerminalPage` persists *that* in sessionStorage — so the page's token is the hub's own `sess.id`,
+which makes F97's `byToken` row-id registration load-bearing for the first time. The first dial
+goes bare, the mount's reconnects carry the minted pid, and `POST /terminals` stays as documented
+API surface the SPA simply does not call. Row A is gone as a class: nothing mints it, nothing needs
+to delete it. Mutated at its own site by restoring the POST branch — the pid-persistence test in
+`TerminalPage.test.tsx` fails (the POST reappears and the frame-pid contract breaks).
 
 ---
 
