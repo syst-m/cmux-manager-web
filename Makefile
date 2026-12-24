@@ -255,12 +255,22 @@ licenses:
 licenses-check:
 	python3 scripts/gen-licenses.py --check
 
-## coverage-check: the e2e coverage matrix is current (WP90).
+## coverage-check: the e2e coverage matrix is current, and the generator is right (WP90, F113).
 ## Same doctrine as licenses-check two lines above: a generated artefact that is
 ## committed must be graded by diff, not by a report someone runs by hand — a check
 ## nobody fails is a check nobody runs, which is exactly how F72's `51 passed` read
 ## as unexplained for a day. Deterministic and byte-stable on an unchanged tree.
+##
+## F113 added the first line's sibling and the reason it is here rather than in a
+## target of its own: the diff grades COVERAGE.md against the tree that generated
+## it, and a *wrong* generator produces a stale-but-self-consistent file that
+## passes that diff forever. F113's misroute — `/machines/new` credited to
+## MachineDetail — sat behind a green coverage-check the whole time. So the
+## generator's own suite runs first: e2e/lib/test_coverage.py pins the route→page
+## mapping the diff cannot see, and it is the only thing in the tree that would
+## have caught F113. Stdlib unittest, no pytest, the scripts-test: precedent.
 coverage-check:
+	python3 e2e/lib/test_coverage.py
 	python3 e2e/lib/coverage.py --check
 
 ## scripts-test: the gen-licenses.py property suite (WP92 — F70's residue (b)).

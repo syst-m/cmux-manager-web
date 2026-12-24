@@ -18,7 +18,8 @@ e2e/
 │                            write verbs with an in-memory overlay the watch streams emit, and a
 │                            SPDY `pods/exec` bridge to a host tmux server under a PTY
 ├── fixtures/kube.json       the seed data — pods in two namespaces, ConfigMaps, the auth Secret
-│                            (which holds the two local accounts WP103 added), the PVCs, and WP108's
+│                            (which holds the three local accounts: WP103's member and F114's
+│                            read-only one, both beside WP103's admin), the PVCs, and WP108's
 │                            `scratchNamespace` — the empty namespace 18 provisions into
 ├── lib/fixtures.ts          the same data, projected the way the Go handlers project it
 ├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope),

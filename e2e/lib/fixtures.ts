@@ -144,10 +144,13 @@ export interface Secret {
 }
 
 /**
- * The second fixture account (WP103): the member the auth Secret's `users.json` key lists beside the
- * admin. `grants` is the grant set login.go seeds at every login — the `cmux-u-<username>` rule,
- * restated — and 17-tenancy asserts it by value, so the block and the rule below are checked against
- * each other rather than trusted to agree.
+ * A fixture account the auth Secret's `users.json` key lists beside the admin — WP103's second
+ * account (the member), F114's third (the read-only one). `grants` is the grant set login.go seeds
+ * at every login — the `cmux-u-<username>` rule, restated — and 17-tenancy asserts it by value, so
+ * the block and the rule below are checked against each other rather than trusted to agree.
+ *
+ * The name says "member" because that is the account it was written for; F114 reuses the shape rather
+ * than inventing a parallel one, because the two blocks differ only in the `role` string.
  */
 export interface MemberUser {
   username: string;
@@ -165,6 +168,14 @@ export interface Fixtures {
   scratchNamespace: string;
   credentials: { username: string; password: string; token: string };
   member: MemberUser;
+  /**
+   * F114: the read-only account. It exists for one reason — `TerminalPage.tsx`'s read-only notice
+   * was unreachable from a browser, because no account in the fixture held `auth.RoleReadOnly`'s
+   * value, so the branch 20-terminal-readonly walks had no subject to sign in as. The role itself
+   * is not new: internal/auth/auth.go:29 has always named it, and api.md §2.6's 403-with-
+   * requiredRole exists because of it.
+   */
+  readOnly: MemberUser;
   pods: Pod[];
   statefulSets: Record<string, unknown>[];
   services: Record<string, unknown>[];
@@ -179,6 +190,8 @@ export const fixtures: Fixtures = JSON.parse(readFileSync(FIXTURES_FILE, 'utf8')
 export const namespace = fixtures.namespace;
 export const credentials = fixtures.credentials;
 export const member: MemberUser = fixtures.member;
+/** F114: the read-only account, beside the member. See the `Fixtures.readOnly` docblock. */
+export const readOnly: MemberUser = fixtures.readOnly;
 
 /**
  * WP108: the scratch namespace, and the managed set the informers fan over. e2e/server.sh exports
@@ -230,6 +243,59 @@ export const memberNamespace = userNamespace(member.username);
 /** The member's grant set as the fixture states it. */
 export const memberGrants: string[] = member.grants;
 
+/** F114: the read-only account's own namespace grant, and its set as the fixture states it. */
+export const readOnlyNamespace = userNamespace(readOnly.username);
+export const readOnlyGrants: string[] = readOnly.grants;
+
+/**
+ * F114: the role the read-only account must hold, spelled out rather than read from the JSON.
+ *
+ * The whole finding was that a fixture account for this role did not exist, so the value is a
+ * constant here and the check below fails when the fixture stops holding it — a `.readOnly` block
+ * that drifted to `member` would otherwise turn 20-terminal-readonly into a leg that asserts a
+ * member sees a read-only notice, which is a different (and wrong) claim that happens to pass.
+ */
+export const readOnlyRole = 'read-only';
+
+/**
+ * Every account `POST /api/v1/login/local` will authenticate, keyed by username: the password to sign
+ * in with and the role the server must answer. One table rather than a per-spec guess, because both
+ * halves are read at the same moment — session.ts's `logInViaApi` compares the response's role to
+ * `fixtureRole(username)`, and a leg that signed in as an account the fixture does not hold would
+ * otherwise be compared against somebody else's role.
+ *
+ * The admin's password comes from the flat `.credentials` pair and its role from `sessionRole`
+ * (auth/local.go's no-`admin-role` fallback, derived rather than stored); the other two come from
+ * their blocks. F114 added the third row.
+ */
+export const fixtureAccounts: Readonly<Record<string, { password: string; role: string }>> = {
+  [credentials.username]: { password: credentials.password, role: sessionRole },
+  [member.username]: { password: member.password, role: member.role },
+  [readOnly.username]: { password: readOnly.password, role: readOnlyRole },
+};
+
+/** The role the fixture says `username` holds. Throws on an account the fixture does not hold. */
+export function fixtureRole(username: string): string {
+  const row = fixtureAccounts[username];
+  if (!row) {
+    throw new Error(
+      `e2e/lib/fixtures: ${username} is not one of the fixture's accounts ` +
+        `(${Object.keys(fixtureAccounts).join(', ')}) — e2e/fixtures/kube.json's .credentials, ` +
+        `.member and .readOnly are the three POST /api/v1/login/local will authenticate`,
+    );
+  }
+  return row.role;
+}
+
+/** The password the fixture signs `username` in with. Same guard as `fixtureRole`. */
+export function passwordFor(username: string): string {
+  const row = fixtureAccounts[username];
+  if (!row) {
+    throw new Error(`e2e/lib/fixtures: no fixture password for ${username}`);
+  }
+  return row.password;
+}
+
 /**
  * The two namespaces the fixture cluster spans, and the check that keeps 17 honest about both.
  *
@@ -252,6 +318,57 @@ if (memberGrants.length !== 1 || memberGrants[0] !== memberNamespace) {
     `e2e/lib/fixtures: .member.grants is ${JSON.stringify(memberGrants)}, but login.go's ` +
       `cmux-u-<username> rule gives alice ${JSON.stringify([memberNamespace])}`,
   );
+}
+// F114: the same two checks the member block gets, on the read-only one. A users.json account that
+// is not in the Secret cannot be signed into at all, and one whose grant block drifts from the rule
+// it restates would make every grant assertion about it a claim about the fixture rather than about
+// the server.
+if (!readOnly?.username || !readOnly.password || !readOnly.role) {
+  throw new Error(`e2e/lib/fixtures: ${FIXTURES_FILE} has no usable .readOnly block (username/password/role)`);
+}
+if (readOnly.role !== readOnlyRole) {
+  throw new Error(
+    `e2e/lib/fixtures: .readOnly.role is ${JSON.stringify(readOnly.role)}, but 20-terminal-readonly ` +
+      `signs in as this account to reach the read-only branch — it must be ${JSON.stringify(readOnlyRole)} ` +
+      `(auth.RoleReadOnly, internal/auth/auth.go)`,
+  );
+}
+if (readOnlyGrants.length !== 1 || readOnlyGrants[0] !== readOnlyNamespace) {
+  throw new Error(
+    `e2e/lib/fixtures: .readOnly.grants is ${JSON.stringify(readOnlyGrants)}, but login.go's ` +
+      `cmux-u-<username> rule gives ${readOnly.username} ${JSON.stringify([readOnlyNamespace])}`,
+  );
+}
+if (readOnly.username === member.username || readOnly.username === credentials.username) {
+  throw new Error(
+    `e2e/lib/fixtures: .readOnly.username (${readOnly.username}) is another account's — F114's leg ` +
+      `needs a third subject, not a second name for one of the two that already exist`,
+  );
+}
+// The block and the Secret are two rows of one fact: the spec signs in with `.readOnly`, the server
+// authenticates against the `users.json` key the cmux-manager-web-auth Secret carries. Both fixture
+// accounts are checked against that key here, because the failure mode of a block without a Secret
+// row is a 401 at the first login and nothing that names the missing row.
+{
+  const authSecret = fixtures.secrets.find((s) => s.metadata.name === 'cmux-manager-web-auth');
+  const listed: { username?: string; role?: string }[] = authSecret?.data?.['users.json']
+    ? (JSON.parse(Buffer.from(authSecret.data['users.json'], 'base64').toString('utf8')) as { username?: string; role?: string }[])
+    : [];
+  for (const account of [member, readOnly]) {
+    const row = listed.find((u) => u.username === account.username);
+    if (!row) {
+      throw new Error(
+        `e2e/lib/fixtures: ${account.username} has a top-level block but no row in the ` +
+          `cmux-manager-web-auth Secret's users.json key — POST /api/v1/login/local would 401`,
+      );
+    }
+    if (row.role !== account.role) {
+      throw new Error(
+        `e2e/lib/fixtures: the Secret lists ${account.username} as ${JSON.stringify(row.role)} ` +
+          `but the block says ${JSON.stringify(account.role)} — the spec and the server disagree`,
+      );
+    }
+  }
 }
 if (memberPods.length === 0 || memberPods.length === fixtures.pods.length || managerPods.length === 0) {
   throw new Error(

@@ -41,6 +41,14 @@ e2e/playwright-report/
 !web/dist/
 !web/dist/**
 
+# Python bytecode — the two `python3` suites under scripts/ and e2e/lib/ are the
+# repo's only Python. `scripts/test_gen_licenses.py` runs the generator as a
+# subprocess, so it never wrote a cache; `e2e/lib/test_coverage.py` *imports*
+# coverage.py to reach `page_for_path`, so it does, and the directory shows up in
+# `git status` after every `make -s lint` otherwise.
+__pycache__/
+*.py[cod]
+
 # Editors / OS
 .DS_Store
 .idea/
