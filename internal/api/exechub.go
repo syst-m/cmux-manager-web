@@ -330,6 +330,13 @@ func (s *execSession) pump(r *Router) {
 	if s.release != nil {
 		s.release()
 	}
+	// The session's own context has nothing left to hold open — the stream ended, whoever ended it.
+	// Cancelling here is tidiness rather than necessity today (the parent is context.Background,
+	// which tracks no children), and it is the difference between a leak and not one if that
+	// parent ever becomes a server-scoped context.
+	if s.cancel != nil {
+		s.cancel()
+	}
 
 	code, known := kube.ExecExitCode(streamErr)
 	for _, a := range attached {
