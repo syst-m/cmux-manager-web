@@ -3064,7 +3064,11 @@ after a reload". The pid carries the continuity correctly; the word contradicts 
 
 > **Pointed at by** the WP107 post-merge review, finding 10 of 11, *minor*.
 
-**Status: Open** — fix direction: seed `seen` from the resume token, or drop the claim.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F107 (the merge names it). Seed
+option chosen: `seen` initialises from the resume token, and the label fires only when the frame's
+pid *is* the seed — so a reload that rejoins prints "rejoined" (the claim the file always made,
+now true), while a stale token under which the hub mints a fresh session prints "attached"
+instead of lying in the other direction. Two tests pin both halves.
 
 ---
 

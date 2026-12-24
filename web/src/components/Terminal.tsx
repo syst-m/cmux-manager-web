@@ -103,9 +103,13 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
     let dialFailed = false;
     // The token this mount dials with; 4402 clears it for the rest of the mount.
     let token: string | null = resumeToken ?? null;
-    // The pid the last exec frame named — null until one arrives, which is what
-    // separates "attached" from "rejoined" on the next one.
-    let seen: string | null = null;
+    // The pid the last exec frame named. F107: seeded from the resume token —
+    // a mount that dialed with one is, by definition, trying to rejoin, and a
+    // reload must not print "attached" against a session that outlived the
+    // page. The label fires only when the frame's pid *is* the seed: a stale
+    // token under which the hub mints a fresh session prints "attached",
+    // because that would be the lie the seed would otherwise tell.
+    let seen: string | null = resumeToken ?? null;
 
     const open = () => {
       const socket = new WebSocket(api.wsUrl('exec', { session, container, resume: token ?? undefined }));
@@ -145,7 +149,7 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
                   // on the machine — the line names what it is, and "rejoined"
                   // after a drop is the same session, which is the whole point.
                   term.write(
-                    `\r\n\x1b[2m${seen === null ? 'attached' : 'rejoined'} · session ${frame.pid}\x1b[0m\r\n`,
+                    `\r\n\x1b[2m${seen === frame.pid ? 'rejoined' : 'attached'} · session ${frame.pid}\x1b[0m\r\n`,
                   );
                   seen = frame.pid;
                   // F98: the hub minted (or rejoined) its session and the frame

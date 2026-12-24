@@ -279,6 +279,26 @@ describe('Terminal', () => {
     expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBeNull();
   });
 
+  it('a reload with a resume token the hub honours says "rejoined" on the first frame (F107)', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    // The seed is the token: the mount dialed to rejoin, and the frame confirms
+    // the same session — the label the header always claimed, now true.
+    expect(term().typed).toContain('rejoined · session ts_9f2c8a4e');
+    expect(term().typed).not.toContain('attached');
+  });
+
+  it('a stale token under which the hub mints a fresh session says "attached" (F107)', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_gone" />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_fresh', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    // The seed honesty cuts both ways: a different pid is a new session, and
+    // "rejoined" against it would be the lie the comment used to tell.
+    expect(term().typed).toContain('attached · session ts_fresh');
+    expect(term().typed).not.toContain('rejoined');
+  });
+
   it('a drop and rejoin re-announce the same session id — the frame says "rejoined"', async () => {
     vi.useFakeTimers();
     renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
