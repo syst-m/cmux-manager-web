@@ -2143,6 +2143,28 @@ func ownerStatefulSet(pod *corev1.Pod) string {
 	return pod.Name[:i]
 }
 
+// controllerStatefulSet is ownerStatefulSet's strict sibling: it names the StatefulSet that
+// CONTROLS this pod and trusts nothing else — only the pod's controller ownerReference, never the
+// ordinal-strip fallback. The distinction is destructive. ownerStatefulSet's strip is safe for
+// the read paths it came from — drift, rollout, scale — because a wrong name there answers
+// 404/422 on an object nobody owns. The teardown is not a read path: kube.Client.DestroyMachine
+// deletes the Services <name> and <name>-headless and every PVC prefixed <name>-data-, tolerating
+// a missing StatefulSet throughout, so feeding it a strip-derived name lets
+// DELETE /sessions/backup-1766553600 — a CronJob's Job pod — destroy an unrelated machine
+// called `backup` (F115). The caller that tears down therefore takes this: a controller
+// ownerReference means the machine goes down with its set; anything else is a pod, and the pod
+// itself is what must be deleted. A bare pod with no owner never reaches DestroyMachine under
+// its own name either — that call deletes no pod, so the bare-pod branch would stay a 204 that
+// tears nothing down.
+func controllerStatefulSet(pod *corev1.Pod) string {
+	for _, o := range pod.OwnerReferences {
+		if o.Kind == "StatefulSet" && (o.Controller == nil || *o.Controller) {
+			return o.Name
+		}
+	}
+	return ""
+}
+
 // comparePodToTemplate is §4.5's field-by-field comparison, and the reason handleSessionDrift is the
 // hardest of the fifteen: §4.5's committed side is a pinned checkout of the ade-sandbox repo that does not
 // ship in the image, so the manifest the pod was built from — its owning StatefulSet's pod template —

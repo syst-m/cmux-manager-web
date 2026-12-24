@@ -214,6 +214,14 @@ func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	// F115: only the pod's controller ownerReference earns the machine teardown. The
+	// StatefulSet's name is not the session's name — {id} addresses the POD — but the
+	// ordinal-strip fallback is not a safe substitute here, because DestroyMachine deletes by
+	// prefix (Services <name>, <name>-headless and every <name>-data-* PVC) and tolerates a
+	// missing StatefulSet: a CronJob's Job pod named backup-1766553600 would destroy an
+	// unrelated machine called `backup` and leave the addressed pod running. So the reference
+	// is trusted or the pod is deleted — nothing else is handed to DestroyMachine.
+	machine := controllerStatefulSet(pod)
 	plan := dto.DryRunResponse{
 		Action:    "sessions.delete",
 		SessionID: strPtrIfNotEmpty(pod.Name),
@@ -223,33 +231,53 @@ func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
 			"startedAt": strPtrIfNotEmpty(podStartTime(pod)),
 		},
 		After: map[string]any{"state": "absent"},
-		SideEffects: []string{
-			"the StatefulSet and its Services are deleted",
-			"the workspace PVC is reclaimed unless the reclaim policy retains it",
+	}
+	// F117: the plan and the audit row name the machine that is actually torn down, not the pod
+	// that was addressed. A machine is its StatefulSet, and POST restores *it* — re-provisioning
+	// under the pod's name would mint a different set (<pod>-0) and a different machine.
+	if machine != "" {
+		plan.SideEffects = []string{
+			"the StatefulSet " + machine + " and its Services are deleted (its pod cascades)",
+			"the workspace PVC " + machine + "-data-* is reclaimed unless the reclaim policy retains it",
 			"the machine's tmux sessions die with the pod",
-		},
-		Reversibility: "provisioned again by POST /api/v1/sessions/" + pod.Name +
-			" — the same identity returns when the PVC survived",
+		}
+		plan.Reversibility = "provisioned again by POST /api/v1/sessions/" + machine +
+			" — the same machine returns when its PVC " + machine + "-data-0 survived; " +
+			"re-provisioning under the pod's name would mint a different machine"
+	} else {
+		plan.SideEffects = []string{
+			"the pod is deleted — it has no owning StatefulSet, so no machine bundle is torn down",
+			"the pod's tmux sessions die with it",
+		}
+		plan.Reversibility = "POST /api/v1/sessions/" + pod.Name +
+			" creates a NEW machine (StatefulSet " + pod.Name + ", pod " + pod.Name +
+			"-0) — this pod itself is not restored"
 	}
 	if !r.writeGate(w, req, plan, true) {
 		return
 	}
-	// The StatefulSet's name is not the session's name. {id} addresses the POD (a machine is a
-	// pod, the list is pods), and a StatefulSet's pod is always <sts>-<ordinal> — so handing
-	// DestroyMachine pod.Name asked it to delete a StatefulSet named cmux-dev-0 when the set is
-	// cmux-dev: a NotFound every delete tolerates, a 204 that tore nothing down. ownerStatefulSet
-	// is the resolver the drift route already uses (controller ownerReference, then the stripped
-	// ordinal); a bare pod with no owner IS its own machine, and keeps pod.Name.
-	owner := ownerStatefulSet(pod)
-	if owner == "" {
-		owner = pod.Name
+	if machine != "" {
+		if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, machine); err != nil {
+			WriteAuthError(w, req, err)
+			return
+		}
+	} else {
+		// The addressed object is the pod, so the pod is what goes down — same call, same grace
+		// period as restart (§4.1). A NotFound here is a concurrent teardown, which this delete
+		// already wanted.
+		if err := r.deps.Kube.DeletePod(req.Context(), pod.Name, pod.Spec.TerminationGracePeriodSeconds); err != nil && !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
+			return
+		}
 	}
-	if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, owner); err != nil {
-		WriteAuthError(w, req, err)
-		return
+	target := pod.Name
+	if machine != "" {
+		// F117: the audit trail is the only record of what a teardown destroyed, so it names the
+		// StatefulSet that went down — not a pod that was never the machine.
+		target = machine
 	}
 	r.auditAction(req, logx.AuditEvent{
-		Action: "sessions.delete", Target: pod.Name,
+		Action: "sessions.delete", Target: target,
 		Before: plan.Before, After: plan.After,
 	})
 	w.WriteHeader(http.StatusNoContent)
