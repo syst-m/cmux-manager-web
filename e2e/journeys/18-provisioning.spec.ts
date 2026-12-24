@@ -16,16 +16,18 @@
  * namespace travelled in the body — and the fake's namespace check (a namespace outside the managed
  * set is a named 404) is what makes "somewhere" a real constraint rather than a string.
  *
- * **The machine's name is the pod's, not the wizard's.** The wizard names a *StatefulSet*
+ * **One machine, two names — and the leg grades both.** The wizard names a *StatefulSet*
  * (cmux-wp108-1); Kubernetes names its pods <sts>-<ordinal>, so the machine this leg creates is
  * `cmux-wp108-1-0` — and "a machine is a pod" is this product's own convention: the list is pods
- * (sessionSummary's ID is pod.Name), the {id} routes address pods (sessionPod → GetPod, exact),
- * and api.md's examples all carry the ordinal (POST /sessions/cmux-dev-0/…). Two consequences the
- * spec walks around rather than papers over:
+ * (sessionSummary's ID is pod.Name), and api.md's examples all carry the ordinal
+ * (POST /sessions/cmux-dev-0/…). F109 closed the gap between the two spellings: the {id} routes
+ * resolve a StatefulSet name to the pod its set owns (statefulSetPod, beside ownerStatefulSet), so
+ * the wizard lands on `/machines/cmux-wp108-1` and the page behind it renders. Two consequences:
  *
- *   - the wizard's landing page is the StatefulSet's name, which is not a pod — it lands on an
- *     ErrorPanel, and this leg proves success by the URL it navigated to instead. The landing is
- *     a filed follow-up, not an assertion here: grading the quirk would grade the bug.
+ *   - the landing leg asserts the **page**, not the URL: the detail page's heading is the pod the
+ *     set materialised and no ErrorPanel is on screen. A spec that graded the URL it navigated to
+ *     would grade the navigation and not the render — which is exactly how the ErrorPanel this leg
+ *     used to land on went unnoticed.
  *   - the teardown below types the *pod's* name into TypeToConfirm, because that is the machine
  *     the panel names — and the teardown deletes the StatefulSet the pod's ownerReference carries
  *     (ownerStatefulSet), not the string typed: the wrong-name teardown this leg would otherwise
@@ -66,24 +68,30 @@ test.describe('18-provisioning', () => {
     // The namespace field seeds from me.namespaces (the admin's own cmux-u-admin grant); the leg
     // overwrites it with the scratch namespace — the target travelling in the body is the claim.
     await page.fill('#machine-namespace', scratchNamespace);
-    // Runtime stays cmux, owner seeded from the session. The image is filled rather than left to
-    // the field's "empty takes the template's default" hint: that hint (repeated in openapi's
-    // MachineCreateRequest) is not what the server does — internal/kube's validateMachine requires
-    // an Image with no defaulting anywhere in the chain, so an empty one is a 400 "Image is
-    // required". Filling it is the honest leg; the gap between the hint and the validator is a
-    // finding for the reviewer, not something this spec papers over by guessing a default.
+    // Runtime stays cmux, owner seeded from the session. The image is filled because it is
+    // required: neither D8 template ships a default, so a blank field is a validation_failed
+    // from both the wizard (F110's client-side guard) and the server. The leg fills it rather
+    // than probing the rejection — the 422 arm is pinned in internal/api/provision_test.go,
+    // where the whole body is the subject.
     await page.fill('#machine-image', '10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2');
     await page.click('button[type="submit"]');
 
-    // The wizard navigates on success (CreateMachine's navigate after the 201). The URL it lands
-    // on is the StatefulSet's name — see the header: the detail page behind it 404s because the
-    // machine is the pod. The navigation itself is the success proof this leg reads; grading the
-    // landing page would grade the bug.
+    // The wizard navigates on success (CreateMachine's navigate after the 201) to the name it
+    // posted — the StatefulSet's, not the pod's. F109 is what makes the page behind that URL real:
+    // the {id} spine resolves the set to the pod it owns, so the landing *renders the machine*.
+    // This is the assertion the leg used to skip — it graded the URL it navigated to, which is
+    // proof of a navigation and not of a render, and it is how an ErrorPanel on the product's
+    // success path went unnoticed until someone read the comment instead of the screen.
     await page.waitForURL(`**/machines/${MACHINE}`, { timeout: 20_000 });
+    await expect(page.locator('.page-head h1')).toHaveText(POD, { timeout: 20_000 });
+    await expect(page.locator('.error-panel'), "the wizard\u2019s success path lands on a machine, not a failure").toHaveCount(0);
 
-    // The endpoint behind it: the machine exists, in the namespace the wizard named, running the
-    // template's runtime. Read straight, so a rendering bug cannot supply the expectation.
+    // The endpoint behind it, read both ways: the pod's name and the set's name are the same
+    // machine, and both answer with the pod's id. Read straight, so a rendering bug cannot supply
+    // the expectation.
     const detail = await apiBody<SessionDetailBody>(page, `/api/v1/sessions/${encodeURIComponent(POD)}`);
+    const bySet = await apiBody<SessionDetailBody>(page, `/api/v1/sessions/${encodeURIComponent(MACHINE)}`);
+    expect(bySet.id, "the StatefulSet\u2019s name resolves to the machine").toBe(POD);
     expect(detail.id).toBe(POD);
     expect(detail.namespace, 'the body\'s namespace travelled into the object').toBe(scratchNamespace);
     expect(detail.runtime).toBe('cmux');

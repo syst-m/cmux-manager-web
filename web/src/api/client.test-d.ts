@@ -212,7 +212,10 @@ test('probes, metrics and auth (§2–§3)', () => {
 test('session reads (§4 rows 5–14)', () => {
   expectTypeOf(api.listSessions()).resolves.toEqualTypeOf<Declared['listSessions']>();
   expectTypeOf(api.getSession(S)).resolves.toEqualTypeOf<Declared['getSession']>();
-  expectTypeOf(api.createMachine(S, { namespace: 'cmux-u-sam' })).resolves.toEqualTypeOf<Declared['createMachine']>();
+  // F110: `namespace` and `image` are the two required fields of the create body — the
+  // type test is what makes a caller that omits either fail to compile rather than 422.
+  expectTypeOf(api.createMachine(S, { namespace: 'cmux-u-sam', image: 'ghcr.io/ade/cmux:v1.1.0' }))
+    .resolves.toEqualTypeOf<Declared['createMachine']>();
   expectTypeOf(api.deleteMachine(S)).resolves.toEqualTypeOf<Declared['deleteMachine']>();
   expectTypeOf(api.sessionEvents(S)).resolves.toEqualTypeOf<Declared['sessionEvents']>();
   expectTypeOf(api.sessionContainers(S)).resolves.toEqualTypeOf<Declared['sessionContainers']>();

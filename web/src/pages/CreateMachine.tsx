@@ -7,7 +7,7 @@
  *   - name      → POST /api/v1/sessions/{id}
  *   - namespace → body.namespace — one the caller's grant set carries (M9)
  *   - runtime   → body.template — cmux or orca
- *   - image     → body.image — empty takes the template's default
+ *   - image     → body.image — required; no D8 template ships a default (F110)
  *   - owner     → body.owner — empty takes the actor
  *
  * Resources, storage size and key are the machine template's committed values
@@ -117,6 +117,25 @@ export function CreateMachine() {
       setErr(new ApiError({ code: 'validation_failed', message: 'The target namespace is required — one the caller’s grant set carries (M9).', requestId: 'client' }, 422));
       return;
     }
+    // F110: the image is required, and it is required here for the same reason the
+    // name and the namespace are (F103's ruling) — a blank one is a guaranteed
+    // `validation_failed`, so the round trip buys the user nothing but a wait. No D8
+    // template ships a default image, which is why the field cannot be left empty the
+    // way `template` and `owner` can.
+    if (!image.trim()) {
+      setErrName(id);
+      setErr(
+        new ApiError(
+          {
+            code: 'validation_failed',
+            message: 'The container image is required — neither D8 template ships a default, so there is nothing for a blank field to fall back to.',
+            requestId: 'client',
+          },
+          422,
+        ),
+      );
+      return;
+    }
     setBusy(true);
     setErr(null);
     const key = newIdempotencyKey();
@@ -189,11 +208,11 @@ export function CreateMachine() {
             value={image}
             spellCheck={false}
             autoComplete="off"
-            placeholder="template default"
+            placeholder="e.g. 10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2"
             style={{ fontFamily: 'var(--font-mono)' }}
             onChange={(e) => setImage(e.target.value)}
           />
-          <span className="hint">Container image override; empty takes the template's default.</span>
+          <span className="hint">Container image the machine runs — required; no template ships a default.</span>
         </div>
 
         <div className="field">

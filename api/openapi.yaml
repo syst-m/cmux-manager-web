@@ -2331,7 +2331,11 @@ components:
   parameters:
 
     # path params
-    SessionID: {name: id, in: path, required: true, schema: {type: string}, description: Session name (e.g. cmux-dev-0).}
+    # F109: either spelling of a machine's name — the pod's (cmux-dev-0) or the StatefulSet
+    # that owns it (cmux-dev) — resolves through the same spine, and the body always answers
+    # with the pod's. docs/api.md §4.2 argues it; the oracle clause is the reason the spine
+    # resolves rather than the client appending "-0" at every call site.
+    SessionID: {name: id, in: path, required: true, schema: {type: string}, description: Machine name — the pod's (cmux-dev-0) or the StatefulSet that owns it (cmux-dev), both resolved to the pod; the body's id is always the pod's.}
     UserID: {name: id, in: path, required: true, schema: {type: string}, description: User id (e.g. u_1).}
     LeaseID: {name: leaseId, in: path, required: true, schema: {type: string}, description: Lease id (lease_…).}
     TokenID: {name: tokenId, in: path, required: true, schema: {type: string}}
@@ -3374,11 +3378,22 @@ components:
       type: object
       description: >-
         POST /api/v1/sessions/{id}'s body. The machine's name rides in the
-        path; this carries what the render needs.
+        path; this carries what the render needs. Two of the four are required
+        and two are not, and the split is the one the handler enforces:
+        `namespace` and `image` answer validation_failed (422) when blank,
+        `template` defaults to cmux and `owner` to the actor.
+      # F110: `image` was described as "empty takes the template's default" in
+      # three places and defaulted nowhere — neither D8 template states an image,
+      # both carry a bare __IMAGE__ placeholder, and validateMachine rejects a
+      # blank one. The schema now says what the handler does. `namespace` joins it
+      # for the same reason: it was already required in provision.go and never
+      # declared here, so leaving it out would have swapped one disagreement for
+      # another in the very block being corrected.
+      required: [namespace, image]
       properties:
         namespace: {type: string, description: Target namespace — one the caller's grant set carries (M9).}
         template: {type: string, enum: [cmux, orca], default: cmux, description: The D8 machine template.}
-        image: {type: string, description: Container image override; empty takes the template's default.}
+        image: {type: string, description: The container image the machine runs. Required — no template ships a default, so a blank image is a 422 naming `image`.}
         owner: {type: string, description: Who the cmux.io/owner stamp names; empty takes the actor.}
 
     TerminalSession:

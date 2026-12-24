@@ -11,7 +11,8 @@
  *    fields the render needs — the name in the path — under an
  *    `Idempotency-Key`, and the confirmed replay rides the §1.7 pair if the
  *    answer comes back as the plan arm;
- *  - success lands on the machine's detail page.
+ *  - success lands on the machine's detail page;
+ *  - a blank image is caught client-side and the field promises no default (F110).
  *
  * MachineDetail is mounted alongside so the success navigation is asserted as a
  * real route change, not a toast and a prayer.
@@ -78,6 +79,9 @@ describe('CreateMachine', () => {
     );
     await m.load();
     fill(m.container, NEW);
+    // The image is a required field (F110), so the leg fills it the way every
+    // submitting leg must — the toggle's subject is the template, not the blank.
+    setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
     const orca = (m.container.querySelector('[aria-label="Runtime"]') as HTMLElement).querySelectorAll('button')[1] as HTMLButtonElement;
     expect(orca.getAttribute('aria-pressed')).toBe('false');
     click(orca);
@@ -90,7 +94,7 @@ describe('CreateMachine', () => {
     expect(JSON.parse(post!.body!)).toEqual({
       namespace: fx.user.namespaces![0],
       template: 'orca',
-      image: '',
+      image: 'ghcr.io/ade/cmux:v1.1.0',
       owner: fx.user.username,
     });
   });
@@ -158,6 +162,24 @@ describe('CreateMachine', () => {
     expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('reserved');
   });
 
+  it('a blank image is caught before the round trip, and the hint no longer promises a default (F110)', async () => {
+    const m = mount('/machines/new', page);
+    await m.load();
+
+    // The promise is gone from the field: nothing on the page invites a blank any more.
+    const hint = m.container.querySelector('#machine-image')?.parentElement?.querySelector('.hint');
+    expect(hint?.textContent).toContain('required');
+    expect(hint?.textContent).not.toContain("template's default");
+
+    fill(m.container, NEW);
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    // No template default exists to fall back to, so the blank is caught here rather than
+    // answered by a round trip the server was always going to reject.
+    expect(m.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('container image is required');
+  });
+
   it('a 403 reads as the server sentence beside its code, not a bare word (F103)', async () => {
     const m = mount(
       '/machines/new',
@@ -172,6 +194,7 @@ describe('CreateMachine', () => {
     await m.load();
     fill(m.container, NEW);
     setValue(m.container.querySelector('#machine-namespace') as HTMLInputElement, 'someone-else');
+    setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
     submit(m.container.querySelector('form') as HTMLFormElement);
     await m.load();
     const alert = m.container.querySelector('[role="alert"]');
@@ -194,6 +217,7 @@ describe('CreateMachine', () => {
     );
     await m.load();
     fill(m.container, NEW);
+    setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
     submit(m.container.querySelector('form') as HTMLFormElement);
     await m.load();
     const alert = m.container.querySelector('[role="alert"]');

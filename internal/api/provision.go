@@ -123,6 +123,20 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 		writeValidationFailed(w, req, []string{"namespace: required (a namespace the caller's grant set carries)"})
 		return
 	}
+	// F110: the image is required, and it is required *here*, at the boundary, in the shape every
+	// other required field of this body already answers in. It used to fall through to
+	// kube.validateMachine, which rejects a blank Image too — but by then the request is a
+	// rendered-machine error travelling through WriteAuthError, so the caller got a 400-ish
+	// "kube: machine …: Image is required" rather than §1.3's validation_failed naming the field
+	// they can fix. The alternative reading of F110 — default the image so the old hint became
+	// true — was rejected on purpose: neither D8 template states an image (both carry a bare
+	// __IMAGE__ placeholder and nothing else), so a default would be a registry reference this
+	// repo invented rather than one any template committed to. The promise is made honest instead.
+	image := strings.TrimSpace(body.Image)
+	if image == "" {
+		writeValidationFailed(w, req, []string{"image: required (the container image the machine runs — no template ships a default)"})
+		return
+	}
 	scope := r.sessionScope(req)
 	if scope != nil && !scope[ns] {
 		WriteErrorf(w, req, http.StatusForbidden, "forbidden",
@@ -150,7 +164,7 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 		Action:    "sessions.create",
 		SessionID: strPtrIfNotEmpty(name),
 		Before:    map[string]any{"state": "absent"},
-		After:     map[string]any{"namespace": ns, "template": template, "image": body.Image, "owner": owner},
+		After:     map[string]any{"namespace": ns, "template": template, "image": image, "owner": owner},
 		SideEffects: []string{
 			"the machine bundle (StatefulSet + Services) is applied in " + ns,
 			"the namespace is ensured — created when absent, kept when present",
@@ -167,7 +181,7 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if _, err := applier.ApplyMachine(req.Context(), kube.MachineSpec{
-		Name: name, Namespace: ns, Template: template, Image: strings.TrimSpace(body.Image), Owner: owner,
+		Name: name, Namespace: ns, Template: template, Image: image, Owner: owner,
 	}); err != nil {
 		WriteAuthError(w, req, err)
 		return

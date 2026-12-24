@@ -702,9 +702,9 @@ type WsExitFrame struct {
 }
 
 type MachineCreateRequest struct {
-	Namespace string `json:"namespace,omitempty"`
+	Namespace string `json:"namespace"`
 	Template  string `json:"template,omitempty"`
-	Image     string `json:"image,omitempty"`
+	Image     string `json:"image"`
 	Owner     string `json:"owner,omitempty"`
 }
 

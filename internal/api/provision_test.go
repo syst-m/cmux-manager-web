@@ -194,7 +194,7 @@ func TestProvisionCreateAppliesTheBundle(t *testing.T) {
 	applier := stubProvisionApplier(t)
 
 	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
-		`{"namespace": "scratch", "template": "orca"}`, f.token)
+		`{"namespace": "scratch", "template": "orca", "image": "registry/cmux-orca:1.0"}`, f.token)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST provision = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
 	}
@@ -203,12 +203,13 @@ func TestProvisionCreateAppliesTheBundle(t *testing.T) {
 	}
 	if got := applier.applied; len(got) != 1 {
 		t.Fatalf("ApplyMachine calls = %v, want exactly one", got)
-	} else if want := (kube.MachineSpec{Name: "cmux-wiz-0", Namespace: "scratch", Template: "orca", Owner: "tester"}); got[0] != want {
+	} else if want := (kube.MachineSpec{Name: "cmux-wiz-0", Namespace: "scratch", Template: "orca", Image: "registry/cmux-orca:1.0", Owner: "tester"}); got[0] != want {
 		t.Errorf("applied spec = %+v, want %+v", got[0], want)
 	}
-	// A second create omitting template and owner takes both defaults.
+	// A second create omitting template and owner takes both defaults. The image has no
+	// default to take (F110), so it is the one field this body cannot omit.
 	rec = doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-1",
-		`{"namespace": "scratch"}`, f.token)
+		`{"namespace": "scratch", "image": "registry/cmux-dev:1.4.2"}`, f.token)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("POST provision (bare body) = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
 	}
@@ -228,7 +229,7 @@ func TestProvisionCreateRejectsUngrantedNamespace(t *testing.T) {
 	stubProvisionApplier(t)
 
 	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
-		`{"namespace": "scratch"}`, f.token)
+		`{"namespace": "scratch", "image": "registry/cmux-dev:1.4.2"}`, f.token)
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("POST provision into an ungranted namespace = %d, want 403: %s", rec.Code, truncate(rec.Body.String()))
 	}
@@ -278,7 +279,7 @@ func TestProvisionCreateConflicts(t *testing.T) {
 	applier := stubProvisionApplier(t)
 
 	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-dev-0",
-		`{"namespace": "scratch"}`, f.token)
+		`{"namespace": "scratch", "image": "registry/cmux-dev:1.4.2"}`, f.token)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("POST provision over an existing session (admin) = %d, want 409: %s", rec.Code, truncate(rec.Body.String()))
 	}
@@ -287,6 +288,87 @@ func TestProvisionCreateConflicts(t *testing.T) {
 	}
 	if len(applier.applied) != 0 {
 		t.Errorf("applied = %v, want none — the conflict answers before the render", applier.applied)
+	}
+}
+
+// TestProvisionCreateRequiresAnImage pins F110's chosen contract: **the image is required and
+// there is no default**, so a create whose image is blank — absent, or present and whitespace —
+// answers 422 `validation_failed` naming the field, and nothing is applied or audited.
+//
+// The finding offered the mirror-image resolution too — default the image so the old
+// "empty takes the template's default" hint became true — and this test is written against the
+// one that was chosen, with the positive leg asserting *why* the other was rejected: the 201
+// carries back exactly the image the caller sent, never a value the server invented. Drop the
+// boundary check and the absent-image case falls through to kube.validateMachine's "Image is
+// required", which is a different status and a message naming no fixable field.
+func TestProvisionCreateRequiresAnImage(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleAdmin)
+	seedProvisionGrants(t, f.store, "tester", "scratch")
+	applier := stubProvisionApplier(t)
+
+	for _, tc := range []struct{ name, body string }{
+		{"no image at all", `{"namespace": "scratch"}`},
+		{"empty string", `{"namespace": "scratch", "image": ""}`},
+		{"whitespace only", `{"namespace": "scratch", "image": "   "}`},
+		// An explicit null is a blank, not a value: encoding/json decodes it to "" and
+		// the field is still missing. (`{}` with neither field is not this arm — the
+		// namespace check runs first, and a body naming no namespace answers on that.)
+		{"image: null", `{"namespace": "scratch", "image": null}`},
+	} {
+		rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0", tc.body, f.token)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s = %d, want 422: %s", tc.name, rec.Code, truncate(rec.Body.String()))
+			continue
+		}
+		code, _ := provisionError(t, rec)
+		if code != "validation_failed" {
+			t.Errorf("%s: code = %q, want validation_failed", tc.name, code)
+			continue
+		}
+		// The issue names the field, the way every other required field's does.
+		var body struct {
+			Error struct {
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: decode the error envelope: %v", tc.name, err)
+		}
+		issues, _ := body.Error.Details["issues"].([]any)
+		found := false
+		for _, raw := range issues {
+			s, _ := raw.(string)
+			if strings.HasPrefix(s, "image:") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("%s: no issue names `image` — details = %v", tc.name, body.Error.Details)
+		}
+	}
+	if len(applier.applied) != 0 || len(applier.ensured) != 0 {
+		t.Errorf("applied/ensured = %v/%v, want none — a rejected body renders nothing", applier.applied, applier.ensured)
+	}
+
+	// The positive leg: the image the caller sent travels into the spec and into the plan's
+	// After verbatim. `After["image"]` carrying the caller's value — and not a defaulted one —
+	// is the contract the finding asked to be pinned.
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
+		`{"namespace": "scratch", "image": "  registry/cmux-dev:1.4.2  "}`, f.token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST provision with an image = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if got := applier.applied[len(applier.applied)-1]; got.Image != "registry/cmux-dev:1.4.2" {
+		t.Errorf("applied spec image = %q, want the trimmed value the caller sent", got.Image)
+	}
+	var result struct {
+		After map[string]any `json:"after"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode the create result: %v (%s)", err, truncate(rec.Body.String()))
+	}
+	if got, _ := result.After["image"].(string); got != "registry/cmux-dev:1.4.2" {
+		t.Errorf("After[\"image\"] = %q, want the caller's trimmed image — no default is invented", got)
 	}
 }
 
