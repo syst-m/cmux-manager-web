@@ -3495,6 +3495,121 @@ first**.
 
 ---
 
+### F119 — `internal/lease` implements a schema no consumer can read, and the file has never been written by anything
+
+The M11 spec walk found the milestone's load-bearing claim is true and also the thing that makes it
+unbuildable as specified.
+
+**The lease API exists and is wired.** `internal/lease` is a complete issuer — schema, state machine,
+`Issue`/`Revoke`/`Rotate`/`ResolveToken`/`Expire` — wired at `cmd/cmxweb/main.go:232` to `st.Leases()`,
+with four routes at `internal/api/router.go:318-324`.
+
+**The lease file has never been written by anything.** `internal/lease/lease.go:297` (`MarshalFile`) and
+`:50` (`PathInPod`) have **zero callers outside the package**. `internal/api/leases.go:25` says so out
+loud — "the write path the spec describes … is internal/lease's and M3's problem, not this file's" —
+and M3 did not do it either. The dry-run plan at `leases.go:66` still advertises *"the pod's
+`~/.cmux/lease.json` is written with a new token"* as a side effect of an action that writes nothing.
+
+**And the schema it would write is not the schema the daemon reads.** `cmuxd-remote` — confirmed
+byte-identical to the one in the deployed machine image — reads:
+
+```go
+struct { Protocol string `json:"protocol"`; Version int `json:"version"`;
+         RelayID  string `json:"relay_id"`; Nonce   string `json:"nonce"` }
+```
+
+**Zero field overlap** with `internal/lease.Lease`'s `{v, leaseId, sessionId, sessionUid, token,
+tokenHash, port, issuedAt, expiresAt, previousTokenHash, previousExpiresAt, state}`. The divergence
+is documented in two places that contradict each other: `docs/plan.md` §5.2 recorded the *observed*
+struct correctly and said the authority for `protocol`/`version` must be pinned; `docs/api.md` §8.1
+then specified a different, **invented** schema — and `internal/lease` implemented that one. Nobody
+reconciled the two. So "M6 built the lease API" describes an API whose output no consumer in the
+architecture can read.
+
+Two runtime facts the probe settled, both useful: the daemon does **not** validate the lease at
+startup (it starts fine with a missing file and answers `1008 invalid auth` on the first frame when
+none is presented), so write-after-boot is viable; and auth is a **nonce challenge in the first
+frame**, not an HTTP header — the upgrade succeeds and the auth is frame-level. The grammar of that
+exchange is not recoverable from strings and is undocumented.
+
+> **Pointed at by** the M11 spec walk, which probed the live binary rather than reading the docs.
+> *Major* — it is the milestone's premise.
+
+**Status: Open** — the M11 spec's option B is the recommended path: **contract first, milestone
+deferred.** The first step is a probe test (`internal/lease/observed_test.go`) that reads the observed
+struct and asserts the document this package marshals carries exactly those fields, skipping when the
+binary is absent so CI stays green. It fails loudly today, and that red test is the evidence every
+later edit rests on. Do **not** build a fake WS-PTY daemon to "prove" the integration: its auth
+grammar would be reverse-engineered from the same strings, so the test would grade a guess against a
+guess — the F64 class this register exists to catch.
+
+---
+
+### F120 — F109's spine fix reaches `sessionPod` only; eight direct `GetPod` sites still bypass it
+
+F109 taught the read spine to resolve a StatefulSet name to its pod. `statefulSetPod` patched
+`sessionPod` and nothing else. These call `r.deps.Kube.GetPod(sessionID)` directly and take the bare
+name:
+
+- `internal/api/leases.go:39` — `handleLeaseIssue`
+- `internal/api/ws.go:353`, `:569`, `:617`, `:744` — the four WS handlers
+- `internal/api/terminals.go:59` — `POST /api/v1/terminals`
+
+So a machine the wizard just provisioned as `cmux-wp108-1` **cannot be leased, terminalled, or
+websocketed by the name the wizard gave it** — only by the materialized `cmux-wp108-1-0`. F109 fixed
+the page that navigates; it did not fix the API family that the page's next action calls.
+
+> **Pointed at by** the M11 spec walk, as a consequence of F109's merge. *Minor* — the pod name works,
+> and the UI lists pods — but the set name is now accepted by reads and refused by eight other paths,
+> which is the same asymmetry F109 was filed to remove.
+
+**Status: Open** — either route these through `sessionPod`'s resolution or give them the same
+`statefulSetPod` fallback. The cheap version is one helper they all call. Note the interaction with
+F118: both are "the name resolution the reads learned, the writes did not".
+
+---
+
+### F121 — the plan's two-replica tripwire is false, and the real failure is silent
+
+`docs/plan.md`'s M11 row says that at two replicas "resume tokens stop being portable across pods and
+every reconnect landing on the wrong replica gets a `4402`". **False.** `wsValidResumeToken`
+(`ws.go:1289`) is a prefix *shape* check, replica-independent. An unknown-but-well-formed token on
+`/ws/live` yields a fresh state with `resynced: true` (`ws.go:1271-1277`); on `/ws/exec` it falls
+through to the key-join and then **creates a new session** (`exechub.go:298-310`). 4402 fires only on
+*malformed* tokens.
+
+The real two-replica failure is a **silently lost terminal** — the reconnect lands on a replica that
+has never seen the session, resyncs to a fresh state, and the user's history is gone with no error.
+That is a worse tripwire than the loud close the plan describes, because nothing tells you it
+happened.
+
+The row also calls `wsLiveRegistry` "a package-level map". Incomplete: `wsExecHub` (`exechub.go:241`,
+`byKey` + `byToken`) is the one that matters for terminals, and `wsStreams` (`ws.go:280`) holds §14's
+per-subject counters. Three process-level maps, not one.
+
+> **Pointed at by** the M11 spec walk. *Minor* — a planning claim, not a code defect — but it is the
+> stated reason M11 would re-expand, and the reason is wrong.
+
+**Status: Open** — correct the row, and if the two-replica question matters, the honest statement is
+that the failure is silent and the fix is sticky routing or external state, not a manifest change.
+
+---
+
+### F122 — the e2e fake spawns every exec on the host, so a lease-write would write into the test runner's home directory
+
+`e2e/fake-kube-api.mjs`'s `serveExecBridge` (`:1184`) spawns every exec on the **host** via
+`script -qec`. A lease-write exec (`sh -c 'cat > ~/.cmux/lease.json'`) would run for real and write
+into the *test runner's* home directory — on every developer's box and on CI.
+
+> **Pointed at by** the M11 spec walk, as a hazard for any M11 work. *Minor* today — nothing writes a
+> lease — but it is a landmine directly in the path of F119's step 4.
+
+**Status: Open** — the fake must pattern-match the lease-write command and capture the payload into
+its in-memory store instead of executing it. Roughly fifteen lines beside the existing
+`newSession`/`killSession` regexes at `:1191-1193`. Fold into whichever package builds the writer.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
