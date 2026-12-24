@@ -359,17 +359,22 @@ export type ActionResult = WriteResult<SessionActionResult>;
  * `MachineCreateRequest` — POST /api/v1/sessions/{id}'s body. The machine's name
  * rides in the path; this carries what the render needs: the target namespace
  * (one the caller's grant set carries), which of D8's two machine templates
- * renders it, the image override and the owner stamp. Every field is optional on
- * the wire — `template` defaults to cmux, `image` empty takes the template's
- * default, `owner` empty takes the actor — but `namespace` is required in
- * practice (provision.go: it answers `validation_failed` without it). The
- * v2 3.1 form's resources, storage size and key are the template's committed
- * values until a milestone carries them through the body.
+ * renders it, the image the machine runs and the owner stamp.
+ *
+ * Two of the four are required and the split is the handler's, not a guess
+ * (F110): `namespace` and `image` are non-optional here because provision.go
+ * answers `validation_failed` for a blank one of either, and openapi.yaml's
+ * `MachineCreateRequest.required` names the same two. `template` defaults to cmux
+ * and `owner` to the actor, so those two stay optional. The hint this file used to
+ * carry — "`image` empty takes the template's default" — described a default that
+ * exists nowhere: neither D8 template states an image. The v2 3.1 form's
+ * resources, storage size and key are the template's committed values until a
+ * milestone carries them through the body.
  */
 export interface MachineCreateRequest {
-  namespace?: string;
+  namespace: string;
   template?: 'cmux' | 'orca';
-  image?: string;
+  image: string;
   owner?: string;
 }
 

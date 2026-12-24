@@ -35,7 +35,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog; `18-provisioning.spec.ts` — .btn-danger |
 | Drawer | `web/src/components/Drawer.tsx` | both | e2e+vitest | `09-audit.spec.ts` — .card-head |
 | DegradedPanel | `web/src/components/EmptyState.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .degraded-panel; `10-settings.spec.ts` — .degraded-panel |
-| ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “This panel failed to render.”; `05-logs.spec.ts` — .error-panel; `07-config-keys.spec.ts` — .error-panel; `10-settings.spec.ts` — .code; `11-attention.spec.ts` — “This panel failed to render.” |
+| ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “This panel failed to render.”; `05-logs.spec.ts` — .error-panel; `07-config-keys.spec.ts` — .error-panel; `10-settings.spec.ts` — .code; `11-attention.spec.ts` — “This panel failed to render.”; `18-provisioning.spec.ts` — .error-panel |
 | Fingerprint | `web/src/components/Fingerprint.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .fp; `07-config-keys.spec.ts` — .fp; `08-secrets.spec.ts` — .fp |
 | LogRow | `web/src/components/LogRow.tsx` | both | e2e+vitest | `05-logs.spec.ts` — .logline |
 | MachineCard | `web/src/components/MachineCard.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .chip |
