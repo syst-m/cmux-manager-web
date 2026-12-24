@@ -27,6 +27,14 @@
  *     `onTokenRejected` so the page drops its persisted copy, and re-dial bare.
  *     A bare re-dial rejoins by the hub's own (subject, machine) key anyway;
  *     the token is the explicit half, the key is the safety net.
+ *
+ * F99: the reconnect is close-code-aware. §13's verdicts — 4401 (no subject),
+ * 4403 (exec denied), 4409 (§14's session cap) — are permanent from the
+ * client's side: print the reason and stop, the way state/live.ts stays put
+ * on 4403. A 1006 whose dial never opened is the machine itself (GetPod 404s
+ * before the upgrade): say "the machine is gone" once instead of looping
+ * "reconnecting in 3s" into the night. A 1006 after a real session is a drop
+ * and still reconnects.
  */
 
 import { useEffect, useRef } from 'react';
@@ -85,6 +93,14 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
     let disposed = false;
     // Set once the process exits — after that the socket is not reopened.
     let ended = false;
+    // F99: whether any socket of this mount ever opened. A 1006 close after a
+    // dial that never opened is a machine that is gone, not a dropped stream;
+    // a 1006 after a real session is a drop and still reconnects.
+    let everOpened = false;
+    // F99: this socket's transport failed before it opened (the browser fires
+    // `error` before the 1006 close). The close handler reads it so the
+    // "machine is gone" verdict rests on a failed dial, not a guess.
+    let dialFailed = false;
     // The token this mount dials with; 4402 clears it for the rest of the mount.
     let token: string | null = resumeToken ?? null;
     // The pid the last exec frame named — null until one arrives, which is what
@@ -95,8 +111,20 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
       const socket = new WebSocket(api.wsUrl('exec', { session, container, resume: token ?? undefined }));
       ws = socket;
       socket.binaryType = 'arraybuffer';
+      dialFailed = false;
+
+      socket.onerror = () => {
+        // F99: a transport failure always arrives as an error immediately
+        // followed by a close — 1006 when no proper close frame was received.
+        // The close handler below prints the line and decides the retry; this
+        // records the failure so a close following a dial that never opened
+        // knows the dial itself failed: the machine is gone, not the network
+        // flapping. (It prints nothing — onerror and onclose would double it.)
+        if (!everOpened) dialFailed = true;
+      };
 
       socket.onopen = () => {
+        everOpened = true;
         // The size travels as the structured resize frame (§13.3 clientFrames) —
         // M3's point: it is not a query parameter on the upgrade URL.
         socket.send(JSON.stringify({ v: 1, type: 'resize', cols: term.cols, rows: term.rows }));
@@ -149,12 +177,31 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
       socket.onclose = (ev) => {
         if (disposed || ws !== socket || ended) return;
         ws = null;
+        const ce = ev as CloseEvent | undefined;
+        const code = ce?.code;
         // 4402 — the token was rejected. Drop it (and tell the page, whose
         // persisted copy is now a liability) and reconnect bare: the hub's key
         // join still rejoins the session, and a cold dial never 4402s.
-        if ((ev as CloseEvent | undefined)?.code === 4402) {
+        if (code === 4402) {
           token = null;
           onTokenRejected?.();
+        }
+        // F99: §13's close codes are verdicts, not blips. 4401 (no subject),
+        // 4403 (exec denied — a member without the role gets this forever, and
+        // "reconnecting in 3s" against it runs overnight) and 4409 (§14's
+        // session cap) are permanent from the client's side: print the reason
+        // and stop. The model is state/live.ts, which stays put on 4403.
+        if (code === 4401 || code === 4403 || code === 4409) {
+          const why = ce?.reason ? ` — ${ce.reason}` : '';
+          term.write(`\r\n\x1b[2m— session closed (${code})${why} — not retrying —\x1b[0m\r\n`);
+          return;
+        }
+        // F99: a 1006 whose dial never opened is the machine itself — GetPod
+        // 404s before the upgrade, so there is no stream to rejoin and no
+        // retry that will ever succeed. Say it once.
+        if (code === 1006 && dialFailed && !everOpened) {
+          term.write(`\r\n\x1b[2m— cannot reach ${session}: the machine is gone or the exec route is closed —\x1b[0m\r\n`);
+          return;
         }
         term.write('\r\n\x1b[2m— session closed; reconnecting in 3s —\x1b[0m\r\n');
         window.setTimeout(() => {

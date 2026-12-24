@@ -2907,8 +2907,14 @@ return;`.
 
 > **Pointed at by** the WP107 post-merge review, finding 2 of 11, *major*.
 
-**Status: Open** — fix direction: stop retrying on 4401/4403/4409 and print the reason; add
-`onerror`; a 1006 with no prior successful open is a machine that is gone, and should say so.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F99 (the merge names it).
+`onclose` now reads the code: 4401/4403/4409 print the hub's reason and stop (the
+`state/live.ts` 4403 model), a 1006 whose dial never opened — `onerror` marks the failed
+dial, `everOpened` says no socket of this mount ever connected — prints "the machine is
+gone" once, and a 1006 after a real session is still a drop that reconnects. The
+`ended`-flag behaviour is untouched. Mutated at its own site by restoring the
+retry-everything close handler — the 4403 and machine-gone tests fail (the stub re-dials
+and the terminal loops "reconnecting in 3s").
 
 ---
 

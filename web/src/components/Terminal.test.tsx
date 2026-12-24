@@ -109,6 +109,7 @@ class ExecSocketStub {
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   onclose: ((ev?: CloseEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
 
   static OPEN = 1;
 
@@ -132,11 +133,19 @@ class ExecSocketStub {
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     this.onmessage?.({ data: buf });
   }
-  /** The close — optionally carrying a code, so a test can deliver the 4402 the hub sends on a rejected resume token. */
-  close(code?: number): void {
+  /**
+   * The close — optionally carrying a code and reason, so a test can deliver
+   * the 4402 the hub sends on a rejected resume token or the §13 verdicts
+   * (4401/4403/4409) F99 stops retrying on.
+   */
+  close(code?: number, reason?: string): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    queueMicrotask(() => this.onclose?.({ code } as CloseEvent));
+    queueMicrotask(() => this.onclose?.({ code, reason } as CloseEvent));
+  }
+  /** The transport error the browser fires immediately before a 1006 close. */
+  fail(): void {
+    this.onerror?.();
   }
 }
 
@@ -308,6 +317,54 @@ describe('Terminal', () => {
 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sockets).toHaveLength(1); // the dead shell was never re-dialled
+  });
+
+  it('4403 is a verdict, not a blip — no retry, and the terminal says why (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    sockets[0]!.close(4403, 'pods/exec is denied for this subject');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1); // the pre-F99 code re-dialled every 3s, forever
+    expect(term().typed).toContain('not retrying');
+    expect(term().typed).toContain('pods/exec is denied for this subject');
+    expect(term().typed).not.toContain('reconnecting');
+  });
+
+  it('4409 (§14 session cap) and 4401 (no subject) are verdicts too (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    sockets[0]!.close(4409, 'the per-subject limit of 3 concurrent exec sessions is reached');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(term().typed).toContain('not retrying');
+  });
+
+  it('a 1006 that never opened says the machine is gone instead of looping (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    // The machine is gone: GetPod 404s before the upgrade, so the browser
+    // fires error then a 1006 close — there is no stream to rejoin.
+    sockets[0]!.fail();
+    sockets[0]!.close(1006);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(term().typed).toContain('the machine is gone');
+    expect(term().typed).not.toContain('reconnecting');
+  });
+
+  it('a 1006 after a successful open is a dropped session — it still reconnects (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept(); // a real session existed
+
+    sockets[0]!.close(1006);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2); // the network blip path is untouched
+    expect(term().typed).toContain('reconnecting in 3s');
   });
 
   it('an abnormal close reconnects once after the 3s timer', async () => {
