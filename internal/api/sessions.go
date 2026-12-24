@@ -159,16 +159,41 @@ func (r *Router) handleSession(w http.ResponseWriter, req *http.Request) {
 // 404 — the by-id half of the scoping ruling. Deliberately 404 and not 403: the list route is the
 // only surface allowed to say "not yours" (it can already enumerate the set), while a denial on a
 // {id} route would confirm the pod exists and leak which namespaces hold sessions.
+//
+// F109 added a fourth arm, and it answers with the *same* two outcomes as the first: a name that is
+// not a pod but is the StatefulSet that owns one resolves to that pod. The write half of this route
+// family already takes the set's name — POST /api/v1/sessions/{id} provisions `cmux-wp108-1`, and
+// Kubernetes names the pod it materialises `cmux-wp108-1-0` — so before F109 the API accepted a
+// machine's name to create it and refused that same name to read it. The wizard's success path
+// navigated to the name it had just posted and landed on an ErrorPanel.
+//
+// The arm is deliberately *not* an existence check. It reads the pod at `<id>-0` and nothing else:
+// no StatefulSet lookup, no enumeration, no second answer to scope. A pod named `<id>-0` belongs to
+// the set `<id>` by the StatefulSet naming rule alone, so the read cannot invent a machine — and
+// because the not-found branch below is the same `notFound(w, req, "session", id)` the bare name
+// would have taken, and the scope check runs against the resolved pod's namespace exactly as before,
+// the by-id ruling is untouched: a scoped member's "not yours" is still one 404 for the set's name
+// and one for the pod's, never a 403 that confirms the set exists.
 func (r *Router) sessionPod(w http.ResponseWriter, req *http.Request) (*corev1.Pod, bool) {
 	id := pathParam(req, "id")
 	pod, err := r.deps.Kube.GetPod(id)
 	if err != nil {
-		if kube.IsNotFound(err) {
-			notFound(w, req, "session", id)
+		if !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
 			return nil, false
 		}
-		WriteAuthError(w, req, err)
-		return nil, false
+		// F109: the id named a StatefulSet, not a pod. Try the ordinal it owns before
+		// declaring the machine absent — and carry the *caller's* id into every error
+		// below, so the 404 names what was asked for, not the pod that answered.
+		pod, err = r.deps.Kube.GetPod(statefulSetPod(id))
+		if err != nil {
+			if kube.IsNotFound(err) {
+				notFound(w, req, "session", id)
+				return nil, false
+			}
+			WriteAuthError(w, req, err)
+			return nil, false
+		}
 	}
 	if scope := r.sessionScope(req); scope != nil && !scope[pod.Namespace] {
 		notFound(w, req, "session", id)
@@ -2081,6 +2106,20 @@ func inClusterDNS(pod *corev1.Pod) string {
 		return ""
 	}
 	return pod.Name + "." + pod.Namespace + ".svc.cluster.local"
+}
+
+// statefulSetPod is ownerStatefulSet run backwards, and it lives beside it on purpose: the
+// `<name>-<ordinal>` convention is this package's, it is already written out in ownerStatefulSet's
+// suffix-stripping arm, and F109 needed the same convention in the other direction. Keeping the two
+// in one pair is what stops a third spelling appearing — the reason the wizard could not be fixed by
+// navigating to a hand-built `${id}-0` string.
+//
+// The ordinal is 0 because a machine is provisioned at one replica (kube.machineDefaults sets
+// Replicas to 1, and no route here scales before the machine exists). A name that already carries a
+// numeric suffix gets a suffix too — harmless, since the caller that asked for `foo-1` found it by
+// exact name or not at all.
+func statefulSetPod(name string) string {
+	return name + "-0"
 }
 
 // ownerStatefulSet names the StatefulSet a pod belongs to: the controller ownerReference, and failing that

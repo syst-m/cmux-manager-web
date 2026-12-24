@@ -28,8 +28,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -2164,5 +2166,100 @@ func TestSessionNamespaceFilterOnTheAdminIsAPlainFilter(t *testing.T) {
 	} else if list.Items[0].ID != "cmux-dev-0" || list.Items[1].ID != "cmux-web-1" {
 		t.Errorf("the named-namespace list = %s/%s, want the two fixture pods in name order",
 			list.Items[0].ID, list.Items[1].ID)
+	}
+}
+
+// TestSessionResolvesStatefulSetName pins F109: the {id} a session route addresses may be the
+// StatefulSet's name, not only the pod's. POST /api/v1/sessions/{id} provisions the *set* —
+// `cmux-wp108-1` — and Kubernetes materialises it as the pod `cmux-wp108-1-0`, so before F109 the
+// API accepted a machine's name to create it and answered 404 for that same name to read it. The
+// wizard's own success path navigated to the name it had just posted and rendered an ErrorPanel.
+//
+// Three arms, and the third is the one that matters as much as the first:
+//
+//  1. the set's name resolves to its pod, and the body is the pod's — id `cmux-wp108-1-0`;
+//  2. a pod's own name still resolves by exact match, so nothing that worked before changed;
+//  3. the by-id 404 ruling is untouched — a scoped member is answered 404 for the set's name and
+//     404 for the pod's, identically. Drop the scope check from sessionPod's resolved path and
+//     this is the arm that answers 200 instead, which is the enumeration oracle the ruling exists
+//     to prevent: the set's name would confirm a machine the caller cannot see.
+func TestSessionResolvesStatefulSetName(t *testing.T) {
+	// The machine the wizard provisions: a set named `cmux-wp108-1` materialised as its
+	// ordinal-0 pod carrying the controller ownerReference. It sits in the managed namespace —
+	// kube.GetPod reads the pod index per managed namespace, so a pod anywhere else is invisible
+	// to the spine before it is ever scoped.
+	machine := wsPod("cmux-wp108-1-0")
+	machine.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "apps/v1", Kind: "StatefulSet", Name: "cmux-wp108-1", Controller: boolPtr(true),
+	}}
+	f := newProvisionFixture(t, auth.RoleAdmin, machine)
+
+	// (1) The set's name resolves. This is the leg the wizard's landing page reads.
+	rec := doRequest(f.router, http.MethodGet, "/api/v1/sessions/cmux-wp108-1", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET sessions/cmux-wp108-1 = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body dto.SessionDetail
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the session detail: %v (%s)", err, truncate(rec.Body.String()))
+	}
+	if body.ID != "cmux-wp108-1-0" {
+		t.Errorf("id = %q, want the pod the set materialised (cmux-wp108-1-0)", body.ID)
+	}
+	if body.Namespace != kube.DefaultNamespace {
+		t.Errorf("namespace = %q, want %s", body.Namespace, kube.DefaultNamespace)
+	}
+
+	// (2) The pod's own name — the spelling api.md's examples use — is unchanged.
+	rec = doRequest(f.router, http.MethodGet, "/api/v1/sessions/cmux-wp108-1-0", f.token)
+	if rec.Code != http.StatusOK {
+		t.Errorf("GET sessions/cmux-wp108-1-0 = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// A set whose pod is absent still answers 404, naming the id the caller asked for — the
+	// fallback must not turn "no such machine" into "no such pod under a different name".
+	rec = doRequest(f.router, http.MethodGet, "/api/v1/sessions/cmux-absent", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("GET sessions/cmux-absent = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code := errorCode(t, rec); code != "not_found" {
+		t.Errorf("code = %q, want not_found", code)
+	}
+	// …and the 404 says `cmux-absent`, not the `cmux-absent-0` the spine looked up on the way
+	// there: an error that echoes an id the caller never typed is how a lookup becomes a leak.
+	if _, msg := provisionError(t, rec); msg != `no session named "cmux-absent"` {
+		t.Errorf("message = %q, want it to name the id the caller asked for", msg)
+	}
+
+	// (3) The scoped member: the machine lives in the managed namespace, the member holds only
+	// their own. Both spellings answer 404 with one identical message — the set's name must not
+	// become a way to confirm that `cmux-wp108-1` exists somewhere. Its own fixture, because
+	// sessionScope never scopes an admin (sessions.go:66) and the admin above is therefore
+	// unscoped by construction.
+	member := newProvisionFixture(t, auth.RoleMember, machine)
+	seedProvisionGrants(t, member.store, "tester", "cmux-u-tester")
+	scoped := doRequest(member.router, http.MethodGet, "/api/v1/sessions/cmux-wp108-1", member.token)
+	byPod := doRequest(member.router, http.MethodGet, "/api/v1/sessions/cmux-wp108-1-0", member.token)
+	for _, arm := range []struct {
+		label string
+		rec   *httptest.ResponseRecorder
+	}{{"by the set's name", scoped}, {"by the pod's name", byPod}} {
+		if arm.rec.Code != http.StatusNotFound {
+			t.Errorf("scoped member, %s = %d, want 404: %s", arm.label, arm.rec.Code, truncate(arm.rec.Body.String()))
+			continue
+		}
+		if code := errorCode(t, arm.rec); code != "not_found" {
+			t.Errorf("scoped member, %s: code = %q, want not_found", arm.label, code)
+		}
+	}
+	// One shape of answer for both spellings, and each names the id the caller typed — the
+	// fallback resolves the machine, it does not rewrite the caller's own words back at them.
+	for _, arm := range []struct {
+		label, id string
+		rec       *httptest.ResponseRecorder
+	}{{"by the set's name", "cmux-wp108-1", scoped}, {"by the pod's name", "cmux-wp108-1-0", byPod}} {
+		if _, msg := provisionError(t, arm.rec); msg != fmt.Sprintf("no session named %q", arm.id) {
+			t.Errorf("scoped member, %s: message = %q, want it to name %q", arm.label, msg, arm.id)
+		}
 	}
 }

@@ -2331,7 +2331,11 @@ components:
   parameters:
 
     # path params
-    SessionID: {name: id, in: path, required: true, schema: {type: string}, description: Session name (e.g. cmux-dev-0).}
+    # F109: either spelling of a machine's name — the pod's (cmux-dev-0) or the StatefulSet
+    # that owns it (cmux-dev) — resolves through the same spine, and the body always answers
+    # with the pod's. docs/api.md §4.2 argues it; the oracle clause is the reason the spine
+    # resolves rather than the client appending "-0" at every call site.
+    SessionID: {name: id, in: path, required: true, schema: {type: string}, description: Machine name — the pod's (cmux-dev-0) or the StatefulSet that owns it (cmux-dev), both resolved to the pod; the body's id is always the pod's.}
     UserID: {name: id, in: path, required: true, schema: {type: string}, description: User id (e.g. u_1).}
     LeaseID: {name: leaseId, in: path, required: true, schema: {type: string}, description: Lease id (lease_…).}
     TokenID: {name: tokenId, in: path, required: true, schema: {type: string}}

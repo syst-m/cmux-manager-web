@@ -453,6 +453,22 @@ at `~/workspace` appears here), `configMapRefs[]`, `secretRefs[]` (names + finge
 `:latest`, so the tag is a claim and the digest is evidence), and `persistence:
 {survives: ["~/workspace"], resets: "everything else in $HOME"}` as renderable metadata.
 
+**`{id}` names the machine, and a machine has two names.** `POST /api/v1/sessions/{id}` provisions a
+*StatefulSet* — the id is the set's name (`cmux-wp108-1`) — and Kubernetes materialises it as the pod
+`cmux-wp108-1-0`. Every `{id}` route in this family therefore accepts either spelling: the pod's name
+by exact match, and the set's name by resolving to the pod that set owns. The body always carries the
+pod's — `id` is `pod.Name`, so `GET /sessions/cmux-wp108-1` answers `{"id": "cmux-wp108-1-0", …}`,
+and every other field the pod carries (namespace, runtime, state) is read from it, not from the name
+that was asked for.
+
+The resolution adds no answer of its own, and that is deliberate. It reads the pod at `<id>-0` and
+nothing else — no StatefulSet lookup, so it cannot report a set that exists with no machine — and
+both failure branches are the ones the bare name always took: 404 `not_found` naming **the id the
+caller typed** (not the `-0` the spine looked up), and a scoped member's out-of-grant machine is
+still 404 rather than 403, for both spellings alike. Without that last clause the set's name would
+become a way to confirm a machine exists in a namespace the caller holds no grant for — the
+enumeration oracle §1.3's by-id ruling exists to prevent.
+
 ### 4.3 `GET …/events`, `GET …/containers`, `GET …/stats` [v1]
 
 - **`/events`** — `?limit=50`, newest first, from the informer's event cache. K8s already
