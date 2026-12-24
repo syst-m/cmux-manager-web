@@ -2,8 +2,8 @@
 
 WP12's answer to "is every UI component that is either user-interactable or presents data actually
 tested?", **re-derived row by row by WP23 against the suite as it now stands**, and re-derived again on
-`8832d76` — the first re-derivation in four waves, because M7 through M10 landed between `bf5adf9` and
-here and moved every figure *and* three of the claims at once. The earlier re-derivation was not a
+`8832d76` — the first re-derivation in four waves, because four waves (M7 through M10) landed between
+`bf5adf9` and here and moved every figure *and* five of the claims at once. The earlier re-derivation was not a
 refresh of WP12's numbers either: WP13 and WP14 landed component tests for all 20 components and the
 shell, which closes four of WP12's eleven gaps outright, and one row's claim turned out to be false
 (the `restarts` cell, below). Every row was re-read against the files rather than copied.
@@ -24,18 +24,31 @@ Legs 18 and 19 arrived with two new *surface areas* rather than two new leg numb
 gained a row (`CreateMachine.tsx`) and §2 gained one (`NamespaceGrantPanel.tsx`) instead of only having
 leg numbers appended to the rows that already existed.
 
-**The three false claims this pass found, which is what a re-derivation is for.** (1) The `Drawer` row
-and **G5**'s residual both said no leg opens the drawer live. `09-audit.spec.ts`'s third test —
-*"opening a row opens the audit drawer, and each close path closes it"* — landed with WP90 (`ec0c47e`)
-and does exactly that: it pins the card-head title, grades the `EntryDetail` `.del`/`.add` body inside
-the sheet, and closes it by the scrim, the ✕ and Escape. `Drawer` is no longer §5's `component only`
-row, and G5's residual is closed. (2) **G6**'s per-page half said nine pages render a skeleton their
-own page test does not assert. All nine assert it now — `.skel-rows[aria-busy="true"]` present then
-absent, with `Machines` on `.skel-card`, `ConfigAndKeys` three times across its tabs, and
-`TerminalPage` on the lazy chunk's Suspense fallback. (3) The same sentence in G6 said *every*
-assertion targets the `aria-busy` selector; `Audit.test.tsx:33` still reads bare `.skel-rows`. It
-asserts presence, so it is not the absence bug G6 named, but the sentence overreaches and is corrected
-here rather than left to be believed.
+**Five false claims this pass found, which is what a re-derivation is for.** Each was a sentence in this
+file that a file on the tree now contradicts.
+
+1. **The `Drawer` row and G5's residual both said no leg opens the drawer live.**
+   `09-audit.spec.ts`'s third test — *"opening a row opens the audit drawer, and each close path closes
+   it"*, landed by WP90 (`ec0c47e`) — does exactly that: it pins the card-head title, grades the
+   `EntryDetail` `.del`/`.add` body inside the sheet, and closes it by the scrim, the ✕ and Escape.
+   `Drawer` is no longer §5's `component only` row, and G5's residual is closed.
+2. **G6's per-page half said nine pages render a skeleton their own page test does not assert.** All
+   nine assert it now — `.skel-rows[aria-busy="true"]` present then absent, with `Machines` on
+   `.skel-card`, `ConfigAndKeys` three times across its tabs, and `TerminalPage` on the lazy chunk's
+   Suspense fallback.
+3. **The same sentence in G6 said *every* assertion targets the `aria-busy` selector.**
+   `Audit.test.tsx:33` still reads bare `.skel-rows`. It asserts presence, so it is not the absence bug
+   G6 named, but the sentence overreaches and is corrected here rather than left to be believed.
+4. **The `TypeToConfirm` row said it is rendered by `ConfigAndKeys` alone.** It has four call sites in
+   three files — ConfigAndKeys twice (the file editor, the host-key regenerate), `Machines.tsx:161`'s
+   tear-down, and `NamespaceGrantPanel.tsx:156`'s revoke.
+5. **The same row said no journey types a full confirmation word into the control.** Four journeys do:
+   07 fills the file's own name and `regenerate`, 17 the exact namespace, 18 the pod's name — each
+   asserting the button lifts only on the exact word.
+
+Two more claims are stale rather than false, and are corrected where they sit: §5's *"0 gaps remain fully
+open"* (two are open now — see **G12** and **G13**), and §6's *"the two low numbers are glue"* (the
+lowest real number is `internal/store` at 52.0%, and it is not glue).
 
 Every figure above was re-run for this edit rather than copied from the paragraph it replaces, which is
 the correction the file's own §1 lesson asks for. **The paragraph it replaces was not wrong when it was
@@ -128,6 +141,15 @@ and the row now says what the DTO says. The lesson is recorded in the matrix bec
 argument this layer has: a cross-package change with no test in the changed package, caught by a test in
 a different one.
 
+**The note's own line citation has since aged, and `e2e/lib/fixtures.ts` carries the same stale one.**
+`Machines.tsx` grew M9's tear-down and the wizard's entry link, so the cell this note describes moved
+from `:138` to `:250` (`<td className="num">{m.restarts}</td>`), and `e2e/lib/fixtures.ts:677`'s
+docblock still cites `Machines.tsx:138` for the same purpose. The claim is unchanged and still true —
+`dto.SessionSummary.Restarts` is a plain `json:"restarts"` with no `omitempty`, so the cell prints `"0"`
+— but the pointer is three milestones old, which is the file's own lesson again at a smaller scale. It
+is noted here rather than fixed in place because `e2e/lib/fixtures.ts` is the e2e package's file and
+this pass owns documentation only.
+
 ## 2. Components (20 rows)
 
 WP12's version of this table had to say "no component has its own test file yet — that is WP13/WP14's
@@ -218,7 +240,7 @@ non-component files with logic.
 
 | Surface | Test | Journey legs | Coverage | Notes |
 |---|---|---|---|---|
-| `web/src/App.tsx` | `App.test.tsx` (12) | every leg, 01–19 — with two caveats named below | **both** | The shell is exercised by all nineteen legs, though not by all their tests: **17** renders it in two of its seven (the `/settings` panel test and the OIDC one, which `test.skip`s without the 0600 password file — five of 17's tests drive endpoints through `page.request` and never render), and **16**'s first test grades the 401 envelope and the `/login` redirect at the wire without rendering. 01 asserts the identity block the shell renders from `/api/v1/me` and that it survives a reload. **G8 (closed)**: the nav's rendering of `routes.ts`'s entries, the logout path and the `ErrorBoundary` fallback now have their own tests. 11 adds the mobile tab bar assertion at 390px, which is where M8's `slice(0, 4)` bug lived. 14 (WP55) renders the `anon` branch the same shell boots through: the off profile's login screen — and the reload that does not keep it. The three tests added since WP23 are the logout's error ladder — a failed logout that is not a 401 is a report and not a sign-out, a 401 on the logout itself still signs out because the session was already dead, and a `cmx-toast` event surfacing in the toast region. 17 is the exception and the reason this cell does not say "every leg": six of its seven tests drive endpoints through `page.request` and never render the shell |
+| `web/src/App.tsx` | `App.test.tsx` (12) | every leg, 01–19 — with two caveats named below | **both** | The shell is exercised by all nineteen legs, though not by all their tests: **17** renders it in two of its seven (the `/settings` panel test and the OIDC one, which `test.skip`s without the 0600 password file — five of 17's tests drive endpoints through `page.request` and never render), and **16**'s first test grades the 401 envelope and the `/login` redirect at the wire without rendering. 01 asserts the identity block the shell renders from `/api/v1/me` and that it survives a reload. **G8 (closed)**: the nav's rendering of `routes.ts`'s entries, the logout path and the `ErrorBoundary` fallback now have their own tests. 11 adds the mobile tab bar assertion at 390px, which is where M8's `slice(0, 4)` bug lived. 14 (WP55) renders the `anon` branch the same shell boots through: the off profile's login screen — and the reload that does not keep it. The three tests added since WP23 are the logout's error ladder — a failed logout that is not a 401 is a report and not a sign-out, a 401 on the logout itself still signs out because the session was already dead, and a `cmx-toast` event surfacing in the toast region |
 | `web/src/routes.ts` (`routes`, `machineRoutes`, `crumbsFor`) | `routes.test.ts` (10) | 01–19 (every navigation is a route), 04 (the detail route), 05/06 (the logs/terminal sub-routes), **18** (the wizard route) | **both** | The route table is validated directly by `routes.test.ts` and indirectly by every leg navigating to a real path; the detail/logs/terminal URL builders are asserted verbatim in 03/04/05/06 (`href` checks). `crumbsFor`'s three branches (top-level, detail, sub-route) are tested by name. The tenth test is M9's: `/machines/new` is a reserved `{id}` segment, `crumbsFor` crumbles it to its own "New machine" title rather than to a machine, and `routeByPath.has('/machines/new')` is `false` — the wizard is a route of its own, not a machine's detail (F105) |
 | `web/src/lib/format.ts` | `format.test.ts` (28) | 02, 03, 04, 05, 09, 10, 14 (every formatted cell) | **both** | The largest test file in `web/src`. The journeys re-derive the same strings from `e2e/lib/fixtures.ts`, so a formatter that changes fails both layers — which is the intended redundancy, not a duplicate |
 | `web/src/state/app.ts` | `app.test.ts` (17) | 02, 03, 04, 08, 11, **17, 18** (every page reads through it) | **both** | Includes `attentionItems()` (`web/src/state/app.ts:133` — this row cited `:122`), the projection **G1** was about: the state it filters on was reachable in the store's own tests and unreachable through the API until **WP55** put the condition on a fixture pod. M8 and M9 both read through it — `setMyNamespaces()` is the grant panel's resync target, and `sessionStore.me` seeds the wizard's namespace and owner fields |
@@ -281,35 +303,44 @@ gained a count no spec knew about — plus G4's leg, all landing in the same com
 | **G3** | The Logs and Terminal pages were permanently in their pre-data state in the live app: `/containers`, `/logs`, `/connect`, `/stats`, `/drift` and all three websocket routes were 501. Consequences documented per row above — Logs never issued the tail request, so its error panel could not render; the terminal mounted xterm but had no stream; every meter showed zero usage | **closed — WP28 (the sessions family), WP29 (the three `/ws/*` protocols), through the M4-merge line; re-derived by WP48** | Closed. `internal/api/stubs_test.go` keeps exactly two rows — `GET /api/v1/query` and `GET /api/v1/query_range` — and neither is an unimplemented route left over from the build: `internal/api/query.go` implements both handlers fully and `cmd/cmxweb/main.go` wires the collector, so the routes are live in production. The 501 those two rows pin is the `deps.Collector == nil` branch on the lean test fixture — the file says so at its head — and `TestQueryRoutes` (`stubs_test.go:509`, assertions at `:541-586`) exercises both with a real collector attached. Watch the phrasing: "the two surviving stub rows" is not "the two routes still stubbed", and the register should not be where that misreading gets repeated. Every route this gap named has a handler, and the split is the one `merged-branches.md` records: **WP28** implemented 18 of the 21 stub rows — `/containers`, `/logs`, `/stats`, `/drift`, `/connect`, the events route and the writes, all of which live in `internal/api/sessions.go` (the bodies of `handleSessionEvents`, `handleSessionStats` and `handleSessionDrift` all landed in `26bdf61`, by line-log) — and **WP29** the three `/ws/*` protocols. The journeys now grade content where they once graded the 501 envelope, which is what the original "closes when" promised |
 | **G4** | The login **form** is unreachable in a browser in every auth mode except `off`: `internal/auth` serves the OIDC redirect for a logged-out browser, so Playwright cannot fill the form. Leg 01 tests the endpoint contract (`POST /api/v1/login/local`, the cookie's attributes, the 401 envelope, the `/login` redirect) and the component test covers the form itself | **closed** — the harness landed with WP50 (`a18528f`, merged `edf5e95`), the leg with **WP55** (base `8805b83`) | A second harness profile in `auth.mode: off` (the form renders only when there is no auth to redirect through). `e2e/server.sh` currently generates one config with `auth.mode: local`; adding a second profile is a harness change, not a spec change. That profile now exists: WP50 added an `E2E_AUTH` knob to `e2e/server.sh`, `e2e/lib/topology.ts` carrying both URLs, and a two-entry `webServer` array in `e2e/playwright.config.ts` so a local and an off server come up on one run — which also required `internal/auth` to stop refusing `GroupApp + ModeOff`, the `ValidateFor` check that was the actual reason the profile could not exist. **The leg was what was left:** a spec importing `OFF_BASE_URL`, navigating by absolute URL (relative navigations resolve against the local server via `baseURL`), asserting the form's fields, filling the seeded credential, and confirming the authenticated shell replaces the screen. **WP55 wrote it** as `14-login-form.spec.ts` — a new file rather than an extension of 01, because 01's own header grades the **local** profile's HTTP contract and says the form "is not fillable here"; the off profile is where the form reaches the screen, and the two profiles' legs would only muddy each other's subject. The leg found a defect the package can report but not fix: auth.go's `authenticate()` answers `ModeOff` with `Anonymous()` *before* the session lookup — the WP19 stray-bearer rule generalized one step too far — so the cookie POST /api/v1/login/local mints never authenticates again, `/api/v1/me` 401s even with it, and the shell lives only on the `authed` status the login response set client-side. Leg 14's last test pins the hole: the 401 read back at the wire, and the reload that returns the form. That is the assertion a future fix flips, and the fix is `internal/auth`'s to make |
 | **G5** | Three components are rendered by **no page**: `Chip.tsx`, `Drawer.tsx`, `SegmentedBar.tsx`. No journey can reach them, so the e2e layer can never cover them; and no component test existed | **closed by WP13** (`Chip.test.tsx` 4, `Drawer.test.tsx` 7, `SegmentedBar.test.tsx` 7); **wired by WP45**; **residual closed by WP90** (`ec0c47e`) | Closed three times over. The residual fact — no page imports them — got the two answers this row's own text offered: `Chip` is wired into `MachineCard` and `Drawer` into `Audit.tsx` (`web/src/pages/Audit.tsx:15,118`), and `SegmentedBar` was deleted outright, test file and all. **The third answer arrived with WP90 and this row did not record it:** the residual as last written read *"No leg opens the drawer live yet, so `Drawer` remains §5's one `component only` row that is not a state module"*. `09-audit.spec.ts`'s third test — "opening a row opens the audit drawer, and each close path closes it" — opens the first trail row, pins the card-head title, grades the `EntryDetail` `.del`/`.add` body, and closes the sheet by the scrim, the ✕ and Escape. `Drawer` is `both`, and §5 has one `component only` row left, `live.ts` |
-| **G6** | The **loading** state is asserted by only two of the eleven page tests (`Overview` `.skel-stat`, `Audit` `.skel-rows`) and by one journey leg (05, the only page the live server genuinely leaves in a skeleton) | **closed at both layers** — component by WP13 (`Skeleton.test.tsx` 7, all three exports), per-page wiring by WP51 (`752045d`, merged `d362aa7`); **the per-page half re-verified closed by this pass** | The component is now tested directly, which is what WP12 asked for. The remaining half — nine pages render a skeleton their own page test does not assert — is not closeable from the e2e side (the live server answers too fast to hold a page in `loading` except where a 501 parks it there), and would need each page test to assert its own pre-fetch render. **It does now, at all nine**, and this pass re-verified rather than assumed it: `grep -ln 'Skel' web/src/pages/*.tsx` returns nine files, and each of their tests asserts the pre-fetch render present-then-absent — Overview `.skel-stat`, Machines `.skel-card`, TerminalPage on the lazy chunk's Suspense fallback, ConfigAndKeys once per tab, and Logs/Attention/Audit/Secrets/MachineDetail on `.skel-rows[aria-busy="true"]`. The three that render no skeleton say so positively instead (`Login.test.tsx:36`, `Settings.test.tsx:40`), and `CreateMachine` is a form with nothing to wait for. The selector was the finding: `.skel-rows` alone is wrong for absence assertions, because `FilesTab` and `EventsList` reuse that class as a plain row container — so every assertion targets `.skel-rows[aria-busy="true"]`, and the attribute is what separates a skeleton from a row list. The orchestrator's mutation set `aria-busy="false"` and 9 tests across 7 files failed, which is the proof that the attribute is load-bearing and not the render alone. **One correction to this row's own wording:** "every assertion now targets" the `aria-busy` selector overreaches — `Audit.test.tsx:33` still reads bare `.skel-rows`. It asserts *presence*, so the absence bug G6 named does not apply, but a register that says "every" and means "nearly every" is how the next stale figure gets written |
+| **G6** | The **loading** state is asserted by only two of the eleven page tests (`Overview` `.skel-stat`, `Audit` `.skel-rows`) and by one journey leg (05, the only page the live server genuinely leaves in a skeleton) | **closed at both layers** — component by WP13 (`Skeleton.test.tsx` 7, all three exports), per-page wiring by WP51 (`752045d`, merged `d362aa7`); **the per-page half re-verified closed by this pass** | The component is now tested directly, which is what WP12 asked for. The remaining half — nine pages render a skeleton their own page test does not assert — is not closeable from the e2e side (the live server answers too fast to hold a page in `loading` except where a 501 parks it there), and would need each page test to assert its own pre-fetch render. **It does now, at all nine**, and this pass re-verified rather than assumed it: `grep -ln 'Skel' web/src/pages/*.tsx` returns nine files, and each of their tests asserts the pre-fetch render present-then-absent — Overview `.skel-stat`, Machines `.skel-card`, TerminalPage on the lazy chunk's Suspense fallback, ConfigAndKeys once per tab, and Logs/Attention/Audit/Secrets/MachineDetail on `.skel-rows[aria-busy="true"]`. The three that render no skeleton say so positively instead (`Login.test.tsx:36`, `Settings.test.tsx:40`), and `CreateMachine` is a form with nothing to wait for. The selector was the finding: `.skel-rows` alone is wrong for absence assertions, because `FilesTab` and `EventsList` reuse that class as a plain row container — so the assertions target `.skel-rows[aria-busy="true"]`, and the attribute is what separates a skeleton from a row list. The orchestrator's mutation set `aria-busy="false"` and 9 tests across 7 files failed, which is the proof that the attribute is load-bearing and not the render alone. **One correction to this row's own wording:** "every assertion now targets" the `aria-busy` selector overreaches — `Audit.test.tsx:33` still reads bare `.skel-rows`. It asserts *presence*, so the absence bug G6 named does not apply, but a register that says "every" and means "nearly every" is how the next stale figure gets written |
 | **G7** | `Terminal.tsx` is `vi.mock`'ed by `TerminalPage.test.tsx`, so the component layer never executes xterm. The journey layer does (06 loads the real lazy chunk) | **closed by WP13** (`Terminal.test.tsx` 13, with its own deliberate xterm/socket stub); grown to 24 by M10 | Closed. The stub is documented in the test's docblock as deliberate — the surface under test is the frame protocol, not the widget — so this stays in the register as the division of labour, not as a hole |
 | **G8** | `App.tsx` and `routes.ts` have no test file, and neither do the components only `App.tsx` renders (`CommandPalette`, `Toasts`, `ErrorBoundary`) | **closed by WP13** (`App.test.tsx` 9, `routes.test.ts` 9, `CommandPalette.test.tsx` 9, `Toasts.test.tsx` 5, `ErrorBoundary.test.tsx` 8 — now 12 and 10 respectively) | Closed — the shell's owner turned out to be WP13, not a separate package |
 | **G9** | `Sparkline`'s path geometry, `Meter`'s tone selection from a non-zero used value, and `Tabs`' routed prop variant | **closed at the component layer by WP13** (`Sparkline.test.tsx` 7, `Meter.test.tsx` 8, `Tabs.test.tsx` 5 — all three now asserted, incl. the tone ladder's exact boundaries and the routed `Tabs` flavour); **live half closed with G3**, re-derived by WP48 | Closed for the component tests. The live-app half closed with **G3**: `/stats` is no longer 501 (`handleSessionStats`, `internal/api/sessions.go:238`), and 04 asserts each meter's used side against the stats body — a meter above zero is now graded in the live app, which is the half that was left |
 | **G10** | `Attention.tsx` had no journey leg. WP12's ten legs followed the brief's list, which had no Attention leg, so the page was covered only by its component test | **closed by WP23** — `e2e/journeys/11-attention.spec.ts` (4 tests) | Closed. The leg covers the head's count (derived from the endpoint, not typed), the inbox, the sidebar badge, and the mobile tab bar at 390px. The row table stayed unreachable with these fixtures until **WP55** put the condition on cmux-web-1; the leg now grades the populated table and the badge that rides with it, the empty branch surviving only as the absence the populated one implies — see **G1** |
 | **G11** | Two interactions no journey performed: opening the **command palette** (a keyboard shortcut) and typing into **TypeToConfirm** in a live dialog | **closed** — legs 12 and 13, landed by the `wp33-e2e-components` merge (`e2d0f7c`) and un-staled by `775367d`; re-derived by WP48; **widened by WP90, WP103 and WP108** | Closed, and the detail has grown since WP48 recorded it. 12 (5 tests) presses ⌘K and grades the palette against the route table — the part the row said was closeable today. 13 (4 tests) exercises the twin gate at `ConfirmDialog`: filled, rejected short, then passed — and the writes 13 needs no longer 501, so the G3-rooted half unblocked with **G3**. The `TypeToConfirm` half is no longer confined to 13: **07**'s guard leg (WP90) fills the file's own name and `regenerate` and asserts each button lifts, after rejecting `regenera` one letter short; **17** types the exact namespace to revoke and asserts a three-character prefix does not enable it; **18** types the pod's name to tear the machine down. Four call sites, four legs — see the corrected `TypeToConfirm` row |
 | **G12** | **New.** M9's wizard has two cells no layer grades: the in-flight submit gate, and its success landing. The `busy` state is asserted only in its *cleared* form (`CreateMachine.test.tsx:227` checks the button is **not** disabled after a rejection), so the `Provisioning…` label and the disabled gate during the POST are unasserted at either layer. The landing is worse: `CreateMachine.tsx:128` navigates to `machineRoutes.detail(id)` with the **StatefulSet's** name, a machine materializes as `<name>-0`, and every read route addresses pods — so the wizard's success path ends on an ErrorPanel immediately after the toast says "Provisioned" | **open** — the in-flight half is closeable by a unit test today; the landing half is blocked by FOLLOW-UPS **F109** (Open) | The in-flight half closes with a test that holds the submit pending and asserts the label and the disabled gate — no blocker, just nobody's written it. The landing half closes when F109 picks one of its two named fixes (navigate to the pod, or resolve a StatefulSet name to its pod in the read spine) and leg 18 is strengthened to assert the landing **page** rather than grading by URL; 18's own header documents the workaround and says grading the quirk "would grade the bug". Named here because the symptom is a `△` in a row that otherwise reads `✓` across the board |
-| **G13** | **New, and the one no package owns.** M10's read-only exec gate has no live reach. `TerminalPage.tsx:167` renders a notice instead of a terminal when `me?.role === 'read-only'`, and `Terminal.test.tsx:425` asserts it — but no journey can produce a read-only subject: `e2e/fixtures/kube.json`'s auth Secret carries a base64 `users.json` holding exactly two entries — `admin`/`admin` and `alice`/`member` (decoded and counted, not assumed) — and `read-only` is a real role in the wire type (`web/src/api/types.ts:32`: `'read-only' | 'member' | 'admin'`) and the floor `internal/auth/routes.go` resolves every credential to, so no seeded user ever lands on it. So the gate is a `✓` at the component layer and unreachable in a browser, which is the shape **G1**'s residual had before WP55 closed it | **open — blocked by nothing. A fixture change, not a code change, and unfiled** | A third seeded user with `role: read-only` in the auth Secret's `users.json` block, plus a leg that opens a terminal as it and asserts the notice renders and no exec socket opens. Nothing blocks it and no package owns it: FOLLOW-UPS **F104** closed the *gate* ("the gate landed, the comment now matches it") and said nothing about its live reachability, because from the Go and vitest sides there was no gap to see. This is the register's job — the same asymmetry that let G1 sit open — and it is filed here rather than left as an unexplained `△` |
+| **G13** | **New, and the one no package owns.** M10's read-only exec gate has no live reach. `TerminalPage.tsx:167` renders a notice instead of a terminal when `me?.role === 'read-only'`, and `Terminal.test.tsx:425` asserts it — but no journey can produce a read-only subject: `e2e/fixtures/kube.json`'s auth Secret carries a base64 `users.json` holding exactly two entries — `admin`/`admin` and `alice`/`member` (decoded and counted, not assumed) — and `read-only` is a real role in the wire type (`web/src/api/types.ts:32`, whose union is `read-only` / `member` / `admin`) and the floor `internal/auth/routes.go` resolves every credential to, so no seeded user ever lands on it. So the gate is a `✓` at the component layer and unreachable in a browser, which is the shape **G1**'s residual had before WP55 closed it | **open — blocked by nothing. A fixture change, not a code change, and unfiled** | A third seeded user with `role: read-only` in the auth Secret's `users.json` block, plus a leg that opens a terminal as it and asserts the notice renders and no exec socket opens. Nothing blocks it and no package owns it: FOLLOW-UPS **F104** closed the *gate* ("the gate landed, the comment now matches it") and said nothing about its live reachability, because from the Go and vitest sides there was no gap to see. This is the register's job — the same asymmetry that let G1 sit open — and it is filed here rather than left as an unexplained `△` |
 
 ---
 
 ## 5. Counts
 
-- **37 rows**: 19 components + 11 pages + `App.tsx` + `routes.ts` + `lib/format.ts` + the three
-  `state/*.ts` modules + `api/client.ts`. (WP12's version had 33; the five rows WP13 added stayed, and
-  WP48 drops one: `SegmentedBar.tsx`, deleted outright by WP45.)
-- **Coverage, by the three states WP23 asked for**: 35 rows are `both` (a component test and a journey),
-  2 are `component only` — `Drawer`, because no leg opens it live yet, and `live.ts`, whose timer
-  surface no browser leg needs — **0 are `journey only`, 0 are `neither`**. Every surface in `web/src`
-  has a component test, and the two without a journey are the residue, not the rule: the old §5's five
-  `component only` rows shrank to one — `Chip`, `Drawer` and `SegmentedBar` answered G5 (two wired into
-  pages, one deleted, all by WP45) while `CommandPalette` and `LogRow` found their legs (12, and 05
-  once **G3** closed).
-- **0 gaps remain fully open and 0 residuals are named** — WP55 closed the two that stood: G1's
-  fixture + journey legs, and G4's login-form leg. **Closed since WP12: G5, G7, G8** (WP13/WP14's
-  merges, the last wired by WP45), **G10** (WP23), **G6**'s per-page half (WP51), **G1** (WP52,
-  residual closed by WP55), **G4** (harness by WP50, leg by WP55), and — re-derived by WP48 at
-  `505feaf` — **G2, G3, G9's live half and G11**, four more gaps the merges closed and nobody marked.
-- **53 journey tests** across **15 legs**, **291 vitest tests** across 38 files, plus the Go suite at 82.5%.
+- **39 rows**: 20 components + 12 pages + `App.tsx` + `routes.ts` + `lib/format.ts` + the three
+  `state/*.ts` modules + `api/client.ts`. Both tables are counted from their directories
+  (`ls web/src/components/*.tsx | grep -v '\.test\.' | wc -l` → `20`;
+  `ls web/src/pages/*.tsx | grep -v '\.test\.' | wc -l` → `12`) rather than from the previous table,
+  which is how the two missing rows got found. (WP12's version had 33; the five rows WP13 added stayed,
+  WP48 drops one — `SegmentedBar.tsx`, deleted outright by WP45 — and this pass adds two:
+  `CreateMachine.tsx` and `NamespaceGrantPanel.tsx`, both of which shipped a component test and a
+  journey leg and were missing from the table.)
+- **Coverage, by the three states WP23 asked for**: **38 rows are `both`** (a component test and a
+  journey), **1 is `component only`** — `live.ts`, whose reconnect-backoff timer surface no browser leg
+  needs — and **0 are `journey only`, 0 are `neither`**. The count fell from two to one: `Drawer` was
+  the second, on the claim that no leg opened it live, and WP90's `09-audit.spec.ts` third test does
+  (see **G5**). Every surface in `web/src` with logic has a component test; the one without a journey is
+  the residue, not the rule.
+- **2 gaps are open, and one of them is owned by nobody.** **G12** (the wizard's in-flight submit gate
+  and its success landing — the landing blocked by FOLLOW-UPS **F109**) and **G13** (M10's read-only
+  exec gate unreachable in a browser, blocked by nothing, filed by no package) are new in this pass.
+  **Closed since WP12: G5** (WP13's tests, WP45's wiring, **WP90's leg**), **G7, G8** (WP13/WP14's
+  merges), **G10** (WP23), **G6**'s per-page half (WP51, re-verified here at all nine pages), **G1**
+  (WP52, residual by WP55), **G4** (harness by WP50, leg by WP55), and — re-derived by WP48 at
+  `505feaf` — **G2, G3, G9's live half and G11**. The previous version of this bullet read *"0 gaps
+  remain fully open and 0 residuals are named"*; that was true of the eleven gaps as they stood and says
+  nothing about the two the tree grew since.
+- **70 journey tests** across **19 legs** in **3 browser projects**, **337 vitest tests** across **40
+  files**, plus the Go suite at **79.4%** against a 70% gate.
 
 ---
 
@@ -320,13 +351,53 @@ gained a count no spec knew about — plus G4's leg, all landing in the same com
 
 | Scope | Command | Total |
 |---|---|---|
-| `./internal/...` | `go test ./internal/... -count=1 -coverprofile=dist/coverage.out` | **82.4%** |
-| `./...` | `go test ./... -count=1 -coverprofile=dist/coverage.out` | **80.4%** |
+| `./internal/...` | `make cover` (the gate's own scope) → `go test ./internal/... -count=1 -coverprofile=dist/coverage.out` | **79.4%** |
+| `./...` | `go test ./... -count=1 -coverprofile=dist/coverage-all.out` | **78.6%** |
 
-Both clear the gate. The per-package spread is why the number is quoted with its scope: `internal/auth`
-95.2%, `internal/metrics` 100%, `internal/version` 100%, `internal/logx` 96.4%, `internal/store` 93.8%,
-`internal/collector` 90.9%, `internal/lease` 82.4%, `internal/api` 80.1%, `internal/kube` 52.9%,
-`internal/api/dto` (no statements — the DTOs are struct tags and field projections covered via
-`internal/api`), `cmd/cmxweb` 48.6%, `web` 0.0% (a `//go:embed` declaration with no functions). The two
-low numbers are glue, and they are what the `./...` figure is mostly made of — which is the argument for
-gating `internal/...` and reporting the rest, rather than gating a number that a `main.go` edit moves.
+Both clear the gate. The per-package spread is why the number is quoted with its scope, and it moved
+underneath the previous paragraph — `go test ./... -count=1 -cover`:
+
+| Package | Coverage | Note |
+|---|---|---|
+| `internal/metrics` | 100.0% | |
+| `internal/version` | 100.0% | |
+| `internal/logx` | 96.4% | |
+| `internal/auth` | 95.4% | |
+| `internal/collector` | 91.3% | |
+| `internal/lease` | 82.9% | |
+| `internal/api` | 82.4% | |
+| `internal/api/dto` | — | no statements — the DTOs are struct tags and field projections covered via `internal/api` |
+| `cmd/cmxweb` | 71.6% | was 48.6% at `bf5adf9`; the wiring grew, it did not get tested |
+| `internal/kube` | 66.1% | was 52.9%; M9's bundle, namespace set and RBAC triangle landed here |
+| **`internal/store`** | **52.0%** | **was 93.8%** — see the note below |
+| `machinetemplates` | 0.0% | no test files; `internal/kube/machine_test.go` gates its mirror of `deploy/machine-templates/` |
+| `web` | 0.0% | a `//go:embed` declaration with no functions |
+| `api` | — | no test files — `openapi.yaml` plus its embed declaration |
+
+**The gate is now measuring less than its number claims, and the number moved for a reason the gate
+cannot see.** `internal/store` fell 93.8% → 52.0%, and that is not a regression: M7 landed the Postgres
+driver, and its round-trip suite lives in `internal/store/postgres_integration_test.go` behind
+`//go:build integration` and a `$CMXW_TEST_DSN` gate. With no DSN in the environment the file is not
+compiled at all, so the package's 52.0% is the memory driver alone. Two consequences worth writing down,
+because both cut against the paragraph this replaces:
+
+1. **"The two low numbers are glue" is no longer true.** `cmd/cmxweb` rose to 71.6% and `internal/kube`
+   to 66.1%; the lowest real number is now `internal/store`, which is the store package the driver landed
+   in, not glue. The argument for gating `internal/...` and reporting the rest still holds — a `main.go`
+   edit should not move the gate — but the reason it holds is no longer "the remainder is trivial".
+2. **A 79.4% gate on a tree with two drivers means 52% of one of them.** The integration suite is the
+   thing that would notice a driver divergence — and FOLLOW-UPS already carries **F111** ("the postgres
+   bulk read's ordering is pinned by nothing, so the two drivers can diverge silently", Open) and
+   **F112** (the default cap is smaller than any test set, Open), both of which are exactly the class
+   that file would catch. Running `make cover` without `$CMXW_TEST_DSN` is the honest default for CI, but
+   this document should not report the resulting number as coverage of the store package. It is coverage
+   of one of its two implementations.
+
+   Follow-ups make the asymmetry concrete, and it is worth being precise about which one the integration
+   suite would catch. **F111** ("the postgres bulk read's ordering is pinned by nothing, so the two
+   drivers can diverge silently", Open) is exactly the class `postgres_integration_test.go` exists for —
+   it is the file that would notice. **F112** ("no `?limit=` answers the whole set' is unguarded: the
+   test set is smaller than any cap", Open) is the *opposite* case and the more uncomfortable one: the
+   guard is missing because the seed holds three rows and any plausible cap exceeds three, so the
+   integration suite would not catch it either — it would seed the same three rows against a real server
+   and pass. A coverage number cannot see either gap, which is the honest limit of quoting one.
