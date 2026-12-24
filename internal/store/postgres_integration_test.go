@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -293,6 +294,46 @@ func TestPostgresNamespaceGrantsRoundTrip(t *testing.T) {
 	}
 	if empty, err := p.Namespaces().ListForSubs(ctx, nil); err != nil || len(empty) != 0 {
 		t.Errorf("ListForSubs(nil) = (%+v, %v), want an empty map", empty, err)
+	}
+
+	// F111: pin the two drivers' *agreement*, the other half of the statement-shape pin in
+	// postgres_test.go. Seed sub-2 in a non-alphabetical insertion order (zeta before mike) so a
+	// postgres query without its ORDER BY cannot pass by coincidence — insertion order and sorted
+	// order disagree here — and then require the memory driver, handed the identical seed, to
+	// answer row-for-row in the same order. The memory driver is the contract: every store-level
+	// test has ever seen its order.
+	for _, ns := range []string{"zeta", "mike"} {
+		if err := p.Namespaces().Put(ctx, NamespaceGrant{Namespace: ns, Sub: "sub-2", Username: "two"}); err != nil {
+			t.Fatalf("Put(%s/sub-2): %v", ns, err)
+		}
+	}
+	bulk2, err := p.Namespaces().ListForSubs(ctx, []string{"sub-2"})
+	if err != nil {
+		t.Fatalf("ListForSubs(sub-2): %v", err)
+	}
+	pgOrder := make([]string, 0, len(bulk2["sub-2"]))
+	for _, g := range bulk2["sub-2"] {
+		pgOrder = append(pgOrder, g.Namespace)
+	}
+	if len(pgOrder) != 2 || pgOrder[0] != "mike" || pgOrder[1] != "zeta" {
+		t.Fatalf("ListForSubs[sub-2] order = %v, want [mike zeta] — the INSERT order was zeta-first", pgOrder)
+	}
+	mem := newMemoryNamespaceGrants(DefaultConfig())
+	for _, ns := range []string{"zeta", "mike"} {
+		if err := mem.Put(ctx, NamespaceGrant{Namespace: ns, Sub: "sub-2", Username: "two"}); err != nil {
+			t.Fatalf("memory Put(%s/sub-2): %v", ns, err)
+		}
+	}
+	memBulk, err := mem.ListForSubs(ctx, []string{"sub-2"})
+	if err != nil {
+		t.Fatalf("memory ListForSubs(sub-2): %v", err)
+	}
+	memOrder := make([]string, 0, len(memBulk["sub-2"]))
+	for _, g := range memBulk["sub-2"] {
+		memOrder = append(memOrder, g.Namespace)
+	}
+	if !reflect.DeepEqual(pgOrder, memOrder) {
+		t.Errorf("the drivers disagree on the same seed: postgres = %v, memory = %v — they must answer alike", pgOrder, memOrder)
 	}
 
 	if err := p.Namespaces().Put(ctx, NamespaceGrant{Namespace: "", Sub: "sub-1"}); !errors.Is(err, ErrInvalidConfig) {

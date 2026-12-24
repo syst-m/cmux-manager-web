@@ -3206,12 +3206,17 @@ in arbitrary order on postgres and sorted order on memory, with a green suite.
 > **Pointed at by** the merge verification of `wp8788-pagination`, mutation M1 of three. *Minor* —
 > the code is correct today; the gap is that nothing would notice if it stopped being.
 
-**Status: Open** — two halves, both cheap:
-
-1. Pin the SQL: assert `calls[0].query` contains `ORDER BY namespace` alongside the existing
-   `sub = ANY($1)` assertion, in the same contract test.
-2. Pin the agreement: the integration test (cluster-gated, skips today) should assert the postgres
-   order equals the memory order for the same seed. Until a cluster runs it, (1) is the floor.
+**Status: Closed** — `wp-teststrength`. Both halves, as pointed. (1) `TestPostgresNamespaceGrantsListForSubsContract`
+now pins the ordering alongside `sub = ANY($1)`: the bulk query must carry `ORDER BY namespace`,
+positioned after the `WHERE` it would be meaningless before. Mutation re-run — deleting the clause
+from `postgres.go` — now fails exactly this assertion, and only it, quoting the clause-less query;
+before the pin the same mutation left `go test ./internal/store/ ./internal/api/` fully green.
+(2) `TestPostgresNamespaceGrantsRoundTrip` (integration-tagged, still skips without a cluster) now
+seeds a sub in *non-alphabetical insertion order* — zeta before mike — so a postgres query without
+its `ORDER BY` cannot pass by coincidence, and asserts the memory driver handed the identical seed
+answers row-for-row in the same order. The text pin's honest limit: it catches a dropped or
+displaced clause, not a clause postgres would reject at runtime, and it proves the statement shape,
+not the database's execution — (2) is the behavioural counterpart whenever a cluster runs it.
 
 ---
 

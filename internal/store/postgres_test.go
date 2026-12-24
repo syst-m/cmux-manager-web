@@ -339,10 +339,13 @@ func TestPostgresUsersUpsertContract(t *testing.T) {
 }
 
 // TestPostgresNamespaceGrantsListForSubsContract is F88's untagged half: the shape the bulk read
-// must send — one statement, WHERE sub = ANY($1), the sub slice as the single argument — captured
-// at the driver seam like the Upsert contract above. If this regresses to a per-sub query, the
-// users list's N+1 is back and this test says so without a cluster. The round-trip behind it
-// (grouping, the UTC stamp) lives under the integration tag in postgres_integration_test.go.
+// must send — one statement, WHERE sub = ANY($1), ORDER BY namespace, the sub slice as the single
+// argument — captured at the driver seam like the Upsert contract above. If this regresses to a
+// per-sub query, the users list's N+1 is back and this test says so without a cluster. The ORDER
+// BY pin is F111's floor: the memory driver's sort.Slice guarantees a namespace-sorted answer, and
+// without this assertion a dropped ORDER BY would leave postgres answering in arbitrary order with
+// a green suite. The round-trip behind it (grouping, the UTC stamp, the two drivers agreeing)
+// lives under the integration tag in postgres_integration_test.go.
 func TestPostgresNamespaceGrantsListForSubsContract(t *testing.T) {
 	ctx := context.Background()
 	rec := &recorder{queryRows: [][]driver.Value{
@@ -362,6 +365,13 @@ func TestPostgresNamespaceGrantsListForSubsContract(t *testing.T) {
 	}
 	if !strings.Contains(calls[0].query, "sub = ANY($1)") {
 		t.Errorf("bulk query = %q, want a single WHERE sub = ANY($1) read", calls[0].query)
+	}
+	// F111: the query must sort — ORDER BY namespace, after the WHERE clause, where postgres can
+	// act on it. Dropping the clause, or sliding it ahead of the WHERE it would be meaningless
+	// after, fails here; the memory driver's order (pinned in memory_test.go) is the contract.
+	q := calls[0].query
+	if !strings.Contains(q, "ORDER BY namespace") || strings.Index(q, "ORDER BY namespace") < strings.Index(q, "WHERE") {
+		t.Errorf("bulk query = %q, want ORDER BY namespace after WHERE — the sort memory's sort.Slice guarantees (F111)", q)
 	}
 	subs, ok := calls[0].args[0].([]string)
 	if !ok || len(subs) != 2 || subs[0] != "sub-1" || subs[1] != "sub-2" {
