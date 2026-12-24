@@ -182,6 +182,18 @@ describe('TerminalPage', () => {
     expect(dial(1).searchParams.get('resume')).toBe(fx.terminalSession.id);
   });
 
+  it('a read-only role gets the notice and never opens an exec socket (F104)', async () => {
+    // The gate F104 made real: the page reads me.role and renders the notice
+    // instead of <Terminal>. The server drops read-only keystrokes anyway
+    // (OQ-1) — this is the UX half: no keyboard that silently cannot type.
+    resetStores({ ...fx.user, role: 'read-only' });
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    expect(m.container.querySelector('.term')).toBeNull();
+    expect(text(m.container)).toContain('member or admin role');
+    expect(sockets).toHaveLength(0);
+  });
+
   it('keeps the terminal up when the connect read fails', async () => {
     const m = mount(
       `/machines/${fx.SESSION}/terminal`,

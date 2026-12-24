@@ -17,9 +17,13 @@
  *  - **a leaked socket on unmount** is a bug class: dispose must close it and
  *    silence the reconnect timer.
  *  - **the role gate** (project rule 5): pods/exec is write-equivalent, so a
- *    read-only role must get the locked state, not a live terminal. The gate
- *    lives in TerminalPage's wrapper as of M10, and the locked arm is asserted
- *    to open zero terminals.
+ *    read-only role must get the locked state, not a live terminal. As of
+ *    F104 the gate is real and lives in TerminalPage, which renders a notice
+ *    instead of `<Terminal>` for read-only users (TerminalPage.test.tsx
+ *    pins the page's own gate; the server drops their keystrokes regardless,
+ *    OQ-1 — the gate is UX, not security). The `GatedTerminal` wrapper below
+ *    pins the component-level shape a caller's gate takes; before F104 the
+ *    comment here claimed a page gate that did not exist.
  *
  * xterm and the socket are stubbed: the surface under test is the frame
  * protocol around the widget, not the widget.

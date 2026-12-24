@@ -21,6 +21,8 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { api } from '../api/client';
 import type { ConnectInfo, TerminalSession } from '../api/types';
+import { sessionStore } from '../state/app';
+import { useStore } from '../state/store';
 import { SkelRows } from '../components/Skeleton';
 
 // xterm.js only ever renders on this one route — lazy-loading it (and its
@@ -41,6 +43,12 @@ function readStoredToken(name: string): string | null {
 
 export function TerminalPage() {
   const { name = '' } = useParams<{ name: string }>();
+  // F104: the role gate the test comment always claimed. pods/exec is
+  // write-equivalent, so a read-only role gets a notice instead of a terminal.
+  // This is UX, not security — the server drops a read-only subject's
+  // keystrokes regardless (OQ-1, ws.go) — but handing the phone a keyboard
+  // that silently cannot type is the confusion the gate exists to prevent.
+  const me = useStore(sessionStore).me;
   const [conn, setConn] = useState<ConnectInfo | null>(null);
   // The persisted id is the state's seed: a reload starts attached to the same
   // session without waiting for a single request to answer.
@@ -136,6 +144,16 @@ export function TerminalPage() {
           ws/exec {conn?.ssh ? `· ${conn.ssh.host}:${conn.ssh.port}` : ''}
         </span>
       </div>
+      {me?.role === 'read-only' ? (
+        <div className="empty">
+          <h3>Terminal needs a member or admin role</h3>
+          <p>
+            Exec is write-equivalent, so read-only sessions do not get a live terminal. The server
+            drops the keystrokes regardless (OQ-1) — this notice simply does not hand you a
+            keyboard that cannot type.
+          </p>
+        </div>
+      ) : (
       <Suspense
         fallback={
           <div className="term" style={{ minHeight: 320 }}>
@@ -157,7 +175,8 @@ export function TerminalPage() {
           onTokenRejected={onTokenRejected}
         />
       </Suspense>
-      {conn?.knownHosts && (
+      )}
+      {me?.role !== 'read-only' && conn?.knownHosts && (
         <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
           {conn.knownHosts.note} {conn.knownHosts.fix}
         </p>

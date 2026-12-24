@@ -3011,8 +3011,12 @@ how the next wave concludes it's covered.
 
 > **Pointed at by** the WP107 post-merge review, finding 7 of 11, *moderate*.
 
-**Status: Open** — fix direction: land the gate or restore the honest comment; the fix branch must
-not leave the false claim standing either way.
+**Status: Closed** — the gate landed, the comment now matches it: the commit on `wp107-web-fixes`
+carrying F104 (the merge names it). `TerminalPage` reads `me.role` from the session store and
+renders a notice instead of `<Terminal>` (and the known-hosts paragraph) for read-only users —
+the server already drops their keystrokes (OQ-1), so this is UX, not security, and the code says
+so. `TerminalPage.test.tsx` pins the page's gate (notice, zero sockets); `Terminal.test.tsx`'s
+header comment no longer claims a gate that did not exist — it names where the real one lives.
 
 ---
 
