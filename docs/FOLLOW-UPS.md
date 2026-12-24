@@ -3206,12 +3206,17 @@ in arbitrary order on postgres and sorted order on memory, with a green suite.
 > **Pointed at by** the merge verification of `wp8788-pagination`, mutation M1 of three. *Minor* —
 > the code is correct today; the gap is that nothing would notice if it stopped being.
 
-**Status: Open** — two halves, both cheap:
-
-1. Pin the SQL: assert `calls[0].query` contains `ORDER BY namespace` alongside the existing
-   `sub = ANY($1)` assertion, in the same contract test.
-2. Pin the agreement: the integration test (cluster-gated, skips today) should assert the postgres
-   order equals the memory order for the same seed. Until a cluster runs it, (1) is the floor.
+**Status: Closed** — `wp-teststrength`. Both halves, as pointed. (1) `TestPostgresNamespaceGrantsListForSubsContract`
+now pins the ordering alongside `sub = ANY($1)`: the bulk query must carry `ORDER BY namespace`,
+positioned after the `WHERE` it would be meaningless before. Mutation re-run — deleting the clause
+from `postgres.go` — now fails exactly this assertion, and only it, quoting the clause-less query;
+before the pin the same mutation left `go test ./internal/store/ ./internal/api/` fully green.
+(2) `TestPostgresNamespaceGrantsRoundTrip` (integration-tagged, still skips without a cluster) now
+seeds a sub in *non-alphabetical insertion order* — zeta before mike — so a postgres query without
+its `ORDER BY` cannot pass by coincidence, and asserts the memory driver handed the identical seed
+answers row-for-row in the same order. The text pin's honest limit: it catches a dropped or
+displaced clause, not a clause postgres would reject at runtime, and it proves the statement shape,
+not the database's execution — (2) is the behavioural counterpart whenever a cluster runs it.
 
 ---
 
@@ -3235,10 +3240,16 @@ would catch a *broken* cursor, but its default case has the same small-seed prob
 > **Pointed at by** the merge verification of `wp8788-pagination`, mutation M2 of three. *Minor* —
 > same shape as F111: correct today, unprotected tomorrow.
 
-**Status: Open** — seed more rows than any plausible cap, or assert the cap directly. The first is
-stronger: a default case that seeds, say, 60 namespaces and asserts all 60 come back turns "no limit
-means no cap" into a fact the suite defends. Pair it with an explicit assertion that `NextCursor` is
-null on the un-limited answer, which the current test already checks but only at three rows.
+**Status: Closed** — `wp-teststrength`. The stronger half, as suggested: `TestUserNamespacesPagination`
+now seeds 57 grants past its three-row mechanics phase — 60 total, past any plausible default cap —
+and requires the no-`?limit=` answer to carry all 60 with a null `nextCursor`; the three-row
+null-cursor assertion is kept. `TestUserTokensPagination` gets the same pin for the tokens half via
+a 60-token second owner, which leaves tester's three-row set untouched (the list is per-owner).
+Mutation re-run — `pageSlice`'s no-limit branch changed to `return 0, min(total, 50), nil` — now
+fails both tests ("totalCount 60, 50 rows, nextCursor 0x…": the cap truncates the page *and* makes
+the cursor non-null); before the pin the same mutation left the whole suite green. The honest limit:
+the seed is 60 because the entry suggested ~60, so a default cap *above* 60 (100, say) would still
+ship — 60 buys margin over every cap this repo has ever used, not a proof against every number.
 
 ---
 
