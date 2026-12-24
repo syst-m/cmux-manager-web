@@ -3240,10 +3240,16 @@ would catch a *broken* cursor, but its default case has the same small-seed prob
 > **Pointed at by** the merge verification of `wp8788-pagination`, mutation M2 of three. *Minor* —
 > same shape as F111: correct today, unprotected tomorrow.
 
-**Status: Open** — seed more rows than any plausible cap, or assert the cap directly. The first is
-stronger: a default case that seeds, say, 60 namespaces and asserts all 60 come back turns "no limit
-means no cap" into a fact the suite defends. Pair it with an explicit assertion that `NextCursor` is
-null on the un-limited answer, which the current test already checks but only at three rows.
+**Status: Closed** — `wp-teststrength`. The stronger half, as suggested: `TestUserNamespacesPagination`
+now seeds 57 grants past its three-row mechanics phase — 60 total, past any plausible default cap —
+and requires the no-`?limit=` answer to carry all 60 with a null `nextCursor`; the three-row
+null-cursor assertion is kept. `TestUserTokensPagination` gets the same pin for the tokens half via
+a 60-token second owner, which leaves tester's three-row set untouched (the list is per-owner).
+Mutation re-run — `pageSlice`'s no-limit branch changed to `return 0, min(total, 50), nil` — now
+fails both tests ("totalCount 60, 50 rows, nextCursor 0x…": the cap truncates the page *and* makes
+the cursor non-null); before the pin the same mutation left the whole suite green. The honest limit:
+the seed is 60 because the entry suggested ~60, so a default cap *above* 60 (100, say) would still
+ship — 60 buys margin over every cap this repo has ever used, not a proof against every number.
 
 ---
 

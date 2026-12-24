@@ -22,6 +22,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -1324,6 +1325,21 @@ func TestUserNamespacesPagination(t *testing.T) {
 	if code := errorCode(t, rec); code != "invalid_request" {
 		t.Errorf("malformed cursor code = %q, want invalid_request", code)
 	}
+
+	// F112: no ?limit= means *no cap*. The three-row default above cannot tell the whole set from
+	// a default cap of 50 — every row fits under any plausible ceiling, so a regression to
+	// `min(total, 50)` on pageSlice's no-limit branch ships green. Seed past one: 57 more grants,
+	// 60 total, and the un-limited answer must carry all 60 with a null cursor.
+	big := make([]string, 0, 57)
+	for i := 4; i <= 60; i++ {
+		big = append(big, fmt.Sprintf("ns-%02d", i))
+	}
+	seedGrants(t, st, "bob", big...)
+	sixty := list("")
+	if sixty.TotalCount != 60 || len(sixty.Namespaces) != 60 || sixty.NextCursor != nil {
+		t.Errorf("no-limit list at 60 rows = totalCount %d, %d rows, nextCursor %v — no ?limit= answers the whole set (F112)",
+			sixty.TotalCount, len(sixty.Namespaces), sixty.NextCursor)
+	}
 }
 
 // TestUserTokensPagination is the tokens half of F87: the same pageSlice, the same default — the
@@ -1389,5 +1405,28 @@ func TestUserTokensPagination(t *testing.T) {
 	sort.Strings(seen)
 	if !reflect.DeepEqual(seen, []string{"tok_a", "tok_test", "tok_z"}) {
 		t.Errorf("the pages walked %v, want the whole id-sorted set without overlap or gap", seen)
+	}
+
+	// F112: the same no-cap pin as the grant half. Three tokens cannot distinguish the whole set
+	// from a default cap of 50, so seed a second owner past one — 60 tokens — and require the
+	// un-limited answer to carry all 60 with a null cursor. The list is per-owner, so this leaves
+	// tester's three-row set above untouched.
+	for i := 0; i < 60; i++ {
+		id := fmt.Sprintf("bulk-%02d", i)
+		if err := ts.Add("cmxweb_bulk_"+id, auth.TokenRecord{ID: id, Owner: "bulk-owner", Role: auth.RoleMember, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("tokens.Add(%s): %v", id, err)
+		}
+	}
+	rec := doRequest(router, http.MethodGet, "/api/v1/users/bulk-owner/tokens", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET bulk-owner tokens = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var big dto.TokenListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &big); err != nil {
+		t.Fatalf("decode the bulk token list: %v", err)
+	}
+	if big.TotalCount != 60 || len(big.Tokens) != 60 || big.NextCursor != nil {
+		t.Errorf("no-limit token list at 60 rows = totalCount %d, %d tokens, nextCursor %v — no ?limit= answers the whole set (F112)",
+			big.TotalCount, len(big.Tokens), big.NextCursor)
 	}
 }
