@@ -890,15 +890,25 @@ func TestWSExecFirstFrameIsExecEveryTime(t *testing.T) {
 	}
 }
 
-// TestWSExecRejoinedFirstFrameIsExecEveryTime is the same contract for a socket that joins a
-// session already running: the joiner's pump has been fanning to the first viewer the whole time,
-// and the moment the shell prints must not be able to put a binary frame on the joiner's socket
-// before its own exec frame. The two gates stage the race: the hold releases the instant the
-// joiner has dialled, so the output is in flight exactly while the joiner's handler walks from
-// attach to the exec write, and the block gate then holds the session open — the stream cannot
-// finish, the pump cannot end, and the joiner resolves against a session that is still alive
-// (without it, the script finishing under a slow resolve drops the session from the hub and the
-// joiner mints a fresh one — correct for a dead session, a false alarm here).
+// TestWSExecRejoinedFirstFrameIsExecEveryTime walks the joiner half of F123's contract over many
+// rounds: a socket that joins a session already running gets the `exec` frame first, the session's
+// output behind it, and — the part the block gate buys — a session that is still there to join.
+//
+// Two races this test must not fall into itself, both learned the hard way:
+//
+//   - releasing the hold before the joiner has resolved lets the script finish under a slow
+//     resolve, the pump end, and the hub drop the session — and the joiner then mints a fresh one,
+//     which is correct behaviour for a dead session and a false alarm here. The block gate keeps
+//     the session alive past the output so the resolve lands on a live session.
+//   - releasing the hold before the joiner has *attached* fans the chunk only to the seats that
+//     exist — attach is the subscription point, and pre-attach output is not re-sent to a joiner
+//     (a real tmux repaints its screen on attach; the fake does not). The release therefore waits
+//     for the joiner's exec frame, which the handler writes after the seat is in the fan: the
+//     output then reaches every viewer, deterministically.
+//
+// The ordering contract against an un-gated tree is carried by the creator hammer above and the
+// deterministic unit leg (TestExecSeatHoldsOutputUntilExecFrame); this test's job is the joiner
+// path staying sound — same session, exec first, output delivered.
 func TestWSExecRejoinedFirstFrameIsExecEveryTime(t *testing.T) {
 	const rounds = 30
 	for i := range rounds {
@@ -920,10 +930,9 @@ func TestWSExecRejoinedFirstFrameIsExecEveryTime(t *testing.T) {
 		var firstFrame dto.WsExecFrame
 		wsReadJSON(t, first, &firstFrame)
 
-		// The joiner dials, and the shell prints the moment it does — mid-attach-window by design.
+		// The joiner dials while the shell is still held — the session cannot end under the dial,
+		// and the seat is in the fan by the time its exec frame lands.
 		second := fixture.socket(t, path, fixture.router.handleWSExec)
-		fixture.releaseScript()
-
 		var secondFrame dto.WsExecFrame
 		wsReadJSON(t, second, &secondFrame)
 		if secondFrame.Type != "exec" || secondFrame.Pid != firstFrame.Pid {
@@ -931,10 +940,16 @@ func TestWSExecRejoinedFirstFrameIsExecEveryTime(t *testing.T) {
 				i, secondFrame, firstFrame.Pid)
 		}
 
-		// The held output still reaches the joiner, behind the exec frame — the gate buffers.
+		// Now the shell prints: both seats are attached and primed, so the chunk reaches both —
+		// the joiner's, behind its exec frame, with nothing in between.
+		fixture.releaseScript()
 		messageType, body := wsRead(t, second)
 		if messageType != websocket.BinaryMessage || string(body) != "raced\r\n" {
 			t.Fatalf("round %d: joiner's frame after exec = (%d, %q), want the session's output", i, messageType, body)
+		}
+		messageType, body = wsRead(t, first)
+		if messageType != websocket.BinaryMessage || string(body) != "raced\r\n" {
+			t.Fatalf("round %d: first socket's frame after exec = (%d, %q), want the same output — one fan", i, messageType, body)
 		}
 
 		unblockFn()
