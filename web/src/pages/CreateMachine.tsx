@@ -24,9 +24,10 @@
  */
 
 import { useState, type FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { api, errorName, newIdempotencyKey } from '../api/client';
+import { Link, useNavigate } from 'react-router-dom';
+import { ApiError, api, newIdempotencyKey } from '../api/client';
 import { isDryRun } from '../api/types';
+import { ErrorPanel } from '../components/EmptyState';
 import { sessionStore, toast } from '../state/app';
 import { useStore } from '../state/store';
 import { machineRoutes } from '../routes';
@@ -39,6 +40,21 @@ const TEMPLATE_DEFAULTS = {
   key: 'cmux-ssh-key',
 } as const;
 
+/**
+ * F103: the name's client-side grammar — a DNS label, the shape a StatefulSet
+ * (and therefore a machine) can be named. The server's `dnsNameish` is looser;
+ * this is stricter on purpose, so the round trip is not the first place a typo
+ * shows up.
+ */
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
+
+/**
+ * F105: the {id} values the route tree reserves — `new` is this very wizard
+ * at /machines/new. The server rejects the same set with validation_failed;
+ * the wizard catches it before the round trip, the way it catches the grammar.
+ */
+const RESERVED_SEGMENTS = new Set(['new']);
+
 export function CreateMachine() {
   const me = useStore(sessionStore).me;
   const navigate = useNavigate();
@@ -48,18 +64,57 @@ export function CreateMachine() {
   const [image, setImage] = useState('');
   const [owner, setOwner] = useState(me?.username ?? '');
   const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
+  // F103: the whole error, not its name. The grant panel hands the ApiError to
+  // ErrorPanel and the user reads *what* failed, not just which code it wore.
+  const [err, setErr] = useState<Error | null>(null);
+  // The id the failed submit named — the 409 link points at the machine that
+  // exists, not at whatever the name field holds after the error.
+  const [errName, setErrName] = useState('');
 
   const submit = async (ev: FormEvent): Promise<void> => {
     ev.preventDefault();
     const id = name.trim();
     const ns = namespace.trim();
+    // F103: the name is validated before the round trip — a space or an
+    // uppercase letter used to travel to the server and come back as a bare
+    // `validation_failed`. The grammar is a DNS label: what a StatefulSet can
+    // be named, and what the URL it rides in can carry.
     if (!id) {
-      setErr('The machine needs a name — it rides in the URL.');
+      setErrName('');
+      setErr(new ApiError({ code: 'validation_failed', message: 'The machine needs a name — it rides in the URL.', requestId: 'client' }, 422));
+      return;
+    }
+    if (!DNS_LABEL.test(id)) {
+      setErrName(id);
+      setErr(
+        new ApiError(
+          {
+            code: 'validation_failed',
+            message: `“${id}” is not a DNS label — lowercase letters, digits and dashes, starting and ending alphanumeric (the server enforces the same grammar).`,
+            requestId: 'client',
+          },
+          422,
+        ),
+      );
+      return;
+    }
+    if (RESERVED_SEGMENTS.has(id)) {
+      setErrName(id);
+      setErr(
+        new ApiError(
+          {
+            code: 'validation_failed',
+            message: `“${id}” is reserved — it names a route of the manager (this wizard lives at /machines/new), not a machine. The server rejects the same name.`,
+            requestId: 'client',
+          },
+          422,
+        ),
+      );
       return;
     }
     if (!ns) {
-      setErr('The target namespace is required — one the caller’s grant set carries (M9).');
+      setErrName('');
+      setErr(new ApiError({ code: 'validation_failed', message: 'The target namespace is required — one the caller’s grant set carries (M9).', requestId: 'client' }, 422));
       return;
     }
     setBusy(true);
@@ -73,7 +128,8 @@ export function CreateMachine() {
       navigate(machineRoutes.detail(id));
     } catch (e) {
       setBusy(false);
-      setErr(errorName(e));
+      setErrName(id);
+      setErr(e instanceof Error ? e : new Error(String(e)));
     }
   };
 
@@ -175,9 +231,17 @@ export function CreateMachine() {
         </fieldset>
 
         {err && (
-          <p role="alert" style={{ color: 'var(--status-critical)' }}>
-            {err}
-          </p>
+          <div>
+            <ErrorPanel err={err} />
+            {/* F103: a 409 means the name is taken — say which machine and
+                where to look at it, instead of the bare word "conflict". */}
+            {err instanceof ApiError && err.status === 409 && (
+              <p style={{ marginTop: 'var(--s-2)' }}>
+                A machine named <code style={{ fontFamily: 'var(--font-mono)' }}>{errName}</code> already exists —{' '}
+                <Link to={machineRoutes.detail(errName)}>open its detail page</Link>.
+              </p>
+            )}
+          </div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end' }}>

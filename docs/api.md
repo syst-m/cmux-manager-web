@@ -382,7 +382,9 @@ Rows 44–49 are WP106's — M9's provisioning pair and M10's terminal family (D
 `/api/v1/terminals/*`, C5's correction) — appended on the same WP8/WP61/WP101 convention:
 appending does not renumber §3's table or the `x-index-row` back-pointers. The provisioning
 pair sits on the bare session path beside §4's fifteen, the terminal family is the reader M7's
-`ts_` table waited two waves for.
+`ts_` table waited two waves for. One reservation on row 44: `new` is a reserved `{id}` — the
+manager's wizard owns `/machines/new` — and provisioning a machine named `new` answers
+`validation_failed` (F105); the SPA's wizard rejects the same name client-side.
 
 ---
 

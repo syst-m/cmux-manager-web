@@ -136,6 +136,76 @@ describe('CreateMachine', () => {
     expect(toastStore.get().at(-1)?.msg).toBe(`Provisioned ${NEW}`);
   });
 
+  it('a name that is not a DNS label is caught before the round trip (F103)', async () => {
+    const m = mount('/machines/new', page);
+    await m.load();
+    fill(m.container, 'Bad Name');
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    expect(m.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    const alert = m.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('not a DNS label');
+    expect(alert?.textContent).toContain('validation_failed');
+  });
+
+  it('the reserved name `new` is caught before the round trip (F105)', async () => {
+    const m = mount('/machines/new', page);
+    await m.load();
+    fill(m.container, 'new');
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    expect(m.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('reserved');
+  });
+
+  it('a 403 reads as the server sentence beside its code, not a bare word (F103)', async () => {
+    const m = mount(
+      '/machines/new',
+      page,
+      tableWith({
+        [`POST /api/v1/sessions/${NEW}`]: res(
+          { error: { code: 'forbidden', message: 'namespace "someone-else" is outside the caller’s grant set', requestId: 'r8' } },
+          { status: 403 },
+        ),
+      }),
+    );
+    await m.load();
+    fill(m.container, NEW);
+    setValue(m.container.querySelector('#machine-namespace') as HTMLInputElement, 'someone-else');
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    const alert = m.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('outside the caller’s grant set');
+    expect(alert?.textContent).toContain('forbidden');
+    // The pre-F103 render was literally the word "forbidden" and nothing else.
+    expect(m.container.querySelector('form.wizard')).toBeTruthy();
+  });
+
+  it('a 409 links the machine that already exists (F103)', async () => {
+    const m = mount(
+      '/machines/new',
+      page,
+      tableWith({
+        [`POST /api/v1/sessions/${NEW}`]: res(
+          { error: { code: 'conflict', message: `a session named "${NEW}" already exists in cmux-u-sam`, requestId: 'r7' } },
+          { status: 409 },
+        ),
+      }),
+    );
+    await m.load();
+    fill(m.container, NEW);
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    const alert = m.container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toContain('already exists');
+    expect(alert?.textContent).toContain('conflict');
+    // The link rides beside the panel, inside the error block — the machine
+    // that exists, one click away.
+    const link = m.container.querySelector('.error-panel + p a[href]') as HTMLAnchorElement;
+    expect(link?.getAttribute('href')).toBe(`/machines/${NEW}`);
+    expect(link?.textContent).toContain('detail');
+  });
+
   it('a rejected create surfaces the server\'s error, not a blank screen', async () => {
     const m = mount(
       '/machines/new',

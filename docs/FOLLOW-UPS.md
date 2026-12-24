@@ -2883,9 +2883,15 @@ terminal on accumulates one permanent lie, plus one hub row per shell exit.
 > `terminals.go:77-101`, `exechub.go:283-345`, and the absence of any `TerminalSessions().Get` in
 > `exechub.go`.
 
-**Status: Open** — fix direction: the hub is the sole minter of session identity. The SPA stops
-POSTing a row before the first dial; `Terminal` already receives the exec frame's `pid`, and the
-page persists that. `POST /terminals` stays as API surface. The fix branch closes this entry.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F98 (the merge names it). The hub is
+now the sole minter: the SPA's resolve effect lists `/api/v1/terminals` for cross-tab consistency
+and never POSTs; `Terminal` reports the exec frame's pid through a new `onSession` prop, and
+`TerminalPage` persists *that* in sessionStorage — so the page's token is the hub's own `sess.id`,
+which makes F97's `byToken` row-id registration load-bearing for the first time. The first dial
+goes bare, the mount's reconnects carry the minted pid, and `POST /terminals` stays as documented
+API surface the SPA simply does not call. Row A is gone as a class: nothing mints it, nothing needs
+to delete it. Mutated at its own site by restoring the POST branch — the pid-persistence test in
+`TerminalPage.test.tsx` fails (the POST reappears and the frame-pid contract breaks).
 
 ---
 
@@ -2901,8 +2907,14 @@ return;`.
 
 > **Pointed at by** the WP107 post-merge review, finding 2 of 11, *major*.
 
-**Status: Open** — fix direction: stop retrying on 4401/4403/4409 and print the reason; add
-`onerror`; a 1006 with no prior successful open is a machine that is gone, and should say so.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F99 (the merge names it).
+`onclose` now reads the code: 4401/4403/4409 print the hub's reason and stop (the
+`state/live.ts` 4403 model), a 1006 whose dial never opened — `onerror` marks the failed
+dial, `everOpened` says no socket of this mount ever connected — prints "the machine is
+gone" once, and a 1006 after a real session is still a drop that reconnects. The
+`ended`-flag behaviour is untouched. Mutated at its own site by restoring the
+retry-everything close handler — the 4403 and machine-gone tests fail (the stub re-dials
+and the terminal loops "reconnecting in 3s").
 
 ---
 
@@ -2917,8 +2929,12 @@ second click answers `not_found`.
 
 > **Pointed at by** the WP107 post-merge review, finding 3 of 11, *major*.
 
-**Status: Open** — fix direction: keep the second leg's result; remove the row only when the action
-executed; resync after, as the grant panel does.
+**Status: Closed** (result-keeping half) — the commit on `wp107-web-fixes` carrying F100 (the
+merge names it). The teardown keeps the final leg's result: the row leaves the store only when
+`!isDryRun(result)`, and a plan arm that comes back twice keeps the machine, closes the panel and
+toasts "(dry run)" — the `runWrite` pattern. Mutated at its own site by discarding the second
+leg's outcome (the pre-fix shape) — the F100 test fails: the machine vanishes from the fleet while
+nothing executed. The resync half is F101's own entry and commit.
 
 ---
 
@@ -2932,8 +2948,15 @@ claiming the live stream won't re-snapshot is false.
 
 > **Pointed at by** the WP107 post-merge review, finding 4 of 11, *moderate*.
 
-**Status: Open** — fix direction: refetch-and-trust like the grant panel, or filter torn-down ids
-locally until the server's delete delta arrives.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F101 (the merge names it). The
+teardown now resyncs the machines store after the executed delete — the grant panel's
+refetch-after-write — but filters the torn-down id from the fresh list: `DestroyMachine` deletes
+the StatefulSet while the pod lingers in `Terminating`, and a list in that window still lists the
+machine, so refetch-and-trust blindly would restore it. The false comment ("the live stream will
+not re-snapshot it") is gone, replaced by the window's honest shape and the residual it leaves
+(a later live snapshot can still surface a Terminating pod until §13.1 carries a delete delta —
+noted in the code, not solved here). Mutated at its own site by resyncing without the filter —
+the F101 test fails: the machine returns with the toast gone.
 
 ---
 
@@ -2949,9 +2972,14 @@ wrong audit row.
 
 > **Pointed at by** the WP107 post-merge review, finding 5 of 11, *moderate*.
 
-**Status: Open** — fix direction: `<Terminal key={name}/>` so a machine change remounts (with
-`onTokenRejected` in a `useCallback` keyed on `name`), and the hub's byToken branch requires the
-session's key to match the requested machine.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F102 (the merge names it). Both
+halves landed: `<Terminal key={name}/>` remounts the component on a machine change (`onTokenRejected`
+in a `useCallback` keyed on `name`, deliberately not in the dial effect's deps), and the hub's
+`byToken` branch requires `s.key == key` — the subject + machine key already computed — so a token
+from another machine falls through to the `byKey` lookup for the machine actually dialed.
+`TestExecHubResumeTokenDoesNotCrossMachines` is the guard: a valid token from machine A presented
+on a dial for machine B must not return A's session. Mutated at its own site by dropping
+`s.key == key` — the test fails with B resolving to A's session.
 
 ---
 
@@ -2964,8 +2992,13 @@ client-side, so a space or uppercase gets `validation_failed` rendered as the ba
 
 > **Pointed at by** the WP107 post-merge review, finding 6 of 11, *moderate*.
 
-**Status: Open** — fix direction: keep the `ApiError`, render `e.message` beside the code, link 409
-to the existing machine's detail, and validate the name client-side.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F103 (the merge names it). The
+wizard keeps the whole `ApiError` and renders it through the grant panel's `ErrorPanel` — the
+server's message beside the code — a 409 renders a link to the existing machine's detail page
+(the submitted id, not whatever the field holds after the error), and the name is validated
+client-side against the DNS-label grammar before the round trip. Client validation errors are
+`ApiError`s with `validation_failed`, so one surface renders all of them. Mutated at its own site
+by collapsing the error back to `errorName(e)` — the 403 test fails (the bare word, no message).
 
 ---
 
@@ -2978,8 +3011,12 @@ how the next wave concludes it's covered.
 
 > **Pointed at by** the WP107 post-merge review, finding 7 of 11, *moderate*.
 
-**Status: Open** — fix direction: land the gate or restore the honest comment; the fix branch must
-not leave the false claim standing either way.
+**Status: Closed** — the gate landed, the comment now matches it: the commit on `wp107-web-fixes`
+carrying F104 (the merge names it). `TerminalPage` reads `me.role` from the session store and
+renders a notice instead of `<Terminal>` (and the known-hosts paragraph) for read-only users —
+the server already drops their keystrokes (OQ-1), so this is UX, not security, and the code says
+so. `TerminalPage.test.tsx` pins the page's gate (notice, zero sockets); `Terminal.test.tsx`'s
+header comment no longer claims a gate that did not exist — it names where the real one lives.
 
 ---
 
@@ -2991,8 +3028,12 @@ machine named `new` has its detail page permanently shadowed by the wizard.
 
 > **Pointed at by** the WP107 post-merge review, finding 8 of 11, *minor*.
 
-**Status: Open** — fix direction: reject reserved segments in the wizard's client-side check and in
-`handleSessionCreate`.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F105 (the merge names it).
+`handleSessionCreate` rejects the reserved set (`reservedSegments` beside `dnsNameish`, one entry
+today: `new`) with `validation_failed`, and the wizard's client-side check rejects the same name
+before the round trip. `TestProvisionCreateValidatesTheBody` grows the reserved-segment case —
+drop the check and it answers 201 — and the wizard test pins the client half. `docs/api.md`'s
+row-44 paragraph carries the reservation now that it is enforced.
 
 ---
 
@@ -3005,7 +3046,13 @@ boundary.
 
 > **Pointed at by** the WP107 post-merge review, finding 9 of 11, *minor*.
 
-**Status: Open** — fix direction: follow `nextCursor`, or filter server-side by machine.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F106 (the merge names it). The
+resolve follows `nextCursor` in a bounded walk (ten pages, early-out on found — one request in the
+common case). The interaction with F98 is the reason this is a completeness fix and not a
+leak fix: F98 removed the POST, so a missed row no longer mints a phantom — it only fails to seed
+the token, and the bare dial's key-join still rejoins. The walk makes the seed itself reliable
+past the 50-row default page. `TestProvision`-style guard: the page test pins both halves —
+found-on-page-one costs one request, and a cursor that never settles stops at the bound.
 
 ---
 
@@ -3017,7 +3064,11 @@ after a reload". The pid carries the continuity correctly; the word contradicts 
 
 > **Pointed at by** the WP107 post-merge review, finding 10 of 11, *minor*.
 
-**Status: Open** — fix direction: seed `seen` from the resume token, or drop the claim.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F107 (the merge names it). Seed
+option chosen: `seen` initialises from the resume token, and the label fires only when the frame's
+pid *is* the seed — so a reload that rejoins prints "rejoined" (the claim the file always made,
+now true), while a stale token under which the hub mints a fresh session prints "attached"
+instead of lying in the other direction. Two tests pin both halves.
 
 ---
 
@@ -3029,7 +3080,10 @@ machine identity. And `types.ts:641` types `socket: string | null` while the DTO
 
 > **Pointed at by** the WP107 post-merge review, finding 11 of 11, *minor*.
 
-**Status: Open** — fix direction: the newline, `aria-label` with the machine id, and `socket?: string`.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F108 (the merge names it): the
+trailing newline is back in `Terminal.tsx`, every Tear down button carries `aria-label` naming its
+machine (grid and list, pinned in the page test), and `TerminalSession.socket` is `socket?: string`
+— the DTO's `*string` with `omitempty` makes the key absent, never null, and nothing reads it.
 
 ---
 

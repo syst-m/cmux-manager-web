@@ -141,7 +141,7 @@ export const terminalSessionList: TerminalSessionList = {
   totalCount: 1,
 };
 
-/** The empty index — the first-attach shape: the page POSTs the row into it. */
+/** The empty index — the first-attach shape: the hub mints the row on the bare dial (F98), so nothing POSTs into it. */
 export const emptyTerminalList: TerminalSessionList = { items: [], nextCursor: null, totalCount: 0 };
 
 // ─── Sessions ───────────────────────────────────────────────────────────────

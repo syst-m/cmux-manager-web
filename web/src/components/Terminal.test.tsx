@@ -17,9 +17,13 @@
  *  - **a leaked socket on unmount** is a bug class: dispose must close it and
  *    silence the reconnect timer.
  *  - **the role gate** (project rule 5): pods/exec is write-equivalent, so a
- *    read-only role must get the locked state, not a live terminal. The gate
- *    lives in TerminalPage's wrapper as of M10, and the locked arm is asserted
- *    to open zero terminals.
+ *    read-only role must get the locked state, not a live terminal. As of
+ *    F104 the gate is real and lives in TerminalPage, which renders a notice
+ *    instead of `<Terminal>` for read-only users (TerminalPage.test.tsx
+ *    pins the page's own gate; the server drops their keystrokes regardless,
+ *    OQ-1 — the gate is UX, not security). The `GatedTerminal` wrapper below
+ *    pins the component-level shape a caller's gate takes; before F104 the
+ *    comment here claimed a page gate that did not exist.
  *
  * xterm and the socket are stubbed: the surface under test is the frame
  * protocol around the widget, not the widget.
@@ -109,6 +113,7 @@ class ExecSocketStub {
   onopen: (() => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   onclose: ((ev?: CloseEvent) => void) | null = null;
+  onerror: (() => void) | null = null;
 
   static OPEN = 1;
 
@@ -132,11 +137,19 @@ class ExecSocketStub {
     const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     this.onmessage?.({ data: buf });
   }
-  /** The close — optionally carrying a code, so a test can deliver the 4402 the hub sends on a rejected resume token. */
-  close(code?: number): void {
+  /**
+   * The close — optionally carrying a code and reason, so a test can deliver
+   * the 4402 the hub sends on a rejected resume token or the §13 verdicts
+   * (4401/4403/4409) F99 stops retrying on.
+   */
+  close(code?: number, reason?: string): void {
     if (this.readyState === 3) return;
     this.readyState = 3;
-    queueMicrotask(() => this.onclose?.({ code } as CloseEvent));
+    queueMicrotask(() => this.onclose?.({ code, reason } as CloseEvent));
+  }
+  /** The transport error the browser fires immediately before a 1006 close. */
+  fail(): void {
+    this.onerror?.();
   }
 }
 
@@ -205,6 +218,30 @@ describe('Terminal', () => {
     expect(sockets[0]!.sent).toContain(JSON.stringify({ v: 1, type: 'resize', cols: 120, rows: 40 }));
   });
 
+  it('the exec frame reports the session id to the page — F98: the hub mints, the page persists', () => {
+    const minted: string[] = [];
+    renderAt('/x', <Terminal session={fx.SESSION} onSession={(pid) => minted.push(pid)} />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    expect(minted).toEqual(['ts_9f2c8a4e']);
+  });
+
+  it('a first attach carries the minted pid on its own reconnects (F98)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    // Bare dial: nothing to resume yet.
+    expect(new URL(sockets[0]!.url).searchParams.get('resume')).toBeNull();
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_newmint', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    // The re-dial presents the minted id: the drop rejoins the session instead
+    // of minting a second one — the page's token and the socket's agree.
+    expect(sockets).toHaveLength(2);
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBe('ts_newmint');
+  });
+
   it('the exec frame announces the session — not a per-socket pid (M10)', () => {
     renderAt('/x', <Terminal session={fx.SESSION} />);
     sockets[0]!.accept();
@@ -240,6 +277,26 @@ describe('Terminal', () => {
     expect(sockets).toHaveLength(2);
     // The bare re-dial never 4402s — the hub's (subject, machine) join still rejoins.
     expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBeNull();
+  });
+
+  it('a reload with a resume token the hub honours says "rejoined" on the first frame (F107)', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    // The seed is the token: the mount dialed to rejoin, and the frame confirms
+    // the same session — the label the header always claimed, now true.
+    expect(term().typed).toContain('rejoined · session ts_9f2c8a4e');
+    expect(term().typed).not.toContain('attached');
+  });
+
+  it('a stale token under which the hub mints a fresh session says "attached" (F107)', () => {
+    renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_gone" />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_fresh', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+    // The seed honesty cuts both ways: a different pid is a new session, and
+    // "rejoined" against it would be the lie the comment used to tell.
+    expect(term().typed).toContain('attached · session ts_fresh');
+    expect(term().typed).not.toContain('rejoined');
   });
 
   it('a drop and rejoin re-announce the same session id — the frame says "rejoined"', async () => {
@@ -284,6 +341,54 @@ describe('Terminal', () => {
 
     await vi.advanceTimersByTimeAsync(10_000);
     expect(sockets).toHaveLength(1); // the dead shell was never re-dialled
+  });
+
+  it('4403 is a verdict, not a blip — no retry, and the terminal says why (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    sockets[0]!.close(4403, 'pods/exec is denied for this subject');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1); // the pre-F99 code re-dialled every 3s, forever
+    expect(term().typed).toContain('not retrying');
+    expect(term().typed).toContain('pods/exec is denied for this subject');
+    expect(term().typed).not.toContain('reconnecting');
+  });
+
+  it('4409 (§14 session cap) and 4401 (no subject) are verdicts too (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept();
+
+    sockets[0]!.close(4409, 'the per-subject limit of 3 concurrent exec sessions is reached');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(term().typed).toContain('not retrying');
+  });
+
+  it('a 1006 that never opened says the machine is gone instead of looping (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    // The machine is gone: GetPod 404s before the upgrade, so the browser
+    // fires error then a 1006 close — there is no stream to rejoin.
+    sockets[0]!.fail();
+    sockets[0]!.close(1006);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sockets).toHaveLength(1);
+    expect(term().typed).toContain('the machine is gone');
+    expect(term().typed).not.toContain('reconnecting');
+  });
+
+  it('a 1006 after a successful open is a dropped session — it still reconnects (F99)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} />);
+    sockets[0]!.accept(); // a real session existed
+
+    sockets[0]!.close(1006);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2); // the network blip path is untouched
+    expect(term().typed).toContain('reconnecting in 3s');
   });
 
   it('an abnormal close reconnects once after the 3s timer', async () => {

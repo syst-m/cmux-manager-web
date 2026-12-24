@@ -4,14 +4,18 @@
  * The page's own contract is threefold: the `connect` read and the bar it
  * renders from it (the host:port the shell dials, and the known-hosts note +
  * fix that first connects hinge on); the M10 terminal-session resolution —
- * list `/api/v1/terminals`, take the machine's row, POST one on first attach;
- * and the token it carries. The token is the reload contract: the page seeds
- * from sessionStorage, persists the resolved id, and the real `Terminal`
+ * list `/api/v1/terminals` for cross-tab consistency and take the machine's
+ * hub-minted row — and the token it carries. F98's contract: the page never
+ * POSTs a row. The hub is the sole minter; the first dial goes bare, the
+ * exec frame answers with the pid (the row's id), and the page persists
+ * *that*. The token is the reload contract: the page seeds from
+ * sessionStorage, persists the identity the hub named, and the real `Terminal`
  * (xterm mocked, the socket stubbed) dials it as `?resume=` — a reload
  * re-attaches instead of minting, and the reconnect carries the same token.
  * Strip the resume query from Terminal.tsx's reconnect URL and the reconnect
  * test below is what fails: if the suite passes without it, the reconnect was
- * cosmetic.
+ * cosmetic. Put the POST back into the resolve effect and the pid-persistence
+ * test below is what fails: the page would persist a row the hub never minted.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -124,21 +128,52 @@ describe('TerminalPage', () => {
     expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
   });
 
-  it('creates the row on first attach and persists what came back', async () => {
+  it('never mints a row — the hub is the sole minter, and the page persists the exec frame’s pid (F98)', async () => {
     const m = mount(
       `/machines/${fx.SESSION}/terminal`,
       page,
-      tableWith({ 'GET /api/v1/terminals': fx.emptyTerminalList, 'POST /api/v1/terminals': fx.terminalSession }),
+      // The empty index is the first-attach shape: no row exists, and none may
+      // be created — the POST below is the phantom the page used to leave behind.
+      tableWith({ 'GET /api/v1/terminals': fx.emptyTerminalList }),
     );
     await settleLazy(m);
     const post = m.calls.find((c) => c.method === 'POST' && c.url === '/api/v1/terminals');
-    expect(post, "first attach POSTs the machine's row").toBeTruthy();
-    expect(JSON.parse(post!.body!)).toEqual({ machine: fx.SESSION });
-    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
-    // The first dial went out bare; the re-dial after the resolved token
-    // arrived carries it.
+    expect(post, 'the page must not POST a terminal row — F98').toBeUndefined();
+    // The first dial went out bare: no row existed, so there was no token to carry.
     expect(dial(0).searchParams.get('resume')).toBeNull();
+    expect(sessionStorage.getItem(TOKEN)).toBeNull();
+
+    // The hub answers the bare dial by minting its own row; the exec frame
+    // carries that row's id as the pid. That is the only identity the page
+    // persists — restore the POST branch and this assertion fails.
+    sockets[0]!.push({ v: 1, type: 'exec', pid: fx.terminalSession.id, startedAt: '2026-12-18T09:00:00Z' });
+    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
+
+    // …and the mount's own reconnect carries it: a drop after a first attach
+    // rejoins the session instead of minting a second one.
+    vi.useFakeTimers();
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
     expect(dial(sockets.length - 1).searchParams.get('resume')).toBe(fx.terminalSession.id);
+  });
+
+  it('follows nextCursor past the first page, bounded — F106', async () => {
+    // The stub answers every page with the same shape: no items, a cursor that
+    // never settles. The walk follows it — the default page is 50 rows and a
+    // `.find` over one page misses everything past it — and stops at the bound
+    // rather than spinning.
+    const m = mount(
+      `/machines/${fx.SESSION}/terminal`,
+      page,
+      tableWith({ 'GET /api/v1/terminals': { items: [], nextCursor: 'cur_2', totalCount: 600 } }),
+    );
+    await settleLazy(m);
+    const reads = m.calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/v1/terminals'));
+    expect(reads).toHaveLength(10); // MAX_RESOLVE_PAGES, not one, not forever
+    expect(reads[0]!.url).toBe('/api/v1/terminals');
+    expect(reads[1]!.url).toBe('/api/v1/terminals?cursor=cur_2');
+    // The page still renders — the resolve degraded, the dial did not care.
+    expect(m.container.querySelector('.term')).toBeTruthy();
   });
 
   it('carries the persisted token on the very first dial — the reload contract', async () => {
@@ -164,6 +199,18 @@ describe('TerminalPage', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(sockets).toHaveLength(2);
     expect(dial(1).searchParams.get('resume')).toBe(fx.terminalSession.id);
+  });
+
+  it('a read-only role gets the notice and never opens an exec socket (F104)', async () => {
+    // The gate F104 made real: the page reads me.role and renders the notice
+    // instead of <Terminal>. The server drops read-only keystrokes anyway
+    // (OQ-1) — this is the UX half: no keyboard that silently cannot type.
+    resetStores({ ...fx.user, role: 'read-only' });
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    expect(m.container.querySelector('.term')).toBeNull();
+    expect(text(m.container)).toContain('member or admin role');
+    expect(sockets).toHaveLength(0);
   });
 
   it('keeps the terminal up when the connect read fails', async () => {

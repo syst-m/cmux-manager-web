@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
@@ -99,6 +100,14 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 	name := pathParam(req, "id")
 	if !dnsNameish.MatchString(name) {
 		writeValidationFailed(w, req, []string{"id: the session name must be a DNS label"})
+		return
+	}
+	// F105: the route tree reserves `new` — `/machines/new` is the wizard, and a
+	// machine named `new` would have its detail page permanently shadowed by it.
+	// The router ranks the segments correctly, but the name itself was validated
+	// nowhere, so the reservation lived only in a comment.
+	if reservedSegments[name] {
+		writeValidationFailed(w, req, []string{"id: " + strconv.Quote(name) + " is a reserved segment — it names a route of the manager, not a machine"})
 		return
 	}
 	template := strings.TrimSpace(body.Template)

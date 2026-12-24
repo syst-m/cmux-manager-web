@@ -642,8 +642,12 @@ export interface TerminalSession {
   id: string;
   /** The tmux session name (the -s value); the ts_ table's UNIQUE column. */
   name: string;
-  /** Nullable: `dto.go`'s `Socket` is a `*string` — the empty shape is `null`. */
-  socket: string | null;
+  /**
+   * Optional, not nullable: `dto.go`'s `Socket` is a `*string` with
+   * `omitempty`, so the empty shape is the key being **absent** — never
+   * `null` on the wire (F108; the old `string | null` was a lie in the type).
+   */
+  socket?: string;
   machine: string;
   namespace: string;
   owner: string;
