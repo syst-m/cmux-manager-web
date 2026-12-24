@@ -39,6 +39,17 @@
  * The cleanup half exists because the hub's sessions now really do outlive their sockets and §14
  * caps a subject at two concurrent ones: 06-terminal's loop leaves live sessions behind, and
  * without lib/session.ts's clearTerminalSessions the cap is already spent here.
+ *
+ * F116 gave those sessions an end — a session with no socket attached for wsExecIdleAfter (five
+ * minutes, exechub.go) is reaped and its slot returned — and it deliberately does not retire the
+ * beforeEach. The reap bounds a leak, it does not prevent one: this suite runs in well under a
+ * minute on one worker, so every terminal 06-terminal opened is still holding a slot by the time
+ * this file starts. The reaper's own behaviour is guarded in Go, where the clock can be shrunk
+ * (internal/api/exechub_test.go's TestExecHubIdleSessionIsReapedAndItsSlotReturns drives the window
+ * to 50 ms); waiting five minutes here would not be an assertion, it would be a sleep.
+ *
+ * What this leg cannot grade is the other half of that lifetime — that a session eventually ends.
+ * It grades the half that must NOT happen: the socket dies and the session does not.
  */
 
 import { expect, test, type Page } from '@playwright/test';

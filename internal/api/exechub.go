@@ -46,10 +46,25 @@ import (
 //	                consumes nothing, and a third session per subject is the 4409
 //
 // Lifetime: the session outlives its sockets. Detach — a closed tab, a dropped connection — drops
-// one viewer; the stream stays open because tmux holds the shell's bytes. The session ends only
-// when the shell exits or the Kubernetes side dies, and the pump reports that the one way it can:
-// an `exit` frame and a 1000 close on every remaining socket. A reconnect with the session's
-// resume token (or a plain re-dial at the same subject + machine) rejoins the fan mid-run.
+// one viewer; the stream stays open because tmux holds the shell's bytes. The session ends when
+// the shell exits, when the Kubernetes side dies, or — F116 — when it has had no socket attached
+// for wsExecIdleAfter, and the pump reports any of those the one way it can: an `exit` frame and
+// a 1000 close on every remaining socket. A reconnect with the session's resume token (or a plain
+// re-dial at the same subject + machine) rejoins the fan mid-run.
+//
+// Why the third end exists (F116). fd8eb9d took the stream off the request context so a closed tab
+// stopped killing its terminal, and that was right about the coupling and incomplete about the
+// lifetime: nothing the manager owned ended a session. `tmux new-session -A` keeps the server and
+// its shell alive with zero clients by design, and the SPDY stream is the only thing holding a
+// client attached — so a session with no sockets lived until the shell exited or the pod died. The
+// cost was not theoretical: §14's two exec slots were taken at creation and released only by the
+// pump, so two abandoned tabs held both of a subject's slots for the life of the process, and every
+// later dial answered 4409 to a slot that was never coming back. The hub therefore owns the
+// stream's context and reaps a session that has been idle long enough (exechub.go's own attach /
+// detach / armIdle / reap). What the reap is NOT: it ends the manager's stream and returns the
+// slot; it does not kill the tmux session on the machine, so the shell the user typed into is
+// still there for the next attach to find, and DELETE /api/v1/terminals/{id} stays the way to end
+// one for good.
 
 // execSession is one terminal: the stream, its identity, and the list of sockets currently attached.
 // Identity is minted once at creation and never changes — a session that ends gets a fresh row and
@@ -74,6 +89,21 @@ type execSession struct {
 	openErr   error  // the creator's failed dial, set by abort
 	release   func() // the §14 slot this session took at creation; called at end
 
+	// The two halves of F116's lifetime. ctx/cancel are the hub's own context: the stream is dialed
+	// on it, so cancelling it ends the stream the way the shell exiting does, through the pump's
+	// normal end path — never through a side channel that skips remove()/release(). idle is the
+	// timer detach arms when the last socket leaves, and reaping is the flag that says the timer
+	// fired and the session is on its way out: a resolve that reads it mints a fresh session
+	// instead of handing back one that is already dead.
+	ctx    context.Context
+	cancel context.CancelFunc
+	idle   *time.Timer
+	reaped bool
+
+	// row is the ts_ terminal-session row this session's id names, kept so a later attach can put
+	// the same row back with a fresh LastSeenAt without a read (see markTerminalSeen).
+	row store.TerminalSession
+
 	// ready is closed once the stream opens (adopt) or the open failed (abort). A socket that
 	// resolved a session another handler is still dialing waits on it before attaching.
 	ready chan struct{}
@@ -87,32 +117,105 @@ type execAttachment struct {
 }
 
 // attach seats one socket in the fan. Idempotent in effect: the end path drains the list, so an
-// attachment racing the end is removed by its own handler's detach below.
+// attachment racing the end is removed by its own handler's detach below. A socket arriving is also
+// what cancels the idle timer — the whole reason the window is a window and not a countdown from
+// creation: a tab that reloads in two seconds must not lose the terminal it is reloading into.
 func (s *execSession) attach(a *execAttachment) {
 	s.mu.Lock()
 	s.attached = append(s.attached, a)
+	s.disarmIdleLocked()
 	s.mu.Unlock()
 }
 
 // detach unseats one socket. A write failure in fanOut and the handler's own end-of-reads agree on
-// this one removal, and either can arrive first.
+// this one removal, and either can arrive first. When the last socket leaves, the session starts
+// its idle countdown — F116: nothing else in the manager ends one.
 func (s *execSession) detach(conn *wsConn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, a := range s.attached {
 		if a.conn == conn {
 			s.attached = append(s.attached[:i], s.attached[i+1:]...)
+			if len(s.attached) == 0 {
+				s.armIdleLocked()
+			}
 			return
 		}
 	}
 }
 
-// endedNow reports whether the session's shell has exited. Callers hold wsExecHub.mu when they ask,
-// so the two locks nest hub-first, the one order resolve and the end path never invert.
-func (s *execSession) endedNow() bool {
+// armIdleLocked starts the countdown that ends an unattended session, replacing any timer already
+// running. Callers hold s.mu.
+func (s *execSession) armIdleLocked() {
+	if s.ended || s.reaped {
+		// Nothing to keep alive: the shell is gone or the reaper is already closing the stream.
+		return
+	}
+	s.disarmIdleLocked()
+	s.idle = time.AfterFunc(wsExecIdleAfter, s.reap)
+}
+
+// disarmIdleLocked stops the countdown, if one is running. Callers hold s.mu.
+func (s *execSession) disarmIdleLocked() {
+	if s.idle != nil {
+		s.idle.Stop()
+		s.idle = nil
+	}
+}
+
+// reap is the idle timer's callback: with no socket attached for wsExecIdleAfter, end the session by
+// closing the stream it dialed on. Closing is the ordinary end — the pump's Stdout read fails, the
+// pump runs its own closing protocol (remove, release, the exit frame to whoever is left), and the
+// §14 slot comes back exactly as it does when the shell exits. The stream is closed outside the
+// lock: Close waits for the stream to finish, and holding s.mu across that would freeze the fan.
+//
+// The two conditions it re-checks are the races the timer cannot see. A socket that attached after
+// the timer was armed cancelled it under s.mu, so this only fires for a session that really is
+// empty; a socket that attached *while* the callback was being scheduled finds s.reaped already set
+// and its handler turns it away (handleWSExec's reapedNow check) rather than joining a corpse.
+func (s *execSession) reap() {
+	s.mu.Lock()
+	if s.ended || s.reaped {
+		s.idle = nil
+		s.mu.Unlock()
+		return
+	}
+	if len(s.attached) > 0 {
+		// A socket beat the callback to the door. Start the countdown again from now rather than
+		// leaving the session with no timer at all — which would be the immortal session back.
+		s.disarmIdleLocked()
+		s.idle = time.AfterFunc(wsExecIdleAfter, s.reap)
+		s.mu.Unlock()
+		return
+	}
+	s.reaped = true
+	s.idle = nil
+	stream := s.stream
+	s.mu.Unlock()
+
+	if stream != nil {
+		_ = stream.Close() // ends the stream; the pump's end path unregisters and releases
+	}
+	if s.cancel != nil {
+		s.cancel() // belt and braces: the stream's own ctx wraps this one, and a nil stream has none
+	}
+}
+
+// reapedNow reports whether the idle reaper has taken this session. It is the flag a joining socket
+// checks after attaching: resolve may have handed it back a heartbeat before the timer fired.
+func (s *execSession) reapedNow() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.ended
+	return s.reaped
+}
+
+// joinable reports whether the session is still one a new socket may join: its shell has not exited
+// and the reaper has not started to close it. Callers hold wsExecHub.mu when they ask, so the two
+// locks nest hub-first, the one order resolve and the end path never invert.
+func (s *execSession) joinable() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.ended && !s.reaped
 }
 
 // openError reports what a failed creation left behind, for a joining socket that woke on ready to
@@ -179,7 +282,11 @@ func (s *execSession) adopt(stream *kube.ExecStream, r *Router) {
 func (s *execSession) abort(err error) {
 	s.mu.Lock()
 	s.openErr = err
+	s.disarmIdleLocked()
 	s.mu.Unlock()
+	if s.cancel != nil {
+		s.cancel() // the hub's own ctx has no stream to wait for and no one left to hold it open
+	}
 	wsExecHub.remove(s)
 	if s.release != nil {
 		s.release()
@@ -214,11 +321,21 @@ func (s *execSession) pump(r *Router) {
 	s.streamErr = streamErr
 	attached := s.attached
 	s.attached = nil
+	// The shell is gone, so an idle countdown armed by a detach before it is counting down to
+	// nothing. Stopped here rather than left to fire into an ended session.
+	s.disarmIdleLocked()
 	s.mu.Unlock()
 
 	wsExecHub.remove(s)
 	if s.release != nil {
 		s.release()
+	}
+	// The session's own context has nothing left to hold open — the stream ended, whoever ended it.
+	// Cancelling here is tidiness rather than necessity today (the parent is context.Background,
+	// which tracks no children), and it is the difference between a leak and not one if that
+	// parent ever becomes a server-scoped context.
+	if s.cancel != nil {
+		s.cancel()
 	}
 
 	code, known := kube.ExecExitCode(streamErr)
@@ -231,6 +348,39 @@ func (s *execSession) pump(r *Router) {
 		a.conn.closeCode(wsCloseNormal, "exec session ended")
 	}
 }
+
+// markTerminalSeen puts the session's ts_ row back with a fresh LastSeenAt. F116's second lie: the row was
+// written once at creation and never touched again, so /api/v1/terminals — the only registry a user
+// has of what is holding their two slots — could not tell a terminal that is running from one that
+// ended hours ago. An attach is the one moment the server knows for certain that a human is in
+// front of the terminal, so that is where the row is stamped.
+//
+// What this deliberately does NOT do is delete the row when the session ends. The reaper ends the
+// manager's stream and leaves the tmux session running on the machine (that is what keeps a reload
+// reattaching the same shell), and the row's name+socket are the only handle DELETE
+// /api/v1/terminals/{id} has to kill it with — deleting the row on end would trade a stale row for
+// an orphan that can no longer be named. Marking the row's liveness and modelling it as state is a
+// schema question (TerminalSession has no field that can say "ended" without an api.md/openapi
+// change), not something the hub can settle alone.
+func (r *Router) markTerminalSeen(ctx context.Context, sess *execSession) {
+	if r.deps.Store == nil || !strings.HasPrefix(sess.row.ID, "ts_") {
+		return
+	}
+	row := sess.row
+	row.LastSeenAt = now()
+	_ = r.deps.Store.TerminalSessions().Put(ctx, row)
+}
+
+// dialContext is the context the session's stream is dialed on: the hub's own, cancelled by the idle
+// reaper or by abort, and never by the request that happened to open it first (F116).
+//
+// The one-line accessor exists so handleWSExec's call site does not pass a context expression that
+// looks request-derived — contextcheck would be right to complain if it were, and the whole point of
+// the hub's context is that it must not be.
+// It is not guarded by s.mu because it never changes after wsExecResolve builds the session: the
+// context is minted once, at creation, and what changes over a session's life is whether it has been
+// cancelled — which is not a field to read.
+func (s *execSession) dialContext() context.Context { return s.ctx }
 
 // ——— the hub ———
 
@@ -298,12 +448,12 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 		// resolve to machine A's session: a wrong-terminal attach and a wrong
 		// audit row under the same subject. A token from another machine now
 		// falls through to the byKey lookup for the requested machine.
-		if s, ok := wsExecHub.byToken[token]; ok && !s.endedNow() && s.owner.ID == sub.ID && s.key == key {
+		if s, ok := wsExecHub.byToken[token]; ok && s.joinable() && s.owner.ID == sub.ID && s.key == key {
 			wsExecHub.mu.Unlock()
 			return s, false, false
 		}
 	}
-	if s, ok := wsExecHub.byKey[key]; ok && !s.endedNow() {
+	if s, ok := wsExecHub.byKey[key]; ok && s.joinable() {
 		wsExecHub.mu.Unlock()
 		return s, false, false
 	}
@@ -327,16 +477,21 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 		// lifetimes: every session gets a fresh row, and the row's id is what makes it fresh.
 		sess.name = "term-" + sess.id[len("ts_"):]
 		// LastSeenAt rides along with the creation: the row is the terminal's record, and "seen"
-		// at least here means "started". Put mints CreatedAt itself.
-		_ = r.deps.Store.TerminalSessions().Put(ctx, store.TerminalSession{
+		// here means "started". markTerminalSeen puts the same row back on every attach, so the field
+		// stops meaning "started once" and starts meaning "last in front of a terminal".
+		// CreatedAt is stamped here rather than left to Put so the session can put the row back
+		// whole — both drivers overwrite created_at on a conflict, and a touch must not move it.
+		sess.row = store.TerminalSession{
 			ID:         sess.id,
 			Name:       sess.name,
 			Socket:     "cmux-" + appuser,
 			Machine:    pod.Name,
 			Namespace:  pod.Namespace,
 			Owner:      sub.Username,
+			CreatedAt:  now(),
 			LastSeenAt: now(),
-		})
+		}
+		_ = r.deps.Store.TerminalSessions().Put(ctx, sess.row)
 	} else {
 		sess.id = wsExecID()
 		sess.name = "term-" + sess.id[len("exec_"):]
@@ -352,6 +507,13 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 		return sess, true, true
 	}
 	sess.release = release
+	// F116: the stream's lifetime belongs to the hub, not to any one request. The ctx handed to
+	// ExecStream is one the hub owns and cancels — at the session's end, by the idle reaper or by
+	// abort — so the stream outlives the socket that dialed it (fd8eb9d's fix) *and* has an owner
+	// that can end it (this one). Creating it after the slot is taken keeps the limit-hit path from
+	// leaving a context behind, and the request context is still used above for the row's Put: the
+	// row is written at creation, which is a request-time act.
+	sess.ctx, sess.cancel = context.WithCancel(context.Background())
 	wsExecHub.byKey[key] = sess
 	wsExecHub.byToken[sess.token] = sess
 	// F97: the row id is registered as a second key so a reattach carrying the ts_ id the front
@@ -386,6 +548,20 @@ func wsAppUser(sub auth.Subject) string {
 	}
 	return b.String()
 }
+
+// wsExecIdleAfter is how long an exec session may go with no socket attached before the hub ends it:
+// the countdown detach arms, and the only thing in the manager that ends a session on a timer.
+//
+// The window comes from the in-repo precedent — wsLogsIdleAfter is five minutes for the same reason
+// — and it is a var for the same reason too, so a test can shrink it instead of waiting. Five
+// minutes is a reload margin of three orders of magnitude: a page reload re-dials in under a second
+// and the attach cancels the countdown, e2e journey 19 reloads inside a 25-second window, and the
+// SPA's 4409 retry is three seconds. Anything shorter would start reaping terminals a user is
+// reading; anything longer holds the subject's two §14 slots that much longer after they walk away.
+//
+// What it bounds is the manager's end, not the machine's: the tmux session on the pod keeps running
+// (see the reap comment), so the cost of a long window is a slot, not a destroyed shell.
+var wsExecIdleAfter = 5 * time.Minute
 
 // wsExecHistoryLimit is D5's explicit scrollback. tmux's default is 2000 lines, which a terminal
 // that M10 means to persist scrolls away in seconds of a chatty build; the attach script sets this

@@ -365,6 +365,13 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	c := &wsConn{conn: conn}
+	// The connection is hijacked, so net/http does not own it and will not close it when the handler
+	// returns: every path out of here has to. Before the hub made sessions persist the leak was one
+	// hijacked connection per abandoned tab; with persistence, reload-and-reconnect is the normal
+	// path and one leaked connection accumulates per reload. closeCode writes the close control
+	// frame and closes on the paths that have a reason to say so; this is the floor under all of
+	// them, including the ones where the peer is already gone and the write fails.
+	defer func() { _ = conn.Close() }()
 	sub, ok := auth.SubjectFrom(req)
 	if !ok {
 		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
@@ -396,11 +403,21 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		// the SPDY dial went with it, the pump saw EOF and the hub dropped the session — so every
 		// closed tab killed its terminal and every reload minted a fresh one, and the whole M10
 		// reconnect protocol (resume tokens, byKey rejoin, tmux history) could never engage
-		// against a real cluster. WithoutCancel detaches the stream from the request; the session
-		// now ends when the shell exits or the Kubernetes side dies, which is what the pump's
-		// own contract says it waits for. The unit tests never saw the coupling because their
-		// fake executor does not honour context cancellation.
-		stream, err := r.deps.Kube.ExecStream(context.WithoutCancel(req.Context()), kube.ExecRequest{
+		// against a real cluster.
+		//
+		// WithoutCancel (fd8eb9d) removed that coupling and left the stream with no owner at all:
+		// nothing the manager had could end it, and a session with no sockets lived for the life of
+		// the process holding both of its subject's §14 slots (F116). What the hub passes instead is
+		// a context it owns — context.WithCancel(context.Background()), created in wsExecResolve —
+		// so the stream still outlives the request AND has something that can close it: the idle
+		// reaper, or abort on a failed dial. Both ends land in the pump's normal closing protocol.
+		//
+		// The nolint is the fix, not a way around the linter: contextcheck is right that this
+		// context is not derived from the request, and it must not be. Both earlier shapes were
+		// wrong in opposite directions — req.Context() killed the terminal with its socket, and
+		// WithoutCancel(req.Context()) made the terminal immortal. The hub's own cancellable
+		// context is the only one that is both.
+		stream, err := r.deps.Kube.ExecStream(sess.dialContext(), kube.ExecRequest{ //nolint:contextcheck // the session's own context, by design — see above
 			Pod:       session,
 			Container: container,
 			Command:   wsExecCommand(sess.appuser, sess.name),
@@ -439,6 +456,18 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	// rejoins it, prints the same "attached · pid …". Kubernetes reports no process id over
 	// pods/exec; the row is what stands in for one.
 	sess.attach(&execAttachment{conn: c, container: container})
+	if sess.reapedNow() {
+		// F116's one race: resolve handed this socket back a session that the idle reaper closed in
+		// the microseconds since — resolve checked joinable() a heartbeat too early. Attaching to it
+		// would print an exec frame for a session with no stream behind it and then send nothing
+		// ever, so the socket is turned away with the code the SPA already reconnects on. A fresh
+		// dial mints a fresh session; nothing here is lost but the shell's scrollback, and only in
+		// the window where that shell has been idle for five minutes.
+		sess.detach(c)
+		c.closeCode(wsCloseNormal, "exec session ended while reconnecting")
+		return
+	}
+	r.markTerminalSeen(req.Context(), sess)
 	_ = c.writeJSON(dto.WsExecFrame{
 		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: sess.id, StartedAt: rfc3339(sess.started),
 	})
@@ -917,6 +946,10 @@ func (r *Router) handleWSLive(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	c := &wsConn{conn: conn}
+	// As in handleWSExec: the connection is hijacked, so the handler owns closing it. Live's loop
+	// returns without a close on three of its exits (the client's socket died, a delta write failed,
+	// a ping failed), and each of those left the hijacked connection open for the process's life.
+	defer func() { _ = conn.Close() }()
 	sub, ok := auth.SubjectFrom(req)
 	if !ok {
 		c.closeCode(wsCloseAuthFailed, "the request carries no authenticated subject")
