@@ -149,15 +149,27 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 			owner = sub.Username
 		}
 	}
-	if existing, err := r.deps.Kube.GetPod(name); err == nil {
-		if scope == nil || scope[existing.Namespace] {
-			WriteErrorf(w, req, http.StatusConflict, "conflict",
-				"a session named %q already exists in %s (§1.3): a create is idempotent at the URL, not at the cluster",
-				existing.Name, existing.Namespace)
+	// F118: the probe resolves both spellings, the same two steps sessionPod walks on the read
+	// side — the bare name, then the ordinal-0 pod a StatefulSet of that name materialises.
+	// Reading {id} accepts the set's name (F109), so "a create is idempotent at the URL" is only
+	// true if the write's probe sees what the reads resolve: POST /sessions/cmux-wp108-1 against
+	// an existing pod cmux-wp108-1-0 is a conflict, not a silent re-apply. The scope check
+	// below runs against whichever pod answered, exactly as it did against the bare name.
+	existing, err := r.deps.Kube.GetPod(name)
+	if err != nil {
+		if !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
 			return
 		}
-	} else if !kube.IsNotFound(err) {
-		WriteAuthError(w, req, err)
+		if existing, err = r.deps.Kube.GetPod(statefulSetPod(name)); err != nil && !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
+			return
+		}
+	}
+	if existing != nil && (scope == nil || scope[existing.Namespace]) {
+		WriteErrorf(w, req, http.StatusConflict, "conflict",
+			"a session named %q already exists in %s (§1.3): a create is idempotent at the URL, not at the cluster",
+			existing.Name, existing.Namespace)
 		return
 	}
 	plan := dto.DryRunResponse{
