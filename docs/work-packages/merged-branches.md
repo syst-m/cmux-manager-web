@@ -99,6 +99,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp108-e2e-provision-terminal` | `3f00ebb` | `fd8eb9d` |
 | `wp8788-pagination` | `c4b3dab` | `1f5cc17` |
 | `wp-teststrength` | `398c1f2` | `86e095b` |
+| `wp-matrix-redrive` | `5ed97bd` | `800fb21` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's

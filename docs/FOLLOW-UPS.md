@@ -3253,6 +3253,78 @@ ship — 60 buys margin over every cap this repo has ever used, not a proof agai
 
 ---
 
+### F113 — `coverage.py` misroutes `/machines/new`, so the wizard's journey leg is credited to the wrong page
+
+`e2e/lib/coverage.py` is the tool that answers the question the whole e2e
+framework exists to answer — which pages and components does a journey actually
+reach. It misroutes the M9 wizard, in two places that agree with each other:
+
+```python
+def page_for_path(path):
+    ...
+    if segs[1] == "machines" and len(segs) > 2:
+        if "logs" in segs[2:]:     return "Logs"
+        if "terminal" in segs[2:]: return "TerminalPage"
+        return "MachineDetail"          # <- /machines/new lands here
+```
+
+`/machines/new` has three segments, so `len(segs) > 2` is true, it matches
+neither `logs` nor `terminal`, and it falls through to `MachineDetail`.
+`spec_routes` has the same shape: a journey that opens `/machines/new` takes
+the `segs[0] == "machines"` branch, finds `rest == ["new"]`, and adds
+`MachineDetail`.
+
+Two consequences, and the second is the bad one:
+
+1. `CreateMachine` never appears as a journey-covered page, so the wizard
+   reports as component-only no matter how much e2e work lands on it.
+2. **`MachineDetail` gets credit for a leg it never hosted.** The failure
+   direction is invisible: `coverage-check` stays green while the report
+   overstates one page and understates another. A coverage tool that
+   silently miscredits is worse than one that loudly fails.
+
+> **Pointed at by** the matrix re-derivation (`wp-matrix-redrive`), which found
+> it while checking a claim rather than assuming one. Verified independently:
+> `page_for_path('/machines/new')` returns `MachineDetail`. *Minor* — a
+> reporting defect, not a product one — but it undermines the tool the
+> framework's own claims rest on.
+
+**Status: Open** — `/machines/new` is a *reserved segment* (F105), which is
+exactly why it must be checked before the detail fallback: the wizard is a
+route of the manager, not a machine. Both functions need the check, and the
+fix should carry a test that pins all four shapes — `/machines/new` →
+`CreateMachine`, `/machines/x` → `MachineDetail`, `/machines/x/logs` → `Logs`,
+`/machines/x/terminal` → `TerminalPage` — so the next reserved segment cannot
+slip through the same way. Check whether `coverage.py` has a test file to extend
+or whether one needs creating; `make lint`'s `coverage-check` gate runs it, so a
+regression there is at least loud.
+
+---
+
+### F114 — M10's read-only exec gate is unreachable in a browser: the fixture has no read-only user
+
+`TerminalPage.tsx:167` renders a notice for a read-only subject, and F104
+closed that gate — but the gate's *live reach* was never checked, and it has
+none. `e2e/fixtures/users.json` holds exactly two users, `admin`/`admin` and
+`alice`/`member`. Neither is read-only, so no journey can land on the branch
+the component test asserts. The result is a `△` that no leg can ever close:
+the component test proves the gate works, and the e2e framework proves nothing
+about it, while `coverage-check` stays green.
+
+> **Pointed at by** the matrix re-derivation, as its new open gap **G13**.
+> *Minor* — the gate is correct; the fixture simply cannot reach it.
+
+**Status: Open** — a fixture change, blocked by nothing. Add a read-only user
+to `e2e/fixtures/users.json` and a leg that signs in as it and asserts the
+notice renders and the exec dial is refused. Note the interaction with F64,
+which wants a *second freeidp fixture user* for the OIDC profile — that one is
+external infrastructure, this one is a local file, and they should not be
+conflated. If the read-only role does not exist in the auth layer yet, that is
+a larger finding than a fixture gap; check before assuming the fixture is the
+only blocker.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
