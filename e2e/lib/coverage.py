@@ -215,14 +215,37 @@ ROUTE_PAGES = {
     "/settings": "Settings", "/attention": "Attention",
 }
 
+# F113 / F105: the `{id}` values the machine route tree *reserves* — segments the
+# router itself owns rather than a machine. `new` is the M9 wizard at
+# /machines/new, which is a route of the manager and not a machine.
+#
+# This is the third copy of the set (internal/api/sessions.go's `reservedSegments`
+# answers 422 for the same names, web/src/pages/CreateMachine.tsx's
+# `RESERVED_SEGMENTS` catches them before the round trip). It has to be restated
+# here because coverage.py reads no other language — but all three hold the same
+# one value today, and a second reserved segment must be added in all three places.
+#
+# **Why the check is not optional:** without it `/machines/new` falls through to
+# the MachineDetail fallback below, so the wizard never reports as journey-covered
+# however much e2e work lands on it, *and* MachineDetail is credited for a leg it
+# never hosted. Both errors are silent — coverage-check stays green — so the
+# mapping is pinned by e2e/lib/test_coverage.py, not by the --check diff.
+MACHINE_RESERVED_PAGES = {"new": "CreateMachine"}
+
 def page_for_path(path):
     path = "/" + path.strip("/")
     segs = path.split("/")
     if segs[1] == "machines" and len(segs) > 2:
+        # Deeper routes first, then the reserved-segment check, then the detail
+        # fallback — the ranking web/src/App.tsx's router applies (`/machines/new`
+        # is registered before `/machines/:name`, and `/machines/:name/logs` still
+        # wins over the reserved id because it is the deeper match).
         if "logs" in segs[2:]:
             return "Logs"
         if "terminal" in segs[2:]:
             return "TerminalPage"
+        if segs[2] in MACHINE_RESERVED_PAGES:
+            return MACHINE_RESERVED_PAGES[segs[2]]
         return "MachineDetail"
     return ROUTE_PAGES.get(path)
 
@@ -247,6 +270,12 @@ def spec_routes(text):
                 pages.add("Logs")
             elif "terminal" in rest:
                 pages.add("TerminalPage")
+            elif rest and rest[0] in MACHINE_RESERVED_PAGES:
+                # F113: the same ranking page_for_path applies. `rest` is the
+                # {id}-position-and-below with interpolation holes dropped, so
+                # `rest[0]` is the reserved-or-machine-name slot — and an empty
+                # `rest` (`/machines/${id}`) stays MachineDetail.
+                pages.add(MACHINE_RESERVED_PAGES[rest[0]])
             else:
                 pages.add("MachineDetail")
         elif segs[0] in ("machines", "overview", "config", "secrets", "audit", "settings", "attention", "login"):

@@ -3289,15 +3289,62 @@ Two consequences, and the second is the bad one:
 > reporting defect, not a product one — but it undermines the tool the
 > framework's own claims rest on.
 
-**Status: Open** — `/machines/new` is a *reserved segment* (F105), which is
-exactly why it must be checked before the detail fallback: the wizard is a
-route of the manager, not a machine. Both functions need the check, and the
-fix should carry a test that pins all four shapes — `/machines/new` →
-`CreateMachine`, `/machines/x` → `MachineDetail`, `/machines/x/logs` → `Logs`,
-`/machines/x/terminal` → `TerminalPage` — so the next reserved segment cannot
-slip through the same way. Check whether `coverage.py` has a test file to extend
-or whether one needs creating; `make lint`'s `coverage-check` gate runs it, so a
-regression there is at least loud.
+**Status: Closed** — `wp-coverage-f113f114`. Both functions, and the test file
+had to be created: `coverage.py` had none, and `scripts/test_gen_licenses.py` is
+the precedent for the shape (stdlib unittest, no pytest, run from `make`).
+
+`e2e/lib/coverage.py` now carries `MACHINE_RESERVED_PAGES = {"new":
+"CreateMachine"}` — one table both mappers read — and `page_for_path` checks it
+between the `logs`/`terminal` tests and the detail fallback, which is the ranking
+`web/src/App.tsx`'s router applies: `/machines/new` is registered ahead of
+`/machines/:name`, so the reserved segment wins the three-segment case, while
+`/machines/:name/logs` still wins for the deeper match. `spec_routes`' copy of
+the ranking gets the same test on `rest[0]`.
+
+`e2e/lib/test_coverage.py` pins it, in three groups: the four shapes as a table
+(`new` → `CreateMachine`, `x` → `MachineDetail`, `x/logs` → `Logs`,
+`x/terminal` → `TerminalPage`, plus `/machines`, `/overview`, `/`), the same
+routes read from the *spec* side so the two copies of the ranking cannot drift
+apart again, and the reserved set read back out of the two other declarations.
+Mutation re-run twice, both biting: deleting `page_for_path`'s reserved check
+fails `page_for_path('/machines/new') misroutes` and the synthetic-segment test;
+replacing `spec_routes`' reserved branch with `elif False` fails the spec-side
+table and the cross-consistency test. Before the pin the first mutation left the
+generator's own `--check` green.
+
+**The gate now runs the suite.** `coverage-check`'s recipe was one line
+(`coverage.py --check`), which grades COVERAGE.md against the tree that generated
+it — a stale-but-self-consistent file passes that diff forever, which is why
+F113 sat behind a green gate. The recipe now runs `python3
+e2e/lib/test_coverage.py` first. That is a `Makefile` edit outside this entry's
+own file list; it is one line plus the comment above it, and it is the only
+change that makes the pin load-bearing rather than aspirational.
+
+**Regenerated, and what moved.** `e2e/COVERAGE.md` is generated and gated, so it
+was regenerated with `python3 e2e/lib/coverage.py` rather than hand-edited. Two
+rows changed, and both changes are the finding's two consequences landing:
+
+- `CreateMachine` (and `TEMPLATE_DEFAULTS` beside it) moved `vitest-only` →
+  `e2e+vitest`, credited to `18-provisioning.spec.ts`. That is the page the
+  wizard's leg always visited and never got credit for.
+- `ConfirmDialog` **lost** its `18-provisioning.spec.ts — .btn-danger` credit,
+  which it should never have had. 18 clicks `.teardown-panel .btn-danger` on the
+  **Machines** list, which owns that token at `Machines.tsx:178` — it was
+  credited to `ConfirmDialog` only because the misrouted `/machines/new` mounted
+  `MachineDetail`, whose import closure pulls `ConfirmDialog` in. `Machines`
+  keeps the credit it already had from `03-machines.spec.ts`.
+- Headline: `asserted by vitest only` 2 → 0. Nothing regressed.
+
+**The three reserved-segment lists agree today, and still are three lists.**
+`internal/api/sessions.go:1131` (`reservedSegments`), `web/src/pages/CreateMachine.tsx:56`
+(`RESERVED_SEGMENTS`) and the new `MACHINE_RESERVED_PAGES` all hold exactly
+`{"new"}`. This entry cites `internal/api/provision.go`, which is a *reader* of
+the map (`:109`), not its declaration. Three lists that must agree is still a
+smell — `coverage.py` has to restate the set because it reads no other language —
+so `test_coverage.py` reads the Go and web declarations as source and fails if
+either drifts from the mapping. That makes a two-of-three split loud; it does not
+remove the duplication. Removing it (one generated list, or a shared JSON the
+three read) is a cross-language change and is **not** done here.
 
 ---
 

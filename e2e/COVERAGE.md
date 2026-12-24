@@ -16,8 +16,8 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | components found | 47 |
 | interactive (incl. both) | 31 |
 | data-presenting (incl. both) | 47 |
-| asserted by e2e | 45 |
-| asserted by vitest only | 2 |
+| asserted by e2e | 47 |
+| asserted by vitest only | 0 |
 | asserted by nothing | 0 |
 
 ## The matrix
@@ -32,7 +32,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | CardHead | `web/src/components/Card.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .card-head; `04-machine-detail.spec.ts` — .card-head; `07-config-keys.spec.ts` — .card-head; `08-secrets.spec.ts` — .card-head; `09-audit.spec.ts` — .card-head; `10-settings.spec.ts` — .card-head; `11-attention.spec.ts` — .card-head; `13-confirm-dialog.spec.ts` — .card-head; `17-tenancy.spec.ts` — .card-head |
 | Chip | `web/src/components/Chip.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .chip |
 | CommandPalette | `web/src/components/CommandPalette.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “No matches — the machine may still be starting.”; `11-attention.spec.ts` — “Search machines and pages”; `12-command-palette.spec.ts` — .ico |
-| ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog; `18-provisioning.spec.ts` — .btn-danger |
+| ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog |
 | Drawer | `web/src/components/Drawer.tsx` | both | e2e+vitest | `09-audit.spec.ts` — .card-head |
 | DegradedPanel | `web/src/components/EmptyState.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .degraded-panel; `10-settings.spec.ts` — .degraded-panel |
 | ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “This panel failed to render.”; `05-logs.spec.ts` — .error-panel; `07-config-keys.spec.ts` — .error-panel; `10-settings.spec.ts` — .code; `11-attention.spec.ts` — “This panel failed to render.” |
@@ -59,8 +59,8 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Environment” |
 | FilesTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Files added here land in the configmap mounted into every machine.” |
 | KeysTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Machine SSH keys” |
-| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | vitest-only | Vitest only (`CreateMachine.test.tsx`) |
-| CreateMachine | `web/src/pages/CreateMachine.tsx` | both | vitest-only | Vitest only (`CreateMachine.test.tsx`) |
+| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. cmux-sam-1” |
+| CreateMachine | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. cmux-sam-1” |
 | Login | `web/src/pages/Login.tsx` | both | e2e+vitest | `14-login-form.spec.ts` — .login-card; `15-logout.spec.ts` — .login-card; `16-oidc-login.spec.ts` — “cmxweb”; `17-tenancy.spec.ts` — “cmxweb” |
 | Logs | `web/src/pages/Logs.tsx` | both | e2e+vitest | `05-logs.spec.ts` — “Container” |
 | MachineDetail | `web/src/pages/MachineDetail.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .access-row; `13-confirm-dialog.spec.ts` — “Lifecycle” |
