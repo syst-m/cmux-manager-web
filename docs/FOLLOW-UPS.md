@@ -3325,6 +3325,138 @@ only blocker.
 
 ---
 
+### F115 — the teardown's ordinal-strip fallback can name a *different* machine and destroy it
+
+**This is a regression introduced by `fd8eb9d`, and it must be fixed before any dogfood roll.**
+Before that merge, `handleSessionDelete` passed `pod.Name` to `DestroyMachine`, which never matched a
+real object, so the path could only no-op. The fix resolves the owner first — and the resolver it
+reaches for is unsafe to feed the one call that deletes by prefix.
+
+`ownerStatefulSet` (`internal/api/sessions.go:2090`) returns the ownerReference name **only** for
+`Kind == "StatefulSet"`. The ordinal-strip below it runs for *any* pod whose name ends in
+`-<digits>`, whatever owns it. `DestroyMachine` (`internal/kube/machine.go:443-478`) then deletes
+StatefulSet `<base>`, Services `<base>` and `<base>-headless`, and every PVC prefixed `<base>-data-`,
+tolerating NotFound throughout — and never touches the pod it was asked about.
+
+**Concrete failure.** A user in their own scratch namespace — the wizard's target namespace is
+user-writable — runs `kubectl create cronjob backup …`. The pod is `backup-1766553600`. `ListPods`
+(`internal/kube/cache.go:60-70`) has no label selector and `sessionPod` (`internal/api/sessions.go:162`)
+is a bare `GetPod`, so it appears as a session in the machine list.
+`DELETE /api/v1/sessions/backup-1766553600?confirm=true` resolves owner `backup` and destroys Service
+`backup`, `backup-headless`, any `backup-data-*` PVC and any StatefulSet `backup` — an unrelated
+machine — answers 204, and the pod that was addressed is still running. The same shape applies to an
+indexed Job pod (`build-1`) and to a ReplicaSet pod whose suffix happens to be all digits.
+
+The strip fallback is *fine* where it came from — drift, rollout, scale — because a wrong name there
+answers 404/422 on an object nobody owns. It should not feed the one call that deletes by prefix.
+
+Separately, the fix's own comment overclaims: a bare pod with no ownerReference and no numeric suffix
+goes down the `pod.Name` branch, and `DestroyMachine` deletes no pod at all. That branch is still a
+204 that tears nothing down — the original bug, narrowed rather than closed.
+
+> **Pointed at by** the post-merge review of `fd8eb9d`, finding 1 of 5, *major*. Verified against the
+> tree, not taken on report.
+
+**Status: Open** — two shapes, either is acceptable:
+
+1. **Trust only the ownerReference for the destroy.** If the pod's owner is a StatefulSet, tear the
+   machine down; otherwise delete the pod itself (`internal/kube/write.go:66` already has `DeletePod`).
+   This closes both halves — the wrong-destroy and the still-no-op bare pod.
+2. **Keep the strip but verify first.** `GetStatefulSet(owner)` before `DestroyMachine`; on NotFound,
+   fall back to `DeletePod`. Note that `DestroyMachine` tolerating NotFound on the StatefulSet is
+   *precisely* what makes it unsafe here — it still deletes the Services and the PVC prefix.
+
+Either way the acceptance criterion includes the missing Go guard: `TestProvisionDeleteGateAndTrail`
+(`internal/api/provision_test.go:299`) discards the fake applier and asserts only 204 and the audit
+rows. Reverting `provision.go:229-233` to `pod.Name` leaves the whole Go suite green — only journey 18
+catches it. The test must assert the *value* handed to `DestroyMachine` (`fakeMachineApplier.destroyed`
+is already recorded at `provision_test.go:61`), with a case for a real StatefulSet ownerReference, a
+case for a bare pod, and — the case that matters — a case for a pod whose name ends in digits but
+whose owner is not a StatefulSet.
+
+---
+
+### F116 — `context.WithoutCancel` made the sessions persist *and* immortal, and the subject's two exec slots never come back
+
+The second Go fix in `fd8eb9d` is right about the coupling and incomplete about the lifetime. Before
+it, the exec stream was created under the request context, so a session died with its socket. Now the
+stream outlives the request — and **nothing the manager owns ends it.**
+
+Traced ends of a session in `internal/api/exechub.go`:
+
+- `pump()` (:194) ends only on a `Stdout` read error, then calls `remove()` + `release()` (:221) — no
+  timer, no attachment-count condition.
+- `abort()` (:178) is the failed-dial path only.
+- `detach()` (:99) unseats one viewer and returns; it never ends anything.
+- `remove()` (:266) is reachable only from those two.
+- `ExecStream.Close()` — the one method that cancels the context `ExecStream` wraps at
+  `internal/kube/write.go:506` — is **never called**. `s.stream` is used for `Stdin`, `Resize`,
+  `Stdout`, `Wait`, and nothing else.
+
+So a session with zero attached sockets survives until the shell exits, the pod dies, or the process
+restarts. The fix's comment bounds it by "the shell exits or the Kubernetes side dies", but
+`tmux new-session -A` keeps the server and its shell alive with zero clients **by design** — and the
+SPDY stream the fix keeps open is the only thing holding that client attached, so nothing ever ends it.
+
+**Concrete failure.** `wsExecLimit = 2` (`ws.go:113`), taken at creation (`exechub.go:348`) and
+released only by `abort`/`pump`. Alice opens two terminals and closes the browser. Both stay in
+`byKey`/`byToken` for the pod's lifetime. Every later `/ws/exec` for her — *including on a different
+machine* — hits `ws.go:387` and closes 4409 "the per-subject limit of 2 concurrent exec sessions is
+reached", with the SPA reconnecting every three seconds against a slot that will never free. There is
+no UI recovery: `deleteTerminal` exists at `web/src/api/client.ts:516` and no page calls it. Per
+subject the cost is a permanently blocked pump goroutine, two `io.Pipe`s and a long-lived SPDY stream.
+
+> **Pointed at by** the post-merge review of `fd8eb9d`, finding 2 of 5, *major*. The review's framing
+> is the one to hold onto: this diff trades "the terminal never persisted" for "the terminal never
+> ends" — the same diff, wearing the same shape.
+
+**Status: Open** — give the hub a context it owns and reaps:
+
+1. `wsExecResolve` creates `ctx, cancel := context.WithCancel(context.Background())`, keeps `cancel`
+   on the session, and passes `ctx` to `ExecStream` instead of `context.WithoutCancel(req.Context())`.
+2. `detach()` starts an idle timer when `attached` becomes empty; on expiry it calls `stream.Close()`
+   and `cancel()`, which drives the pump through its normal end path (`remove()`, `release()`, the
+   exit frame) so the §14 slot returns. `attach()` cancels the timer.
+3. The in-repo precedent for the window is `wsLogsIdleAfter = 5 * time.Minute` (`ws.go:127`). A reload
+   is seconds, so any window in that range preserves the persistence journey — but the window must be
+   long enough that journey 19's reload does not reap the session it is testing.
+
+The acceptance criterion is the Go guard the fix does not have: the fake executor currently ignores
+context cancellation, which is *why* no test caught this. A fake that honours it — dial with a
+cancellable ctx, cancel after attach, assert the session is still in `wsExecHub.snapshot()` and the
+slot still held, then close the stream and assert the slot returns. Journey 19 grades "the session
+outlives the socket" and nothing about the session ever ending; its `beforeEach` exists precisely
+because the hub leaks two sessions per subject, which is the suite writing the leak down as a fixture
+rather than asserting it away.
+
+Two related lies in the same area, both turned from lags into lies by this fix: `LastSeenAt` is
+written once at `exechub.go:331` and never touched again, and no path deletes the `ts_` row when a
+session ends, so `/api/v1/terminals` cannot distinguish live from dead — and it is the only registry a
+user has of what is holding their slots. And the exec handler never closes its own socket
+(`ws.go:470-491`): after the read loop it detaches, audits and returns, nothing calls `c.closeCode` or
+`conn.Close()`, and the connection is hijacked so net/http will not close it either. Pre-existing,
+but with sessions persisting, reload-and-reconnect is the normal path now, so it accumulates per
+reload instead of per abandoned tab. `handleWSLogs` and the live handler share the shape.
+
+---
+
+### F117 — the teardown's reversibility line and audit Target name a machine that does not exist
+
+`handleSessionDelete`'s plan says reversal is "provisioned again by POST
+`/api/v1/sessions/<pod.Name>` — the same identity returns when the PVC survived". But POST creates a
+StatefulSet named `{id}`, so re-provisioning `cmux-dev-0` mints StatefulSet `cmux-dev-0` and pod
+`cmux-dev-0-0` — a *different* machine under a *different* id. The handler now knows the real machine
+name in `owner`; the plan's `Reversibility` line, and the audit row's `Target`, should say what is
+actually torn down and what actually restores it.
+
+> **Pointed at by** the post-merge review of `fd8eb9d`, finding 4 of 5, *minor*.
+
+**Status: Open** — fold into F115's fix: the handler resolves the owner, so it should report the owner.
+The audit trail is the only record of what a teardown destroyed, and right now it names a pod that was
+never the machine.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
