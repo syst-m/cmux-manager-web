@@ -389,7 +389,18 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	if created {
-		stream, err := r.deps.Kube.ExecStream(req.Context(), kube.ExecRequest{
+		// The stream's life is the SESSION's, not this handler's — exechub.go's own header: "the
+		// session outlives its sockets … the stream stays open because tmux holds the shell's
+		// bytes". Handing ExecStream req.Context() tied the two together: net/http cancels the
+		// request context when this handler returns (the socket closing is what makes it return),
+		// the SPDY dial went with it, the pump saw EOF and the hub dropped the session — so every
+		// closed tab killed its terminal and every reload minted a fresh one, and the whole M10
+		// reconnect protocol (resume tokens, byKey rejoin, tmux history) could never engage
+		// against a real cluster. WithoutCancel detaches the stream from the request; the session
+		// now ends when the shell exits or the Kubernetes side dies, which is what the pump's
+		// own contract says it waits for. The unit tests never saw the coupling because their
+		// fake executor does not honour context cancellation.
+		stream, err := r.deps.Kube.ExecStream(context.WithoutCancel(req.Context()), kube.ExecRequest{
 			Pod:       session,
 			Container: container,
 			Command:   wsExecCommand(sess.appuser, sess.name),

@@ -161,6 +161,8 @@ export interface MemberUser {
 export interface Fixtures {
   _comment?: string;
   namespace: string;
+  /** WP108: the scratch namespace journey 18 provisions into; part of the managed set. */
+  scratchNamespace: string;
   credentials: { username: string; password: string; token: string };
   member: MemberUser;
   pods: Pod[];
@@ -179,18 +181,26 @@ export const credentials = fixtures.credentials;
 export const member: MemberUser = fixtures.member;
 
 /**
+ * WP108: the scratch namespace, and the managed set the informers fan over. e2e/server.sh exports
+ * CMXW_KUBE_NAMESPACES with exactly this pair, so the app watches both namespaces and the admin's
+ * unscoped list answers both — which is why `pods` below is the managed set and not one namespace's.
+ */
+export const scratchNamespace = fixtures.scratchNamespace;
+export const managedNamespaces: string[] = [namespace, scratchNamespace];
+
+/**
  * The pods the app can see — and every leg's expectation set is built from this list.
  *
- * WP103 spread the fixture across two namespaces, and the app only ever loads one: the informer
- * factory is namespace-scoped (`informers.WithNamespace(cfg.Namespace)`) and `cache.go` reads the pod
- * lister through `Pods(cfg.Namespace)`, so the store holds `ade-sandbox`'s pods and nothing else. The
- * member's own namespace holds machines too (`memberPods`), and the fake API serves them — but they
- * never reach the app, which is why `?namespace=<the member's>` answers 200 with zero items and why
- * `17-tenancy` states that scoping and tenancy are two independent intersections. So `pods` is the
- * manager's set and *not* `fixtures.pods`: a spec that took the file's whole array would expect six
- * machines on a page that serves four.
+ * WP103 spread the fixture across two namespaces, and the app only ever loaded one: the informer
+ * factory was namespace-scoped (`informers.WithNamespace`) and `cache.go` read the pod lister through
+ * `Pods(cfg.Namespace)`. WP104's fan (CMXW_KUBE_NAMESPACES) widened that to a *set*, and WP108 put
+ * the scratch namespace in it — so the managed set is `ade-sandbox` plus `ade-scratch`, and `pods`
+ * is the managed set. The member's own namespace still holds machines the app never loads
+ * (`memberPods`), which is why `?namespace=<the member's>` answers 200 with zero items and why
+ * `17-tenancy` states that scoping and tenancy are two independent intersections. A spec that took
+ * the file's whole array would expect machines on a page that serves fewer.
  */
-export const pods: Pod[] = fixtures.pods.filter((p) => p.metadata.namespace === namespace);
+export const pods: Pod[] = fixtures.pods.filter((p) => managedNamespaces.includes(p.metadata.namespace));
 
 /**
  * The role the seeded user ends up with. auth/local.go:169 falls back to RoleAdmin when the Secret
@@ -262,8 +272,17 @@ function idsIn(namespaceOf: string): string[] {
 /** The machines the member may enumerate: the pods in the namespace her grant names. */
 export const memberMachineIds: string[] = idsIn(memberNamespace);
 
-/** The machines in the manager's own namespace — the ones the member may not see. */
-export const managerMachineIds: string[] = idsIn(namespace);
+/**
+ * The machines the admin's unscoped list answers — the whole managed cluster. WP108 widened the
+ * managed set with the scratch namespace (see `pods` above), so this is the managed set's ids and
+ * not one namespace's: 17-tenancy's admin-side control ("the admin's list is the whole cluster")
+ * reads it. The scratch namespace starts empty — the machine journey 18 provisions there is created
+ * and torn down inside that leg — so today the two readings coincide; the definition follows the
+ * managed set, not the fixture's current contents, so a future fixture pod in the scratch namespace
+ * moves this and the app together. The member may enumerate neither half — her grant names neither
+ * namespace.
+ */
+export const managerMachineIds: string[] = managedNamespaces.flatMap(idsIn).sort((a, b) => a.localeCompare(b));
 
 /**
  * One machine the member holds no grant for — the 404-by-id leg's target, taken as the first of the
@@ -274,6 +293,37 @@ export const foreignMachineId: string = managerMachineIds[0];
 // api/config.go's constants, restated so a spec that wants "the env ConfigMap" never hardcodes a name.
 export const CONFIG_MAP_ENV = 'ade-agent-env';
 export const CONFIG_MAP_FILES = 'ade-agent-files';
+
+// ——— the WP108 write bodies (M9's wizard, M10's terminal rows) ———————————————————————————
+
+/**
+ * POST /api/v1/sessions/{id}'s body — dto.MachineCreateRequest. The name rides the URL path; the
+ * wizard renders more fields (resources, storage, key) than the body carries — the four below are
+ * what travels, and empty image/owner take the template's default and the actor (provision.go).
+ */
+export interface MachineCreateBody {
+  namespace: string;
+  template: 'cmux' | 'orca';
+  image: string;
+  owner: string;
+}
+
+/**
+ * One /api/v1/terminals row — store.TerminalSession's projection, the ts_ identity the exec hub
+ * mints and the pid /ws/exec's exec frame carries. Declared here (not imported from web/src) the
+ * way every other body in this file is: the mirror is self-contained, and a drift between the two
+ * fails the leg that reads it rather than the build.
+ */
+export interface TerminalSessionRow {
+  id: string;
+  /** The tmux session name (the -s value); derived from the row id when the row was created bare. */
+  name: string;
+  /** Nullable: the tmux socket's owner half, cmux-<appuser>; null is the empty shape. */
+  socket: string | null;
+  machine: string;
+  namespace: string;
+  owner: string;
+}
 
 // api/sessions.go's port constants.
 const CMUX_SSH_PORT = 2222;

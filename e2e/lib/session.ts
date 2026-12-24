@@ -24,7 +24,7 @@
  */
 
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
-import { credentials, member, sessionRole } from './fixtures';
+import { credentials, member, sessionRole, type TerminalSessionRow } from './fixtures';
 import { captureShots } from './screenshots';
 
 /** The cookie internal/auth/session.go:54 issues (name fixed, Path=/). */
@@ -201,6 +201,37 @@ export async function open(page: Page, path: string): Promise<void> {
   await logIn(page);
   await page.goto(path);
   await captureShots(page, path);
+}
+
+/**
+ * End every terminal session the subject owns, the way the product ends one: DELETE
+ * /api/v1/terminals/{id}, which kills the tmux session on the machine first and then removes the
+ * row (terminals.go's order — a failed kill keeps the row).
+ *
+ * Why a leg needs this: the exec hub's sessions outlive their sockets by design (M10 — a closed tab
+ * drops a viewer, the tmux holds the stream), and §14 caps a subject at two *concurrent sessions*.
+ * Every terminal page the suite opens before 19 — 06's loop above all — leaves one alive, so without
+ * this the cap is already spent by the time 19 dials and its first attach answers 4409. Killing the
+ * tmux session is what unwinds the chain: the attach child exits, the fake's bridge reports the
+ * exit on the error stream, the hub's pump sees EOF and deregisters — so this also sleeps a beat
+ * for that chain to land before the caller dials.
+ */
+export async function clearTerminalSessions(page: Page): Promise<number> {
+  const list = await apiBody<{ items: TerminalSessionRow[] | null }>(page, '/api/v1/terminals');
+  const rows = list.items ?? [];
+  for (const row of rows) {
+    // Best effort, and deliberately not an assertion: a DELETE that fails answers 500 when the
+    // tmux session is *already gone* (the kill exits 1, and terminals.go keeps the row on a failed
+    // kill) — which is precisely the state where the hub's session has already ended too, because
+    // the dead session is what ended it. A failure therefore means "nothing left to free", never
+    // "a slot is still held".
+    await callApi(page.request, `/api/v1/terminals/${encodeURIComponent(row.id)}`, { method: 'DELETE' });
+  }
+  // The kill → exit → EOF → deregister chain is asynchronous; a beat keeps the next dial from
+  // racing a session the hub has not yet unregistered. (A race that loses still self-heals: the
+  // page's 4409 close reconnects every three seconds until a slot frees.)
+  await page.waitForTimeout(rows.length ? 1_000 : 0);
+  return rows.length;
 }
 
 /** Install the fixture session in a bare context (a page-less one, or a second context). */

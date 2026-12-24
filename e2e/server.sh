@@ -54,6 +54,13 @@
 #       effort in both directions — a stale pointer degrades the spec's log lookup and nothing
 #       more, and the next oidc start overwrites it.
 #   E2E_REUSE_BIN=1 skip `make build` and use the bin/cmxweb already on disk
+#   CMXW_KUBE_NAMESPACES the managed namespace set the harness runs with (default: the fixture's
+#       namespace plus its scratchNamespace — WP108's journey 18 provisions into the scratch one,
+#       and the informers fan one factory per member of the set). e2e/fake-kube-api.mjs reads the
+#       same variable, so the fake answers LIST/WATCH for exactly the set the app watches; the
+#       scratch namespace's name is read from e2e/fixtures/kube.json rather than restated here.
+#       Note the suite also needs `tmux` on PATH: the fake's pods/exec bridge attaches a host tmux
+#       under a PTY (see the bridge's block in fake-kube-api.mjs).
 #   E2E_KEEP_LOGS=1 keep the scratch dir instead of removing it (logs are printed either way). A
 #       kept dir of a live run is spared by the reaper's pid check; of a dead run it is reaped.
 #   E2E_CHECK_ONLY=1 run the leftover check (§0: this checkout's processes *and* every scratch dir
@@ -93,6 +100,15 @@ PORT="${E2E_PORT:-8090}"
 # ParseMode's closed set), but a check at the harness names the env var that was wrong instead of
 # quoting a Go error out of a log file.
 AUTH="${E2E_AUTH:-local}"
+
+# The managed namespace set (WP108). The scratch name is read from the fixture file so the harness,
+# the fake and the specs all follow one value; a CMXW_KUBE_NAMESPACES in the environment wins for a
+# run that wants a different set.
+if [ -z "${CMXW_KUBE_NAMESPACES:-}" ]; then
+  SCRATCH_NS="$(sed -n 's/.*"scratchNamespace"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/e2e/fixtures/kube.json" 2>/dev/null | head -1)"
+  CMXW_KUBE_NAMESPACES="ade-sandbox${SCRATCH_NS:+,$SCRATCH_NS}"
+fi
+export CMXW_KUBE_NAMESPACES
 case "$AUTH" in
   oidc | local | token | both | off | none) ;;
   *) printf '\ne2e/server: FAIL: E2E_AUTH=%s — want oidc|local|token|both|off|none (api.md §2.1)\n' "$AUTH" >&2
