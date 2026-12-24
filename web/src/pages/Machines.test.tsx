@@ -166,6 +166,31 @@ describe('Machines', () => {
     expect(toastStore.get().at(-1)?.msg).toBe(`Tore down ${fx.SESSION} (dry run)`);
   });
 
+  it('the torn-down machine does not come back: the resync filters the Terminating window — F101', async () => {
+    const m = await mountAndLoad(
+      '/machines',
+      <Machines />,
+      // The DELETE executes (one leg), and the default GET /api/v1/sessions
+      // stub still lists the machine — the Terminating window, where the pod
+      // lingers after the StatefulSet is deleted.
+      tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.sessionActionResult) }),
+    );
+    click(m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement);
+    const panel = m.container.querySelector('.teardown-panel') as HTMLElement;
+    setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION);
+    click(panel.querySelector('.btn-danger') as HTMLButtonElement);
+    await m.load();
+
+    // The resync ran: the fleet was re-read after the delete…
+    expect(m.calls.filter((c) => c.method === 'GET' && c.url === '/api/v1/sessions')).toHaveLength(2);
+    // …and the torn-down id is filtered from it — the pre-F101 code snapped
+    // straight back to a fleet that still contained the machine, toast gone.
+    expect([...m.container.querySelectorAll('.mcard .name')].map((n) => n.textContent)).toEqual([
+      fx.sessionCrashLoop.id,
+      fx.sessionNeeds.id,
+    ]);
+  });
+
   it('Cancel dismisses the teardown without writing anything', async () => {
     const m = await mountAndLoad('/machines', <Machines />);
     click(m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement);

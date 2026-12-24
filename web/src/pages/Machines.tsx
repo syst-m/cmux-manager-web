@@ -91,6 +91,24 @@ export function Machines() {
       // The torn-down machine leaves the store here.
       machinesStore.set((prev) => ({ ...prev, items: prev.items.filter((m) => m.id !== name) }));
       toast(`Tore down ${name}`);
+      // F101: resync after the teardown, the way the grant panel resyncs its
+      // rows — but the fresh list is filtered for the torn-down id, because
+      // DestroyMachine deletes the StatefulSet while the pod lingers in
+      // Terminating for seconds to minutes: a listSessions in that window
+      // still lists the machine, and the live stream re-snapshots through
+      // applySnapshot, which replaces items wholesale. Trusting that list
+      // unconditionally brought the machine back with the toast gone. Filter
+      // the torn-down id locally until the server's own delete lands; trust
+      // it for everything else. (A live snapshot on a later reconnect can
+      // still surface a Terminating pod — the durable fix is a delete delta,
+      // which §13.1 does not carry.)
+      try {
+        const page = await api.listSessions();
+        const fresh = [...page.items].filter((m) => m.id !== name).sort((a, b) => a.id.localeCompare(b.id));
+        machinesStore.set({ status: 'ready', items: fresh });
+      } catch {
+        /* the resync degraded — the local removal already stands */
+      }
     } catch (e) {
       toast(errorName(e), 'error');
     } finally {

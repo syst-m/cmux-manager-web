@@ -2948,8 +2948,15 @@ claiming the live stream won't re-snapshot is false.
 
 > **Pointed at by** the WP107 post-merge review, finding 4 of 11, *moderate*.
 
-**Status: Open** — fix direction: refetch-and-trust like the grant panel, or filter torn-down ids
-locally until the server's delete delta arrives.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F101 (the merge names it). The
+teardown now resyncs the machines store after the executed delete — the grant panel's
+refetch-after-write — but filters the torn-down id from the fresh list: `DestroyMachine` deletes
+the StatefulSet while the pod lingers in `Terminating`, and a list in that window still lists the
+machine, so refetch-and-trust blindly would restore it. The false comment ("the live stream will
+not re-snapshot it") is gone, replaced by the window's honest shape and the residual it leaves
+(a later live snapshot can still surface a Terminating pod until §13.1 carries a delete delta —
+noted in the code, not solved here). Mutated at its own site by resyncing without the filter —
+the F101 test fails: the machine returns with the toast gone.
 
 ---
 
