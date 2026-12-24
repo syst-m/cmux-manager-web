@@ -2992,8 +2992,13 @@ client-side, so a space or uppercase gets `validation_failed` rendered as the ba
 
 > **Pointed at by** the WP107 post-merge review, finding 6 of 11, *moderate*.
 
-**Status: Open** — fix direction: keep the `ApiError`, render `e.message` beside the code, link 409
-to the existing machine's detail, and validate the name client-side.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F103 (the merge names it). The
+wizard keeps the whole `ApiError` and renders it through the grant panel's `ErrorPanel` — the
+server's message beside the code — a 409 renders a link to the existing machine's detail page
+(the submitted id, not whatever the field holds after the error), and the name is validated
+client-side against the DNS-label grammar before the round trip. Client validation errors are
+`ApiError`s with `validation_failed`, so one surface renders all of them. Mutated at its own site
+by collapsing the error back to `errorName(e)` — the 403 test fails (the bare word, no message).
 
 ---
 
