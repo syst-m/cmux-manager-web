@@ -2640,9 +2640,20 @@ of its own, not a side effect of a review pass.
 > the spec but applies neither, returning the full set with NextCursor null — matching the
 > handleUserTokensList precedent."
 
-**Status: Open** — filed by the WP101 review-fix pass, unassigned. Fixing it means applying
-`limit(req)`/cursor slicing to the grant set (or dropping the two parameters from the row) on both
-§9.2 list routes or neither; the tokens route's shape is the precedent either way points at.
+**Status: Closed** — `c4b3dab` on `wp8788-pagination`, merged at `1f5cc17`. The ruling this entry
+recorded was "both §9.2 list routes or neither", and the fix takes both: one `pageSlice(req, total)`
+helper in `internal/api/users.go`, built from the existing `limit()`/`cursor()` helpers, applied to
+`handleUserNamespaces` and `handleUserTokensList` alike — the sessions-list idiom, no second
+pagination dialect. `api/openapi.yaml` and `dto.go` are untouched because the parameters were already
+declared, so there is no spec change and no regeneration; `docs/api.md` §9.2 now states the behaviour
+for both bullets. The backward-compatible half holds: no `?limit=` answers the full set with a null
+cursor, exactly the pre-F87 answer. `TestUserNamespacesPagination` pins default, page+cursor, the
+tail's null cursor, past-the-end, and the malformed-cursor 400; `TestUserTokensPagination` walks the
+id-sorted set across pages and asserts no overlap and no gap.
+
+Two of my three merge-verification mutations bit (the malformed cursor, and the author's own four
+all bit); the survivor is **F112** — the default case seeds three grants, so a default cap of 50
+passes. The guarantee is true and unprotected.
 
 ### F88 — the users list's `User.namespaces` projection is an N+1 over the grant table
 
@@ -2662,9 +2673,25 @@ folded into a pass whose owned files are the API half of the table.
 > the reviewer's finding 7 of 7, *minor*: "one ListForSub per row — an N+1 the per-request grant
 > resolution next door does in one query."
 
-**Status: Open** — filed by the WP101 review-fix pass, unassigned. Fix: one `ListForSubs(ctx,
-subs)` (or equivalent) on `store.NamespacesRepository`, both drivers, and `handleUsers` fills the
-projection from the single read; the error policy for the bulk read is decided with it.
+**Status: Closed** — `11f4e76` on `wp8788-pagination`, merged at `1f5cc17`. `ListForSubs(ctx, subs)
+(map[string][]NamespaceGrant, error)` on `store.NamespacesRepository`, both drivers: memory is one
+pass under one read lock grouped by sub with each set sorted, postgres is a single
+`WHERE sub = ANY($1) ORDER BY namespace` grouped on the way out, and an empty sub set never reaches
+the database. `handleUsers` fills the whole page's projection from the one call; `namespacesOf`
+survives for the single-row reads (`rowUserDTO`, the role write) and both share a new `grantNames`
+projection. `TestUsersListGrantsComeFromOneBulkRead` counts the reads — 1 bulk, 0 per-row — because
+the per-row loop and the bulk read are response-identical on a healthy store, so a call-count test is
+the only shape that can see the N+1 return.
+
+The error policy F88 asked to be decided: **degrade, don't fail**. A failed bulk read answers empty
+namespaces and logs a `logx` warn carrying the error and the page size. That is the read surface's
+own existing rule — the comment `namespacesOf` already carried, "one bad grant lookup must not take
+the whole table down" — and what F88 objected to was the *silence*, so the fix adds the log line
+rather than a 500. The swallow that made a transient failure read as "no grants" is now a loud one.
+
+Mutation-proven on both halves (per-row revert and dropped rows each fail the call-count test). The
+survivor is **F111** — the postgres `ORDER BY namespace` is pinned by no test, while the memory
+driver's sort is pinned by its own, so the two drivers can diverge with a green suite.
 
 ---
 
@@ -3153,6 +3180,65 @@ hint and the spec both invite the user to leave the field blank and then reject 
 Either way the three sites must agree: `openapi.yaml`, the wizard hint, and the validator. A test
 should pin the chosen contract — a create with an empty image and no default is a 422 naming `image`,
 and with a default it is a 201 whose `After["image"]` carries the defaulted value.
+
+---
+
+### F111 — the postgres bulk read's ordering is pinned by nothing, so the two drivers can diverge silently
+
+F88's `ListForSubs` sorts on both drivers — memory explicitly (`sort.Slice` by namespace), postgres
+via `ORDER BY namespace` in the query — and the two must agree, because the memory driver's order is
+what every store-level test has ever seen. Only one side is pinned:
+
+- `TestMemoryNamespaceGrantsListForSubs` asserts `got[0].Namespace == "alpha" && got[1].Namespace ==
+  "beta"` against input seeded beta-first, so the memory sort is load-bearing.
+- `TestPostgresNamespaceGrantsListForSubsContract` pins the *statement shape* — one call,
+  `WHERE sub = ANY($1)`, the sub slice as the single argument — but the recording driver returns
+  canned rows in a fixed order, so the test asserts the grouping of whatever order arrived. **Dropping
+  `ORDER BY namespace` from the query breaks no test.**
+
+Mutation proven: deleting the `ORDER BY` from `internal/store/postgres.go` leaves `go test
+./internal/store/... ./internal/api/...` fully green. The comment in the contract test even concedes
+the point — "the round-trip behind it (grouping, the UTC stamp) lives under the integration tag" —
+and that integration test skips without a cluster. So on a real postgres the ordering is unverified
+*and* unprotected: a future edit that drops the clause ships a users list whose `namespaces` come back
+in arbitrary order on postgres and sorted order on memory, with a green suite.
+
+> **Pointed at by** the merge verification of `wp8788-pagination`, mutation M1 of three. *Minor* —
+> the code is correct today; the gap is that nothing would notice if it stopped being.
+
+**Status: Open** — two halves, both cheap:
+
+1. Pin the SQL: assert `calls[0].query` contains `ORDER BY namespace` alongside the existing
+   `sub = ANY($1)` assertion, in the same contract test.
+2. Pin the agreement: the integration test (cluster-gated, skips today) should assert the postgres
+   order equals the memory order for the same seed. Until a cluster runs it, (1) is the floor.
+
+---
+
+### F112 — "no `?limit=` answers the whole set" is unguarded: the test set is smaller than any cap
+
+F87's backward-compatibility claim — "no `?limit=` → full set, null cursor, exactly the pre-F87
+answer" — rests on `pageSlice`'s first branch returning `0, total, nil`. The test that should pin it
+seeds **three** grants:
+
+```go
+seedGrants(t, st, "bob", "ns-3", "cmux-u-bob", "ns-2") // stored order is sorted: bob, ns-2, ns-3
+...
+if full.TotalCount != 3 || len(full.Namespaces) != 3 || full.NextCursor != nil {
+```
+
+Mutation proven: changing that branch to `return 0, min(total, 50), nil` — a default cap, the single
+most likely regression for this helper — leaves the whole suite green, because three rows fit under
+fifty. The claim is true in the code and enforced nowhere. `TestUserTokensPagination` walks pages and
+would catch a *broken* cursor, but its default case has the same small-seed problem.
+
+> **Pointed at by** the merge verification of `wp8788-pagination`, mutation M2 of three. *Minor* —
+> same shape as F111: correct today, unprotected tomorrow.
+
+**Status: Open** — seed more rows than any plausible cap, or assert the cap directly. The first is
+stronger: a default case that seeds, say, 60 namespaces and asserts all 60 come back turns "no limit
+means no cap" into a fact the suite defends. Pair it with an explicit assertion that `NextCursor` is
+null on the un-limited answer, which the current test already checks but only at three rows.
 
 ---
 
