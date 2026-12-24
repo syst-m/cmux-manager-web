@@ -3129,20 +3129,25 @@ which is the tell — the spec had to work around the bug it was testing past.
 > than shipping a fix for a package that owns the wizard. *Important* — it is the first screen a
 > user sees after the product's headline action.
 
-**Status: Open** — two candidate fixes, and the agent should pick one and say why:
+**Status: Closed** — candidate **2**, in the spine. `statefulSetPod` (`internal/api/sessions.go`,
+beside `ownerStatefulSet`, which it inverts) is the set → pod direction of a convention that was
+already written once, and `sessionPod` tries it when the exact name misses, so every `{id}` route —
+the fifteen reads, the teardown and the wizard's landing alike — now accepts the name
+`POST /api/v1/sessions/{id}` itself takes. Candidate 1 was rejected because it would have left the
+write/read asymmetry in place and hard-coded the ordinal at every call site instead.
 
-1. **Make the wizard navigate to the pod it just created.** The create response's `After` map carries
-   the namespace and template but not the ordinal; the machine's pod is `<name>-0` by StatefulSet
-   convention. Navigating to `${id}-0` is one line but hard-codes the convention in a second place.
-2. **Make the detail route resolve a StatefulSet name to its pod.** `ownerStatefulSet` already resolves
-   pod → set (`sessions.go:2090`); the inverse (set → pod) needs the same informer read. This is the
-   more honest fix — the URL the user typed is the machine they asked for — but it touches the read
-   spine that fifteen routes share, so it needs the by-id ruling's 404 discipline (a scoped member's
-   "not yours" must still be one answer, not an oracle).
+The 404 discipline the entry asked to be preserved is preserved, not re-derived: the fallback reads
+the pod at `<id>-0` and nothing else (no StatefulSet lookup, so it cannot report a set with no
+machine), the not-found branch is the bare name's own `notFound(w, req, "session", id)` naming the id
+the **caller** typed, and the scope check runs against the resolved pod's namespace unchanged — a
+scoped member is 404 for the set's name and 404 for the pod's, never a 403 confirming the set exists.
+`TestSessionResolvesStatefulSetName` pins all three arms; mutating the ordinal, the 404's wording and
+the scope check each kills it.
 
-Whichever it picks, the e2e journey should be strengthened to assert the landing **page** renders the
-machine rather than grading by URL, and the workaround comment in journey 18 removed once the bug it
-describes is gone.
+docs/api.md §4.2 and openapi's `SessionID` parameter now state that either spelling resolves and the
+body answers with the pod's. Journey 18's workaround comment is gone and its landing leg grades the
+**page** — the heading is the pod and no `.error-panel` is on screen — which is the mutation's proof:
+reverting the spine fix fails that leg at the heading, where the old URL-only leg stayed green.
 
 ---
 
@@ -3167,19 +3172,28 @@ hint and the spec both invite the user to leave the field blank and then reject 
 > *Important* — a documented default that the server rejects is worse than no default: the user has
 > to reverse-engineer which of the two is wrong.
 
-**Status: Open** — the two honest resolutions, and the agent should pick one:
+**Status: Closed** — candidate **2**, the promise made honest. The entry's own reasoning decided it:
+`machinetemplates/` was checked and carries no image. Both `cmux.yaml.tmpl` and `orca.yaml.tmpl` hold
+a bare `__IMAGE__` placeholder and nothing else, and no file in the repo names a machine image at
+all — so candidate 1's per-template default would have been a registry reference this repo invented
+and pinned in Go, an undocumented default traded for a documented one.
 
-1. **Implement the default** so the promise becomes true. `provision.go` already defaults `template`
-   to `cmux` (`:113-116`), so the idiom exists; the image default needs a per-template value, and
-   `machinetemplates/` (WP104's embed) is where a template's image plausibly belongs. This makes the
-   documented behaviour real and keeps the three docs honest.
-2. **Make the promise honest** — mark the field required in `openapi.yaml`, drop "empty takes the
-   template's default" from the hint and the wizard, and let `validateMachine` keep rejecting blanks.
-   Smaller, and it fixes the lie without inventing a default the templates never stated.
+Four sites agree now, plus a fifth the entry did not list. `api/openapi.yaml` declares
+`required: [namespace, image]` — `namespace` joins because `provision.go` already required it and the
+schema never said so, and leaving it out would have swapped one disagreement for another in the block
+being corrected; `internal/api/provision.go` validates the image at the boundary in §1.3's shape
+(422 `validation_failed`, an issue naming `image`) rather than letting it fall through to
+`validateMachine`'s unfixable "kube: machine …: Image is required", which keeps rejecting blanks as
+the kube layer's own backstop; `CreateMachine.tsx`'s hint and header promise no default and its
+placeholder is an example image; `web/src/api/types.ts` and `e2e/lib/fixtures.ts` stop repeating the
+old sentence. `grep -rn "template's default"` now returns only historical references and one negative
+assertion.
 
-Either way the three sites must agree: `openapi.yaml`, the wizard hint, and the validator. A test
-should pin the chosen contract — a create with an empty image and no default is a 422 naming `image`,
-and with a default it is a 201 whose `After["image"]` carries the defaulted value.
+`TestProvisionCreateRequiresAnImage` pins the contract in both directions — absent, empty,
+whitespace and explicit-`null` bodies answer 422 naming `image` with nothing applied or audited, and
+the 201's `After["image"]` carries the caller's trimmed value and no invented one. The wizard's page
+test asserts the hint promises no default and the blank never posts; `client.test-d.ts` now has to
+carry an image, so a future omission fails to compile rather than 422.
 
 ---
 
