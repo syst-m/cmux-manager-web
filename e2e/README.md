@@ -14,9 +14,12 @@ e2e/
 │                            config's header carries why each of those is a decision, not a default)
 ├── server.sh                the server harness: build bin/cmxweb, run it on fixtures, wait for /readyz,
 │                            and kill the whole process group on every exit path (see "Leaked servers")
-├── fake-kube-api.mjs        a minimal Kubernetes API surface, answering LIST from the fixtures
+├── fake-kube-api.mjs        a Kubernetes API surface: LIST/GET/watch from the fixtures, plus (WP108)
+│                            write verbs with an in-memory overlay the watch streams emit, and a
+│                            SPDY `pods/exec` bridge to a host tmux server under a PTY
 ├── fixtures/kube.json       the seed data — pods in two namespaces, ConfigMaps, the auth Secret
-│                            (which holds the two local accounts WP103 added), the PVCs
+│                            (which holds the two local accounts WP103 added), the PVCs, and WP108's
+│                            `scratchNamespace` — the empty namespace 18 provisions into
 ├── lib/fixtures.ts          the same data, projected the way the Go handlers project it
 ├── lib/session.ts           login + API access from a spec (cookie jar, CSRF header, error envelope),
 │                            and the single hook that captures the screenshot set
@@ -26,7 +29,7 @@ e2e/
 │                            recorded pid is gone — see "Leaked servers"
 ├── artifacts/*.png          those images, committed (16 routes × 2 viewports)
 ├── node_modules             a symlink → ../web/node_modules, tracked on purpose (see "The symlink")
-└── journeys/01…17.spec.ts   one file per leg of a day in the life. Two files carry their own project
+└── journeys/01…19.spec.ts   one file per leg of a day in the life. Two files carry their own project
                              because each reaches for the issuer: 16-oidc-login's `chromium-oidc` and
                              17-tenancy's `chromium-tenancy` (WP103); `chromium` ignores both
 ```
@@ -52,7 +55,7 @@ framework can do is report green having run nothing: `playwright test` with no b
 Useful invocations:
 
 ```sh
-make e2e                          # the whole suite: 68 tests across 17 legs, ~34s once bin/cmxweb is built
+make e2e                          # the whole suite: 70 tests across 19 legs, ~42s once bin/cmxweb is built
 make e2e-shots                    # the same run, and refresh e2e/artifacts/ (see "The screenshot set")
 npx --prefix web playwright test --config e2e/playwright.config.ts --headed
 npx --prefix web playwright test --config e2e/playwright.config.ts 04-machine-detail
@@ -229,6 +232,24 @@ Verified on `140462a` by starting the harness, killing it, and diffing `ps`: SIG
 `fake-kube-api.mjs` exists because `kube.Client.Start()` blocks until every informer syncs, and an informer
 syncs only if its LIST succeeds. It answers those LISTs from `fixtures/kube.json` — the same file
 `lib/fixtures.ts` reads to know what the pages should show.
+
+WP108 grew it two capabilities the write journeys need (contradiction C6 — both rows' verify clauses
+demanded them and the fake had neither):
+
+- **Write verbs.** POST/PUT/DELETE on the collections the write path touches (StatefulSets, Services,
+  Namespaces, RoleBindings, pods) mutate an in-memory store seeded from the fixtures, and every write
+  **emits to the watch streams** of its (resource, namespace) — the emission is what moves the app's
+  informer cache, and a write that persisted silently would leave journey 18's "sees it in the list"
+  waiting on a resync. The bodies arrive as client-go's protobuf (the `k8s\0` magic + a
+  `runtime.Unknown` envelope — the fake unwraps both), with a JSON fallback for probes. A deleted
+  pod whose StatefulSet owner still exists is recreated with the same name, the way a real controller
+  recreates it — that is what §4.1's restart promises and what 13's leg reloads behind.
+- **A `pods/exec` SPDY bridge.** The fake speaks enough SPDY/3.1 (one shared zlib header stream per
+  connection, the fixed v4 channel ids, echoed pings) to carry client-go's exec, and bridges the
+  command to a **host tmux server under a PTY** — `script -qec 'tmux …' /dev/null`, because the C6
+  measurement settled that a tmux attach through plain pipes produces zero bytes on this box. This
+  is what journey 19 types into, reloads, and gets the same tmux-backed session back. It needs
+  `tmux` on PATH (server.sh's header says so) and the fake kills its tmux servers on shutdown.
 
 ## The fixture triangle
 

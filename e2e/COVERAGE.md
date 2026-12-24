@@ -32,7 +32,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | CardHead | `web/src/components/Card.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .card-head; `04-machine-detail.spec.ts` — .card-head; `07-config-keys.spec.ts` — .card-head; `08-secrets.spec.ts` — .card-head; `09-audit.spec.ts` — .card-head; `10-settings.spec.ts` — .card-head; `11-attention.spec.ts` — .card-head; `13-confirm-dialog.spec.ts` — .card-head; `17-tenancy.spec.ts` — .card-head |
 | Chip | `web/src/components/Chip.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .chip |
 | CommandPalette | `web/src/components/CommandPalette.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “No matches — the machine may still be starting.”; `11-attention.spec.ts` — “Search machines and pages”; `12-command-palette.spec.ts` — .ico |
-| ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog |
+| ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .ctx; `08-secrets.spec.ts` — .dialog; `13-confirm-dialog.spec.ts` — .dialog; `18-provisioning.spec.ts` — .btn-danger |
 | Drawer | `web/src/components/Drawer.tsx` | both | e2e+vitest | `09-audit.spec.ts` — .card-head |
 | DegradedPanel | `web/src/components/EmptyState.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .degraded-panel; `10-settings.spec.ts` — .degraded-panel |
 | ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “This panel failed to render.”; `05-logs.spec.ts` — .error-panel; `07-config-keys.spec.ts` — .error-panel; `10-settings.spec.ts` — .code; `11-attention.spec.ts` — “This panel failed to render.” |
@@ -43,7 +43,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | MeterRow | `web/src/components/Meter.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .k |
 | NamespaceGrantPanel | `web/src/components/NamespaceGrantPanel.tsx` | both | e2e+vitest | `17-tenancy.spec.ts` — .grant-row |
 | SkelRows | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `05-logs.spec.ts` — .skel |
-| SkelCards | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .grid; `03-machines.spec.ts` — .grid; `05-logs.spec.ts` — .skel |
+| SkelCards | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .grid; `03-machines.spec.ts` — .grid; `05-logs.spec.ts` — .skel; `18-provisioning.spec.ts` — .grid |
 | SkelStats | `web/src/components/Skeleton.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .statgrid; `05-logs.spec.ts` — .skel |
 | Sparkline | `web/src/components/Sparkline.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — “Trend” |
 | StatTile | `web/src/components/StatTile.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .label |
@@ -65,9 +65,9 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | Logs | `web/src/pages/Logs.tsx` | both | e2e+vitest | `05-logs.spec.ts` — “Container” |
 | MachineDetail | `web/src/pages/MachineDetail.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .access-row; `13-confirm-dialog.spec.ts` — “Lifecycle” |
 | EventsList | `web/src/pages/MachineDetail.tsx` | data-presenting | e2e+vitest | `04-machine-detail.spec.ts` — .access-row; `13-confirm-dialog.spec.ts` — .access-row |
-| Machines | `web/src/pages/Machines.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “Sort: restarts” |
+| Machines | `web/src/pages/Machines.tsx` | both | e2e+vitest | `03-machines.spec.ts` — “Sort: restarts”; `18-provisioning.spec.ts` — .btn-danger |
 | Overview | `web/src/pages/Overview.tsx` | both | e2e+vitest | `02-overview.spec.ts` — .empty; `12-command-palette.spec.ts` — “Overview” |
 | Secrets | `web/src/pages/Secrets.tsx` | both | e2e+vitest | `08-secrets.spec.ts` — “Reveal”; `12-command-palette.spec.ts` — “Machine”; `13-confirm-dialog.spec.ts` — .card-head |
 | Settings | `web/src/pages/Settings.tsx` | data-presenting | e2e+vitest | `10-settings.spec.ts` — “version”; `12-command-palette.spec.ts` — “Settings”; `17-tenancy.spec.ts` — “username” |
 | ThemeSeg | `web/src/pages/Settings.tsx` | both | e2e+vitest | `10-settings.spec.ts` — “Theme” |
-| TerminalPage | `web/src/pages/TerminalPage.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — “terminal” |
+| TerminalPage | `web/src/pages/TerminalPage.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — “terminal”; `19-terminal-persistence.spec.ts` — “terminal” |
