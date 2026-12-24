@@ -42,6 +42,16 @@
     "alice's .grants block is the grant set every login seeds — login.go's cmux-u-<username> rule —",
     "and e2e/lib/fixtures.ts checks the block against the rule it restates, so the two cannot drift.",
     "",
+    "F114 added a third account the same way: carol, role read-only — the value auth.RoleReadOnly",
+    "names, so it is a role the auth layer already had and the gap was only that no fixture held it.",
+    "It exists for one leg: TerminalPage.tsx's read-only notice was unreachable in a browser, because",
+    "no account in this file could resolve to it, so 20-terminal-readonly had no subject to sign in",
+    "as. carol's .readOnly block beside .member is the same shape and carries the same",
+    "cmux-u-<username> grant the rule gives every local login, and e2e/lib/fixtures.ts checks it",
+    "against the rule for the same reason it checks alice's. Not to be confused with F64's second",
+    "*freeidp* fixture user: that one is external infrastructure and exercises the OIDC mint, this",
+    "one is a local file and exercises a role.",
+    "",
     "WP108 gave the cluster a third namespace, ade-scratch — the scratch namespace journey 18",
     "provisions into through the wizard. It starts empty on purpose, and the empty namespace is the",
     "fixture's only new machine: every fixture pod is a machine the fleet pages, the command palette",
@@ -70,6 +80,14 @@
     "email": "alice@e2e.invalid",
     "role": "member",
     "grants": [ "cmux-u-alice" ]
+  },
+  "readOnly": {
+    "username": "carol",
+    "password": "e2e-fixture-readonly-password",
+    "displayName": "Carol Observer",
+    "email": "carol@e2e.invalid",
+    "role": "read-only",
+    "grants": [ "cmux-u-carol" ]
   },
 
   "pods": [
@@ -576,7 +594,7 @@
         "admin-password": "ZTJlLWZpeHR1cmUtcGFzc3dvcmQ=",
         "admin-token": "Y214d2ViLWUyZS1iZWFyZXItdG9rZW4=",
         "oidc-client-secret": "ZTJlLW9pZGMtY2xpZW50LXNlY3JldA==",
-        "users.json": "W3sidXNlcm5hbWUiOiAiYWRtaW4iLCAicm9sZSI6ICJhZG1pbiIsICJkaXNwbGF5X25hbWUiOiAiRml4dHVyZSBBZG1pbiIsICJwYXNzd29yZF9oYXNoIjogIiQyYSQxMCQ5ekcvY1h2Y2xTMHkuQkhEVEJiS2h1LkF3QzRvSC5XRWVYWS85R3Avc04ySzlFQjc4Z1ROVyJ9LCB7InVzZXJuYW1lIjogImFsaWNlIiwgInJvbGUiOiAibWVtYmVyIiwgImRpc3BsYXlfbmFtZSI6ICJBbGljZSBOZ3V5ZW4iLCAiZW1haWwiOiAiYWxpY2VAZTJlLmludmFsaWQiLCAicGFzc3dvcmRfaGFzaCI6ICIkMmEkMTAkVms1WTlnUWU3ZUlDMjZXQ3lVSDRxZTU0R2RjenhoYWU4ZVVoaWx0TjFCQmlHUnAvcnlRS2UifV0="
+        "users.json": "W3sidXNlcm5hbWUiOiAiYWRtaW4iLCAicm9sZSI6ICJhZG1pbiIsICJkaXNwbGF5X25hbWUiOiAiRml4dHVyZSBBZG1pbiIsICJwYXNzd29yZF9oYXNoIjogIiQyYSQxMCQ5ekcvY1h2Y2xTMHkuQkhEVEJiS2h1LkF3QzRvSC5XRWVYWS85R3Avc04ySzlFQjc4Z1ROVyJ9LCB7InVzZXJuYW1lIjogImFsaWNlIiwgInJvbGUiOiAibWVtYmVyIiwgImRpc3BsYXlfbmFtZSI6ICJBbGljZSBOZ3V5ZW4iLCAiZW1haWwiOiAiYWxpY2VAZTJlLmludmFsaWQiLCAicGFzc3dvcmRfaGFzaCI6ICIkMmEkMTAkVms1WTlnUWU3ZUlDMjZXQ3lVSDRxZTU0R2RjenhoYWU4ZVVoaWx0TjFCQmlHUnAvcnlRS2UifSwgeyJ1c2VybmFtZSI6ICJjYXJvbCIsICJyb2xlIjogInJlYWQtb25seSIsICJkaXNwbGF5X25hbWUiOiAiQ2Fyb2wgT2JzZXJ2ZXIiLCAiZW1haWwiOiAiY2Fyb2xAZTJlLmludmFsaWQiLCAicGFzc3dvcmRfaGFzaCI6ICIkMmEkMTAkd3FweE9uRG5tTHBWZ1diU2FadVJXdVI4RFc4dTE1UzlULjFsL3dQdDk2UVNWQ01pcGRVbDYifV0="
       }
     },
     {

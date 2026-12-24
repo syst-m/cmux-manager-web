@@ -3361,14 +3361,90 @@ about it, while `coverage-check` stays green.
 > **Pointed at by** the matrix re-derivation, as its new open gap **G13**.
 > *Minor* — the gate is correct; the fixture simply cannot reach it.
 
-**Status: Open** — a fixture change, blocked by nothing. Add a read-only user
-to `e2e/fixtures/users.json` and a leg that signs in as it and asserts the
-notice renders and the exec dial is refused. Note the interaction with F64,
-which wants a *second freeidp fixture user* for the OIDC profile — that one is
-external infrastructure, this one is a local file, and they should not be
-conflated. If the read-only role does not exist in the auth layer yet, that is
-a larger finding than a fixture gap; check before assuming the fixture is the
-only blocker.
+**Status: Closed, description corrected** — `wp-coverage-f113f114`. The fix
+landed; the entry's own description of where the fixture lives was wrong, so the
+correction rides along.
+
+**The description correction.** There is no `e2e/fixtures/users.json`. `ls
+e2e/fixtures/` holds one file, `kube.json`, and the users list is the base64
+`users.json` *key inside* the `cmux-manager-web-auth` Secret it carries — the
+second of `auth.LoadSecretData`'s shapes, which takes precedence over the flat
+`admin-username`/`admin-password` pair. `git log --all --oneline --
+e2e/fixtures/users.json` is empty: the path was never in the tree under that
+name. Anyone following the entry literally would have looked for a file, found
+none, and concluded the fixture was somewhere else.
+
+**The read-only role exists — it was never the blocker.** The entry asked for
+this to be checked before assuming the fixture was the only issue, and it is
+worth stating what came back: `auth.RoleReadOnly = "read-only"` has been in
+`internal/auth/auth.go:29` since M3, `ParseRole` accepts it, `Role.Rank()`
+orders it below `member`, `internal/auth/local.go` reads it from a users row,
+`internal/auth/routes.go:101` puts `/api/v1/me` behind it, and
+`internal/api/ws_test.go:1201` already asserts the read-only subject's refused
+subscriptions against it. api.md §2.6's 403-with-`requiredRole` exists because
+the role exists. The gap really was one row in one file.
+
+**What landed.**
+
+- `e2e/fixtures/kube.json` — `carol` / `read-only` appended to the Secret's
+  `users.json` key (bcrypt at the cost and `$2a$` prefix `auth.HashPassword`
+  produces, so `POST /api/v1/login/local` verifies it against the real binary),
+  and a top-level `.readOnly` block beside `.member` carrying the same
+  `cmux-u-<username>` grant the rule gives every local login.
+- `e2e/lib/fixtures.ts` — the block exported as `readOnly`, plus `fixtureAccounts`
+  (one table of every account, its password and its role), `fixtureRole()` and
+  `passwordFor()`. Four guards, all throwing at import: the block is usable, its
+  role is literally `read-only` (a block that drifted to `member` would otherwise
+  assert a member sees a read-only notice, which is a different claim that
+  happens to pass), its grants match the `cmux-u-<username>` rule, its username
+  is not another account's — and both non-admin accounts have a row in the
+  Secret, because the failure mode of a block without one is a bare 401 that
+  names nothing.
+- `e2e/lib/session.ts` — `logIn` and `open` take an optional `username`, so 20
+  reaches its page through the same path (and the same screenshot hook) every
+  other leg does. `fixtureRole` moved out of session.ts into the fixtures table:
+  its old two-way shape answered `member.role` for *any* username that was not
+  the admin, so a leg signing in as carol would have asserted `member` and
+  failed on a fixture that was correct.
+- `e2e/journeys/20-terminal-readonly.spec.ts` — the new leg. It asserts four
+  things, in an order that makes each one non-vacuous: the notice renders
+  (`.empty h3`, `Terminal needs a member or admin role`); **no** `/ws/exec`
+  socket was opened and `.xterm-rows` never mounted (the socket count is only a
+  claim *after* the notice, since a page that never loaded would also have
+  opened nothing); the server refuses the dial anyway — `GET /api/v1/ws/exec`
+  answers 403 `forbidden`, which is the route's own `RoleMember` gate at
+  `auth/routes.go:173`, and 403 rather than 404 is the discriminating pair
+  because the machine *is* outside carol's grant set; and an admin on the same
+  URL gets no notice and a mounted terminal, so the first assertion is not
+  compatible with "the terminal page never renders for anyone".
+
+**Mutations, three, all of which bit.** (1) Removing carol's row from the
+Secret's `users.json` key: the leg cannot load, and the fixtures guard names the
+missing row — *"carol has a top-level block but no row in the
+cmux-manager-web-auth Secret's users.json key"*. Coarse by design, and worth
+saying so: it fails every spec that imports `fixtures.ts`, because a fixture that
+cannot authenticate is not a per-leg failure. (2) `auth/routes.go:173`'s
+`RoleMember` lowered to `RoleReadOnly` so the dial is no longer refused: the leg
+fails at the refusal with `Expected: 403, Received: 400` — the handler's
+"not a websocket upgrade" — rather than at a parse error three frames away,
+which is why the leg reads the raw response instead of going through `callApi`.
+(3) The leg signing in as `member` instead of `readOnly`: it fails at the
+identity assertion with `Expected: "carol", Received: "alice"`, so the leg is
+keyed on the role and not merely on "some non-admin account".
+
+**What was touched beyond the entry's own file list**, since the entry named one
+file that does not exist: `e2e/lib/fixtures.ts` and `e2e/lib/session.ts` (both
+shared by all nineteen existing legs — the changes are additive, and
+`make e2e` runs all of them), `e2e/README.md`'s fixture line, which said "the
+two local accounts", and `e2e/fixtures/kube.json` itself. No new Playwright
+project was needed: 20 runs under the existing `chromium` project against the
+local-profile server.
+
+**Not done.** `docs/testing/matrix.md`'s G13 row and the `△` this finding is
+recorded against are not in this change's file list and were not touched — the
+matrix still reads as if the gate is unreachable. F64's *second freeidp* fixture
+user is untouched and stays external infrastructure: this carol is a local file
+and exercises a role, not the OIDC mint.
 
 ---
 

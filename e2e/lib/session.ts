@@ -24,7 +24,12 @@
  */
 
 import { expect, type APIRequestContext, type BrowserContext, type Page } from '@playwright/test';
-import { credentials, member, sessionRole, type TerminalSessionRow } from './fixtures';
+import {
+  credentials,
+  fixtureRole,
+  passwordFor,
+  type TerminalSessionRow,
+} from './fixtures';
 import { captureShots } from './screenshots';
 
 /** The cookie internal/auth/session.go:54 issues (name fixed, Path=/). */
@@ -127,23 +132,13 @@ export interface LoginResult {
 }
 
 /**
- * The role the fixture says an account holds. auth.Secret's flat pair gives the admin their role
- * (`sessionRole`); the second account's comes from the `users.json` block WP103 added, and the two
- * are separate fixtures rows rather than one derived rule — so the pair is read here instead of each
- * spec restating which of the two it is logging in as.
- */
-function fixtureRole(username: string): string {
-  return username === credentials.username ? sessionRole : member.role;
-}
-
-/**
  * POST /api/v1/login/local with the fixture credentials (or `password`, for the negative case) through
  * the page's own request context, so the response's Set-Cookie lands in the browser's jar.
  *
  * `username` names the account: the admin by default, `member.username` (alice) for 17-tenancy's
- * member legs. Either one is an account the auth Secret's users list holds, so the same route
- * authenticates both — and the login is the mint seedUser re-asserts each account's row and its
- * `cmux-u-<username>` grant on.
+ * member legs and `readOnly.username` (carol) for F114's. Every one is an account the auth Secret's
+ * users list holds, so the same route authenticates all of them — and the login is the mint
+ * seedUser re-asserts each account's row and its `cmux-u-<username>` grant on.
  *
  * A non-200 throws rather than returning: every caller that is not deliberately testing the failure
  * path wants to stop at the first line, and a login that silently failed otherwise shows up as a
@@ -162,7 +157,7 @@ export async function logInViaApi(
     throw new Error(
       `e2e/lib/session: POST /api/v1/login/local as ${username} → ${status}: ` +
         `${JSON.stringify(body).slice(0, 240)} (credentials come from e2e/fixtures/kube.json's ` +
-        `.credentials and .member)`,
+        `.credentials, .member and .readOnly)`,
     );
   }
   const cookie = await sessionCookie(page.context());
@@ -180,9 +175,15 @@ export async function logInViaApi(
   return { status, body, cookie, setCookie: headers['set-cookie'] };
 }
 
-/** Log in through the API, then load `/` and wait for the shell the cookie unlocks. */
-export async function logIn(page: Page): Promise<void> {
-  await logInViaApi(page);
+/**
+ * Log in through the API, then load `/` and wait for the shell the cookie unlocks.
+ *
+ * `username` names the account to become — the admin by default. F114 added the parameter so 20's
+ * read-only leg reaches its page through the same path every other leg does, rather than re-doing
+ * the login and the sidebar wait inline and quietly losing the screenshot capture below.
+ */
+export async function logIn(page: Page, username: string = credentials.username): Promise<void> {
+  await logInViaApi(page, passwordFor(username), username);
   await page.goto('/');
   // The sidebar is the proof the session took: App.tsx renders the login card while anon/checking and
   // the shell only once /api/v1/me has answered for a subject the cookie names.
@@ -197,8 +198,8 @@ export async function logIn(page: Page): Promise<void> {
  * `page.screenshot()`. The shot is taken on the fresh load, before the test's own clicks change the
  * page, and it is a no-op unless `E2E_SHOTS=1` — see that module for why the artifact set is opt-in.
  */
-export async function open(page: Page, path: string): Promise<void> {
-  await logIn(page);
+export async function open(page: Page, path: string, username: string = credentials.username): Promise<void> {
+  await logIn(page, username);
   await page.goto(path);
   await captureShots(page, path);
 }

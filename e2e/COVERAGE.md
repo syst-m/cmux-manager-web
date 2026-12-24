@@ -49,7 +49,7 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | StatTile | `web/src/components/StatTile.tsx` | data-presenting | e2e+vitest | `02-overview.spec.ts` — .label |
 | StatusDot | `web/src/components/StatusDot.tsx` | data-presenting | e2e+vitest | `03-machines.spec.ts` — .txt; `04-machine-detail.spec.ts` — .dot; `11-attention.spec.ts` — .dot; `13-confirm-dialog.spec.ts` — .dot |
 | Tabs | `web/src/components/Tabs.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — .tabs |
-| Terminal | `web/src/components/Terminal.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — .term |
+| Terminal | `web/src/components/Terminal.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — .term; `20-terminal-readonly.spec.ts` — .term |
 | Toasts | `web/src/components/Toasts.tsx` | both | e2e+vitest | `08-secrets.spec.ts` — .toasts; `13-confirm-dialog.spec.ts` — .toast |
 | TypeToConfirm | `web/src/components/TypeToConfirm.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “to confirm” |
 | Attention | `web/src/pages/Attention.tsx` | both | e2e+vitest | `11-attention.spec.ts` — “Attention”; `12-command-palette.spec.ts` — “Attention” |
@@ -70,4 +70,4 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | Secrets | `web/src/pages/Secrets.tsx` | both | e2e+vitest | `08-secrets.spec.ts` — “Reveal”; `12-command-palette.spec.ts` — “Machine”; `13-confirm-dialog.spec.ts` — .card-head |
 | Settings | `web/src/pages/Settings.tsx` | data-presenting | e2e+vitest | `10-settings.spec.ts` — “version”; `12-command-palette.spec.ts` — “Settings”; `17-tenancy.spec.ts` — “username” |
 | ThemeSeg | `web/src/pages/Settings.tsx` | both | e2e+vitest | `10-settings.spec.ts` — “Theme” |
-| TerminalPage | `web/src/pages/TerminalPage.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — “terminal”; `19-terminal-persistence.spec.ts` — “terminal” |
+| TerminalPage | `web/src/pages/TerminalPage.tsx` | data-presenting | e2e+vitest | `06-terminal.spec.ts` — “terminal”; `19-terminal-persistence.spec.ts` — “terminal”; `20-terminal-readonly.spec.ts` — .empty |
