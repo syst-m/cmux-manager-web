@@ -3087,6 +3087,75 @@ machine (grid and list, pinned in the page test), and `TerminalSession.socket` i
 
 ---
 
+### F109 — the wizard lands on a name that is not a pod, so the landing page is always an ErrorPanel
+
+`CreateMachine.tsx:128` navigates to `machineRoutes.detail(id)` with the **StatefulSet's** name — the
+bare `cmux-wp108-1` the user typed. But a machine materializes as a pod named `<name>-0`, and every
+read route in the spine addresses pods (`MachineDetail.tsx:91` calls `api.getSession(name)`, which
+resolves `{id}` through `sessionPod`). So the landing page fetches a pod that does not exist and
+renders an ErrorPanel: **the wizard's own success path ends on a failure panel**, immediately after
+the toast says "Provisioned". Journey 18 already documents this in its own header
+(`e2e/journeys/18-provisioning.spec.ts:26-27`) and grades the leg by the URL instead of the page,
+which is the tell — the spec had to work around the bug it was testing past.
+
+> **Pointed at by** the WP108 e2e work, which measured the landing and said so in comments rather
+> than shipping a fix for a package that owns the wizard. *Important* — it is the first screen a
+> user sees after the product's headline action.
+
+**Status: Open** — two candidate fixes, and the agent should pick one and say why:
+
+1. **Make the wizard navigate to the pod it just created.** The create response's `After` map carries
+   the namespace and template but not the ordinal; the machine's pod is `<name>-0` by StatefulSet
+   convention. Navigating to `${id}-0` is one line but hard-codes the convention in a second place.
+2. **Make the detail route resolve a StatefulSet name to its pod.** `ownerStatefulSet` already resolves
+   pod → set (`sessions.go:2090`); the inverse (set → pod) needs the same informer read. This is the
+   more honest fix — the URL the user typed is the machine they asked for — but it touches the read
+   spine that fifteen routes share, so it needs the by-id ruling's 404 discipline (a scoped member's
+   "not yours" must still be one answer, not an oracle).
+
+Whichever it picks, the e2e journey should be strengthened to assert the landing **page** renders the
+machine rather than grading by URL, and the workaround comment in journey 18 removed once the bug it
+describes is gone.
+
+---
+
+### F110 — "empty takes the template's default" is promised in three places and enforced nowhere
+
+The image field is promised as optional in three places that all agree with each other and none with
+the code: `CreateMachine.tsx:10` and `:196` ("empty takes the template's default"), and
+`api/openapi.yaml:3381` ("Container image override; empty takes the template's default"). The code
+does the opposite — `internal/kube/machine.go:139-142` (`validateMachine`) rejects an empty Image:
+
+```go
+if strings.TrimSpace(req.value) == "" {
+    return fmt.Errorf("kube: machine %q: %s is required", ...)
+}
+```
+
+and `handleSessionCreate` (`provision.go:170`) passes `strings.TrimSpace(body.Image)` straight through
+with no defaulting, so an empty image reaches validation and answers `validation_failed`. The wizard's
+hint and the spec both invite the user to leave the field blank and then reject them for it.
+
+> **Pointed at by** the WP108 e2e work, which read the promise and the validator side by side.
+> *Important* — a documented default that the server rejects is worse than no default: the user has
+> to reverse-engineer which of the two is wrong.
+
+**Status: Open** — the two honest resolutions, and the agent should pick one:
+
+1. **Implement the default** so the promise becomes true. `provision.go` already defaults `template`
+   to `cmux` (`:113-116`), so the idiom exists; the image default needs a per-template value, and
+   `machinetemplates/` (WP104's embed) is where a template's image plausibly belongs. This makes the
+   documented behaviour real and keeps the three docs honest.
+2. **Make the promise honest** — mark the field required in `openapi.yaml`, drop "empty takes the
+   template's default" from the hint and the wizard, and let `validateMachine` keep rejecting blanks.
+   Smaller, and it fixes the lie without inventing a default the templates never stated.
+
+Either way the three sites must agree: `openapi.yaml`, the wizard hint, and the validator. A test
+should pin the chosen contract — a create with an empty image and no default is a 422 naming `image`,
+and with a default it is a 201 whose `After["image"]` carries the defaulted value.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
