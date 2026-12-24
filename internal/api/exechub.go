@@ -101,7 +101,7 @@ type execSession struct {
 	reaped bool
 
 	// row is the ts_ terminal-session row this session's id names, kept so a later attach can put
-	// the same row back with a fresh LastSeenAt without a read (see markSeen).
+	// the same row back with a fresh LastSeenAt without a read (see markTerminalSeen).
 	row store.TerminalSession
 
 	// ready is closed once the stream opens (adopt) or the open failed (abort). A socket that
@@ -349,7 +349,7 @@ func (s *execSession) pump(r *Router) {
 	}
 }
 
-// markSeen puts the session's ts_ row back with a fresh LastSeenAt. F116's second lie: the row was
+// markTerminalSeen puts the session's ts_ row back with a fresh LastSeenAt. F116's second lie: the row was
 // written once at creation and never touched again, so /api/v1/terminals — the only registry a user
 // has of what is holding their two slots — could not tell a terminal that is running from one that
 // ended hours ago. An attach is the one moment the server knows for certain that a human is in
@@ -477,7 +477,7 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 		// lifetimes: every session gets a fresh row, and the row's id is what makes it fresh.
 		sess.name = "term-" + sess.id[len("ts_"):]
 		// LastSeenAt rides along with the creation: the row is the terminal's record, and "seen"
-		// here means "started". markSeen puts the same row back on every attach, so the field
+		// here means "started". markTerminalSeen puts the same row back on every attach, so the field
 		// stops meaning "started once" and starts meaning "last in front of a terminal".
 		// CreatedAt is stamped here rather than left to Put so the session can put the row back
 		// whole — both drivers overwrite created_at on a conflict, and a touch must not move it.
