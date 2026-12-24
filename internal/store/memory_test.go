@@ -714,6 +714,54 @@ func TestMemoryUsersUpsert(t *testing.T) {
 	}
 }
 
+// ——— namespace grants repository ———
+
+// TestMemoryNamespaceGrantsListForSubs pins the bulk read F88 added: the §9.1 users list fills a
+// whole page's User.namespaces from one ListForSubs, so the contract is the map's — one entry per
+// sub that holds grants, each set sorted by namespace like ListForSub's, no entry for a sub with
+// nothing, and no read at all for an empty sub set.
+func TestMemoryNamespaceGrantsListForSubs(t *testing.T) {
+	m := newTestStore(t, t0)
+	ctx := context.Background()
+	// Put in an order the sort must undo: beta before alpha, like the round-trip test.
+	for _, g := range []NamespaceGrant{
+		{Namespace: "beta", Sub: "sub-1", Username: "one"},
+		{Namespace: "alpha", Sub: "sub-1", Username: "one"},
+		{Namespace: "solo", Sub: "sub-2", Username: "two"},
+		{Namespace: "elsewhere", Sub: "sub-3", Username: "three"},
+	} {
+		if err := m.Namespaces().Put(ctx, g); err != nil {
+			t.Fatalf("Put(%s): %v", g.Namespace, err)
+		}
+	}
+
+	bulk, err := m.Namespaces().ListForSubs(ctx, []string{"sub-1", "sub-2", "sub-nobody"})
+	if err != nil {
+		t.Fatalf("ListForSubs: %v", err)
+	}
+	if len(bulk) != 2 {
+		t.Fatalf("ListForSubs = %d entries, want 2 (sub-nobody holds nothing)", len(bulk))
+	}
+	if got := bulk["sub-1"]; len(got) != 2 || got[0].Namespace != "alpha" || got[1].Namespace != "beta" {
+		t.Errorf("sub-1 grants = %+v, want [alpha beta] — sorted by namespace like ListForSub", got)
+	}
+	if got := bulk["sub-2"]; len(got) != 1 || got[0].Namespace != "solo" || got[0].Username != "two" {
+		t.Errorf("sub-2 grants = %+v, want exactly the solo/solo row", got)
+	}
+	if _, ok := bulk["sub-nobody"]; ok {
+		t.Errorf("ListForSubs keyed a sub with no grants; a missing set must be a missing key")
+	}
+
+	// An empty sub set reads nothing and answers an empty map, not a nil.
+	empty, err := m.Namespaces().ListForSubs(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListForSubs(nil): %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("ListForSubs(nil) = %+v, want an empty non-nil map", empty)
+	}
+}
+
 // ——— terminal sessions repository ———
 
 // TestMemoryTerminalSessionsListUnfiltered pins the unfiltered read the wp96 review's F1 caught:

@@ -760,6 +760,33 @@ func (g *PostgresNamespaceGrants) ListForSub(ctx context.Context, sub string) ([
 	return out, rows.Err()
 }
 
+// ListForSubs is the bulk form of ListForSub (F88): one WHERE sub = ANY($1) read for a whole
+// users-list page instead of one scan per row, grouped by sub on the way out. ORDER BY namespace
+// arrives in per-sub sets already sorted, the order ListForSub promises; a sub with no rows has no
+// entry, and an empty subs slice does not reach the database at all.
+func (g *PostgresNamespaceGrants) ListForSubs(ctx context.Context, subs []string) (map[string][]NamespaceGrant, error) {
+	out := make(map[string][]NamespaceGrant, len(subs))
+	if len(subs) == 0 {
+		return out, nil
+	}
+	rows, err := g.db.QueryContext(ctx,
+		`SELECT namespace, sub, username, granted_at FROM namespace_grants WHERE sub = ANY($1) ORDER BY namespace`,
+		subs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var grant NamespaceGrant
+		if err := rows.Scan(&grant.Namespace, &grant.Sub, &grant.Username, &grant.GrantedAt); err != nil {
+			return nil, err
+		}
+		grant.GrantedAt = grant.GrantedAt.UTC()
+		out[grant.Sub] = append(out[grant.Sub], grant)
+	}
+	return out, rows.Err()
+}
+
 // Delete removes a binding; a missing one is ErrNotFound.
 func (g *PostgresNamespaceGrants) Delete(ctx context.Context, sub, namespace string) error {
 	res, err := g.db.ExecContext(ctx,

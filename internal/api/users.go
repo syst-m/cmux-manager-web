@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -111,13 +113,31 @@ func (r *Router) handleUsers(w http.ResponseWriter, req *http.Request) {
 	// a page is sorted the same way so two pages of the same table read as one table.
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 
+	// F88: the page's grant sets in one bulk read. namespacesOf used to run per row, so a
+	// 100-row page was 1 list plus 100 index scans of the same table; ListForSubs answers the
+	// whole sub set in one read on both drivers.
+	subs := make([]string, len(users))
+	for i, row := range users {
+		subs[i] = grantSubKey(row)
+	}
+	grantsBySub, err := r.deps.Store.Namespaces().ListForSubs(ctx, subs)
+	if err != nil {
+		// The error policy F88 had to pick, and the pick is the read surface's own: the users
+		// list does not 500 because one bulk lookup failed — namespaces degrade to empty exactly
+		// as namespacesOf always degraded them, so one bad grant read cannot take the table down.
+		// What changed is the silence: the failure is logged now, so a transient store fault is
+		// visible instead of reading forever as "nothing granted".
+		logx.Named(r.deps.Logger, logx.LoggerAPI).Warn("bulk namespace grant read failed; the page's namespaces answer empty",
+			"error", err, "users", len(users))
+		grantsBySub = map[string][]store.NamespaceGrant{}
+	}
 	body := dto.UserListResponse{TotalCount: int64(total)}
 	for _, row := range users {
 		u := store.UserDTO(row)
 		if hasTokens {
 			u.TokenCount = countTokens(tokens, row.Username)
 		}
-		u.Namespaces = namespacesOf(r.deps.Store, ctx, row)
+		u.Namespaces = grantNames(grantsBySub[grantSubKey(row)])
 		body.Users = append(body.Users, u)
 	}
 	body.NextCursor = cursor(total, len(body.Users))
@@ -135,14 +155,24 @@ func grantSubKey(u store.User) string {
 	return u.ID
 }
 
-// namespacesOf is one row's grant set — what User.namespaces carries on the list, the per-row
-// twin of the field /api/v1/me answers from the subject. A failing read leaves it nil: the list
-// is a read surface, and one bad grant lookup must not take the whole table down.
+// namespacesOf is one row's grant set — the per-row twin of the field /api/v1/me answers from the
+// subject, used by the single-row reads (the role write's response). The users list does not go
+// through it: F88 moved that page onto Namespaces().ListForSubs, one bulk read for every row.
+// A failing read leaves it nil: the list is a read surface, and one bad grant lookup must not
+// take the whole table down.
 func namespacesOf(st store.Store, ctx context.Context, u store.User) []string {
 	grants, err := st.Namespaces().ListForSub(ctx, grantSubKey(u))
-	if err != nil || len(grants) == 0 {
-		// nil for "nothing granted", the same null handleMe answers from a subject whose
-		// Namespaces authenticate left nil — the two read surfaces share one empty shape.
+	if err != nil {
+		return nil
+	}
+	return grantNames(grants)
+}
+
+// grantNames projects a grant set onto the name list User.namespaces carries. An empty set is
+// nil — the same null handleMe answers from a subject whose Namespaces authenticate left nil, so
+// the two read surfaces share one empty shape.
+func grantNames(grants []store.NamespaceGrant) []string {
+	if len(grants) == 0 {
 		return nil
 	}
 	out := make([]string, len(grants))
@@ -256,9 +286,43 @@ func rowUserDTO(st store.Store, ctx context.Context, u store.User, tokens *auth.
 	return user
 }
 
+// pageSlice resolves the §1.4 limit/cursor pair for §9.2's two in-memory lists — the grant list
+// and the token list, both of which have declared Limit/Cursor in openapi.yaml since M8 without
+// applying them (F87). The cursor is the offset cursor() emits, the same encoding the store's
+// page() reads, so a client pages these routes the way it pages the store-backed ones.
+//
+// The default stays backward-compatible: a request with no ?limit= answers the full set with a
+// null nextCursor — exactly what both routes answered before F87, so no existing client changes
+// behaviour. ?limit= gets a page: limit()'s clamped size skipping offset rows, with nextCursor
+// pointing at the next page only while one remains (cursor() answers null when the page reaches
+// the end). A cursor past the end is an empty page, like the store's page() answers it; a cursor
+// that is not a non-negative integer is invalid_request, the caller's to fix.
+func pageSlice(req *http.Request, total int) (offset, n int, err error) {
+	if req.URL.Query().Get("limit") == "" {
+		return 0, total, nil
+	}
+	offset = 0
+	if c := req.URL.Query().Get("cursor"); c != "" {
+		v, cerr := strconv.Atoi(c)
+		if cerr != nil || v < 0 {
+			return 0, 0, fmt.Errorf("cursor %q is not a page offset", c)
+		}
+		offset = v
+	}
+	if offset > total {
+		offset = total
+	}
+	n = limit(req)
+	if offset+n > total {
+		n = total - offset
+	}
+	return offset, n, nil
+}
+
 // handleUserNamespaces is GET /api/v1/users/{id}/namespaces (api.md §9.2 / M8, admin): the user's
 // namespace grants, row by row — the same set User.namespaces carries on the list, projected with
-// the sub and the grant clock instead of as a bare name list.
+// the sub and the grant clock instead of as a bare name list. F87 gave it the limit/cursor
+// parameters the spec row has always declared, through the same pageSlice both §9.2 lists share.
 func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Store == nil {
 		notImplemented(w, req)
@@ -279,8 +343,14 @@ func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) 
 		WriteAuthError(w, req, err)
 		return
 	}
-	body := dto.NamespaceListResponse{TotalCount: int64(len(grants))}
-	for _, g := range grants {
+	total := len(grants)
+	offset, n, err := pageSlice(req, total)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	body := dto.NamespaceListResponse{TotalCount: int64(total)}
+	for _, g := range grants[offset : offset+n] {
 		body.Namespaces = append(body.Namespaces, dto.NamespaceGrant{
 			Namespace: g.Namespace,
 			Sub:       g.Sub,
@@ -288,6 +358,7 @@ func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) 
 			GrantedAt: rfc3339(g.GrantedAt),
 		})
 	}
+	body.NextCursor = cursor(total, offset+n)
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
@@ -467,7 +538,8 @@ func containsGrant(grants []store.NamespaceGrant, namespace string) bool {
 
 // handleUserTokensList is GET /api/v1/users/{id}/tokens (api.md §9.2, admin): the account's tokens —
 // ids, names, roles, expiry, last use. Never the values (§2.4: the raw value is stored hashed and
-// shown once, at creation).
+// shown once, at creation). F87 gave it the limit/cursor parameters the spec row has always
+// declared, through the same pageSlice the grant list shares.
 func (r *Router) handleUserTokensList(w http.ResponseWriter, req *http.Request) {
 	tokens, ok := r.tokenStore()
 	if !ok {
@@ -475,16 +547,25 @@ func (r *Router) handleUserTokensList(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	owner := pathParam(req, "id")
-	all := tokens.Tokens()
-
-	body := dto.TokenListResponse{}
-	for _, t := range all {
-		if t.Owner != owner || t.Revoked {
-			continue
+	// Filter first, page second: totalCount is the owner's whole set, the page a window of it —
+	// Tokens() answers sorted by id, so the window is stable across pages.
+	matched := make([]auth.TokenRecord, 0, len(tokens.Tokens()))
+	for _, t := range tokens.Tokens() {
+		if t.Owner == owner && !t.Revoked {
+			matched = append(matched, t)
 		}
+	}
+	total := len(matched)
+	offset, n, err := pageSlice(req, total)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	body := dto.TokenListResponse{TotalCount: int64(total)}
+	for _, t := range matched[offset : offset+n] {
 		body.Tokens = append(body.Tokens, apiTokenDTO(t))
 	}
-	body.TotalCount = int64(len(body.Tokens))
+	body.NextCursor = cursor(total, offset+n)
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
