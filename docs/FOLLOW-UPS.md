@@ -3559,7 +3559,11 @@ subject the cost is a permanently blocked pump goroutine, two `io.Pipe`s and a l
 > is the one to hold onto: this diff trades "the terminal never persisted" for "the terminal never
 > ends" — the same diff, wearing the same shape.
 
-**Status: Open** — give the hub a context it owns and reaps:
+**Status: Closed** — `ab1b153` on `wp-exec-reaper`, merged at HEAD. The hub mints a context it owns after the §14 slot is taken, `detach()` arms a countdown when the fan empties and `attach()` cancels it, and the reaper ends the session by `stream.Close()` outside the lock so the pump runs its ordinary end path and the slot returns. The idle window is five minutes, `wsLogsIdleAfter`'s value and mutability both deliberate. The guard that mattered was a fake, not a test: the old fake executor ignored context cancellation, which is exactly why nothing caught this — making its hold gate select on `ctx.Done()` turned the whole reconnect family into real guards for the first time. Two related items were fixed (`defer conn.Close()` in `handleWSExec` and `handleWSLive`) and one corrected: **this entry was wrong about `handleWSLogs`**, which already closes on every one of its return paths and was never sharing the shape. The residual is stated by the agent rather than buried — the reaper returns the manager's slot and goroutine, not the pod's memory; an idle-reaped tmux session keeps its shell until the pod dies, and killing it on reap would destroy a shell a user is merely not looking at.
+
+The original direction, retained:
+
+Give the hub a context it owns and reaps:
 
 1. `wsExecResolve` creates `ctx, cancel := context.WithCancel(context.Background())`, keeps `cancel`
    on the session, and passes `ctx` to `ExecStream` instead of `context.WithoutCancel(req.Context())`.
@@ -3748,6 +3752,52 @@ into the *test runner's* home directory — on every developer's box and on CI.
 **Status: Open** — the fake must pattern-match the lease-write command and capture the payload into
 its in-memory store instead of executing it. Roughly fifteen lines beside the existing
 `newSession`/`killSession` regexes at `:1191-1193`. Fold into whichever package builds the writer.
+
+---
+
+### F123 — the exec frame can arrive after the output frames: a pre-existing ordering race the reaper's merge surfaced
+
+`handleWSExec` attaches the socket at `internal/api/ws.go:457` and writes the `exec` frame — the one
+carrying `Pid`, which is what the page persists (F98) and what journey 19 asserts — at `:471`. Between
+those two lines the pump is already running and can write output frames to this socket. `wsConn`'s
+mutex serialises the *writes*, so frames never interleave corruptly, but nothing guarantees the exec
+frame is **first**.
+
+Observed as a flake on the merged tree, roughly one run in five under `-race`:
+
+```
+ws_test.go:813: frame is 2 (x\n), want a text frame
+```
+
+`TestWSExecCapturedArgv` reads the first frame expecting the `exec` JSON frame and sometimes gets the
+fixture's scripted output instead. `TestWSExecFailedSessionAuditsAnError` flaked in the same batch.
+Both fail at 0.00s — an assertion, not a timeout — and `-v` happens to mask it, because the extra
+output changes the interleaving.
+
+**This is pre-existing, not introduced by the reaper.** `git diff 4279715 a442354 -- internal/api/ws.go`
+shows the reaper added only the `reapedNow()` guard; the attach-before-write ordering is untouched.
+The agent reported `-race` clean on its branch, which is consistent with a ~1-in-5 flake and one run.
+
+Why it matters beyond the flake: the client reads `Pid` off the exec frame to persist the session
+identity, so a terminal that renders output before the client knows which session it is watching is
+the same shape as F98 — the page acting on an identity it has not been given yet. Journey 19 asserts
+pid equality across a reload and could flake for the same reason the Go test does.
+
+> **Pointed at by** the post-merge verification of `wp-exec-reaper`. `go test ./internal/api
+> -count=1 -race` exited 0, 1, 1 across three runs with no `DATA RACE` in any of them — so this is a
+> **flaky test over a real ordering gap**, not a data race. *Important* — a flake in the exec hub is
+> the suite teaching you to ignore red.
+
+**Status: Open** — the fix is probably one line moved, but verify the premise first: `ws.go:335`'s
+comment claims `kube.ExecStream` *owns the queue* until the exec is attached, and if that is true then
+writing the exec frame before `attach()` loses nothing and the ordering becomes guaranteed. If output
+is **not** queued until attach, moving the write would drop the first bytes and the fix is a channel
+or a handshake instead — so establish which before editing.
+
+Two things the fix must do beyond the move: make the Go test assert the ordering as a contract (the
+first frame is `exec`, always, for N runs) rather than reading whatever arrives; and check whether
+`Terminal.tsx` needs a guard for output-before-exec in case the fix lands on the channel side. Note
+`-v` masking the flake — do not use a verbose run as evidence that it is fixed; use `-count=10`.
 
 ---
 
