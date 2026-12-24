@@ -3080,7 +3080,10 @@ machine identity. And `types.ts:641` types `socket: string | null` while the DTO
 
 > **Pointed at by** the WP107 post-merge review, finding 11 of 11, *minor*.
 
-**Status: Open** — fix direction: the newline, `aria-label` with the machine id, and `socket?: string`.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F108 (the merge names it): the
+trailing newline is back in `Terminal.tsx`, every Tear down button carries `aria-label` naming its
+machine (grid and list, pinned in the page test), and `TerminalSession.socket` is `socket?: string`
+— the DTO's `*string` with `omitempty` makes the key absent, never null, and nothing reads it.
 
 ---
 

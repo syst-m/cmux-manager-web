@@ -175,7 +175,11 @@ describe('Machines', () => {
       // lingers after the StatefulSet is deleted.
       tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.sessionActionResult) }),
     );
-    click(m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement);
+    const trigger = m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement;
+    // F108: every Tear down button names its machine — they used to share one
+    // accessible name with no identity.
+    expect(trigger.getAttribute('aria-label')).toBe(`Tear down ${fx.SESSION}`);
+    click(trigger);
     const panel = m.container.querySelector('.teardown-panel') as HTMLElement;
     setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION);
     click(panel.querySelector('.btn-danger') as HTMLButtonElement);

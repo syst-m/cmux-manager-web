@@ -203,7 +203,12 @@ export function Machines() {
           {filtered.map((m) => (
             <div className="mcell" key={m.id}>
               <MachineCard m={m} />
-              <button className="btn btn-ghost btn-sm teardown-trigger" onClick={() => raiseTearDown(m.id)} style={{ marginTop: 'var(--s-2)' }}>
+              <button
+                className="btn btn-ghost btn-sm teardown-trigger"
+                onClick={() => raiseTearDown(m.id)}
+                style={{ marginTop: 'var(--s-2)' }}
+                aria-label={`Tear down ${m.id}`}
+              >
                 Tear down
               </button>
             </div>
@@ -245,7 +250,7 @@ export function Machines() {
                   <td className="num">{m.restarts}</td>
                   <td title={m.startedAt ?? undefined}>{relTime(m.startedAt)}</td>
                   <td>
-                    <button className="btn btn-ghost btn-sm teardown-trigger" onClick={() => raiseTearDown(m.id)}>
+                    <button className="btn btn-ghost btn-sm teardown-trigger" onClick={() => raiseTearDown(m.id)} aria-label={`Tear down ${m.id}`}>
                       Tear down
                     </button>
                   </td>
