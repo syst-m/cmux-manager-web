@@ -65,6 +65,30 @@ interface CapturedSocket {
   frames: string[];
   /** Bytes of PTY output the socket carried — the bridge's proof it is attached to a live shell. */
   bytes: number;
+  /**
+   * One entry per received frame, in arrival order, whatever its kind — the F123 ordering ledger.
+   * `frames` and `bytes` are aggregate views that cannot say which frame came first; this can:
+   * the hub's contract is that the first frame on every exec socket is the `exec` frame, never a
+   * PTY byte frame, and only an ordered log can grade that.
+   */
+  kinds: Array<'text' | 'binary'>;
+}
+
+/**
+ * F123's wire contract: the socket's first received frame is a text frame, and that frame is the
+ * `exec` frame. A terminal that renders bytes before the page knows which session it is watching
+ * is the defect this pins — the same shape as F98, seen from the server side.
+ */
+function expectExecFrameFirst(sock: CapturedSocket, what: string) {
+  expect(sock.kinds[0], `${what}: the first frame on the exec socket is text, not PTY bytes (F123)`).toBe('text');
+  let parsed: { v?: number; type?: string };
+  try {
+    parsed = JSON.parse(sock.frames[0]) as { v?: number; type?: string };
+  } catch {
+    parsed = {};
+  }
+  expect(parsed.v, `${what}: the first text frame is a v1 frame`).toBe(1);
+  expect(parsed.type, `${what}: the first frame is the exec frame (F123)`).toBe('exec');
 }
 
 /** The pid one captured socket's exec frame named — undefined until (or unless) one arrives. */
@@ -102,12 +126,17 @@ test.describe('19-terminal-persistence', () => {
     const sockets: CapturedSocket[] = [];
     page.on('websocket', (ws) => {
       if (!ws.url().includes('/ws/exec')) return;
-      const captured: CapturedSocket = { url: ws.url(), frames: [], bytes: 0 };
+      const captured: CapturedSocket = { url: ws.url(), frames: [], bytes: 0, kinds: [] };
       sockets.push(captured);
       ws.on('framereceived', (frame) => {
         const payload = frame.payload;
-        if (typeof payload === 'string') captured.frames.push(payload);
-        else captured.bytes += (payload as { byteLength?: number; length?: number }).byteLength ?? (payload as { length?: number }).length ?? 0;
+        if (typeof payload === 'string') {
+          captured.frames.push(payload);
+          captured.kinds.push('text');
+        } else {
+          captured.kinds.push('binary');
+          captured.bytes += (payload as { byteLength?: number; length?: number }).byteLength ?? (payload as { length?: number }).length ?? 0;
+        }
       });
     });
 
@@ -126,6 +155,9 @@ test.describe('19-terminal-persistence', () => {
     // The pid is the ts_ row the hub minted — the durable identity. A per-socket mint (the
     // exec_ ids pre-M10) would define a pid and fail the equality below; this pins the shape too.
     expect(pid, 'the pid is the hub-minted ts_ row id, not a per-socket mint').toMatch(/^ts_[0-9a-f]+$/);
+    // F123: the exec frame led the socket — the pump's bytes came after the identity, not before
+    // it. Graded off the ordered ledger, not off `frames`, which cannot say what came first.
+    expectExecFrameFirst(sockets[0], 'the first attach');
 
     // The exec frame alone proves the hub answered; the PTY bytes prove the BRIDGE carried one.
     // Without this the mutation that removes the bridge (a named 404 for pods/exec) fails ten
@@ -173,6 +205,9 @@ test.describe('19-terminal-persistence', () => {
     // this line — which is the whole point of reading it off the wire.
     const pidAfterReload = execPid(sockets[0]);
     expect(pidAfterReload, 'the session that came back is the session that was there').toBe(pid);
+    // F123 again, on the resumed socket: a rejoin is where the ordering gap was widest — the pump
+    // has been printing the whole time — so the reopened socket's first frame is the exec frame too.
+    expectExecFrameFirst(sockets[0], 'the resumed attach');
 
     // ——— and the output itself ————————————————————————————————————————————————————————————
     // The tmux history the bridge holds, redrawn into the fresh xterm by the reattach. This is the
