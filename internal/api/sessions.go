@@ -160,8 +160,9 @@ func (r *Router) handleSession(w http.ResponseWriter, req *http.Request) {
 // only surface allowed to say "not yours" (it can already enumerate the set), while a denial on a
 // {id} route would confirm the pod exists and leak which namespaces hold sessions.
 //
-// F109 added a fourth arm, and it answers with the *same* two outcomes as the first: a name that is
-// not a pod but is the StatefulSet that owns one resolves to that pod. The write half of this route
+// F109 added a fourth resolution step — not a third outcome — and it answers with the *same* two
+// errors the first one does: a name that is not a pod but is the StatefulSet that owns one resolves
+// to that pod. The write half of this route
 // family already takes the set's name — POST /api/v1/sessions/{id} provisions `cmux-wp108-1`, and
 // Kubernetes names the pod it materialises `cmux-wp108-1-0` — so before F109 the API accepted a
 // machine's name to create it and refused that same name to read it. The wizard's success path
