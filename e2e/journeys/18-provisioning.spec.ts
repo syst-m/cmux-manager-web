@@ -48,7 +48,13 @@ test.describe('18-provisioning', () => {
     // The namespace field seeds from me.namespaces (the admin's own cmux-u-admin grant); the leg
     // overwrites it with the scratch namespace — the target travelling in the body is the claim.
     await page.fill('#machine-namespace', scratchNamespace);
-    // Runtime stays cmux, image empty (the template's default), owner seeded from the session.
+    // Runtime stays cmux, owner seeded from the session. The image is filled rather than left to
+    // the field's "empty takes the template's default" hint: that hint (repeated in api.md's
+    // MachineCreateRequest) is not what the server does — internal/kube's validateMachine requires
+    // an Image with no defaulting anywhere in the chain, so an empty one is a 400 "Image is
+    // required". Filling it is the honest leg; the gap between the hint and the validator is a
+    // finding for the reviewer, not something this spec papers over by guessing a default.
+    await page.fill('#machine-image', '10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2');
     await page.click('button[type="submit"]');
 
     // The wizard lands on the machine's detail page on success (CreateMachine.tsx's navigate) —

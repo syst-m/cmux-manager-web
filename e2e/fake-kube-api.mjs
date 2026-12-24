@@ -900,18 +900,45 @@ function pbStatefulSetSpec(bytes) {
  * resource (lowercase); only statefulsets carries a spec the fake reads. A JSON body (a curl probe,
  * a future client that negotiates JSON) takes the same shape by parsing — the two encodings meet
  * at this one function, so the handlers below never know which arrived.
+ *
+ * The protobuf branch is not a bare object: apimachinery's serializer (k8s.io/apimachinery's
+ * runtime/serializer/protobuf, `protoEncodingPrefix`) frames every body as
+ *
+ *   6b 38 73 00  +  runtime.Unknown { TypeMeta = 1, Raw = 2 }
+ *
+ * — the four-byte magic followed by an envelope whose field 2 carries the actual object marshalled
+ * again. Read the wire without the unwrap and field 13/group trips the first byte (`6b` = field 13,
+ * wire type 3 — "protobuf wire type 3 is not handled" is that byte, not a corrupt body), and with
+ * the unwrap the object hides one level down. A body without the magic (older serializer, hand-made
+ * probe) is read as the bare object, so both forms decode here.
  */
+const PB_MAGIC = Buffer.from([0x6b, 0x38, 0x73, 0x00]);
+
+function pbObject(resource, buf) {
+  const out = {};
+  for (const f of pbFields(buf)) {
+    if (f.field === 1 && f.wire === 2) out.metadata = pbMeta(f.bytes);
+    else if (f.field === 2 && f.wire === 2 && resource === 'statefulsets') out.spec = pbStatefulSetSpec(f.bytes);
+  }
+  return out;
+}
+
 function pbDecode(resource, raw, contentType) {
   if (!contentType.includes('protobuf')) {
     const body = JSON.parse(raw.toString('utf8'));
     return { metadata: body?.metadata ?? {}, spec: body?.spec };
   }
-  const out = {};
-  for (const f of pbFields(raw)) {
-    if (f.field === 1 && f.wire === 2) out.metadata = pbMeta(f.bytes);
-    else if (f.field === 2 && f.wire === 2 && resource === 'statefulsets') out.spec = pbStatefulSetSpec(f.bytes);
+  if (!raw.subarray(0, 4).equals(PB_MAGIC)) return pbObject(resource, raw);
+  // The Unknown envelope: TypeMeta (field 1) names the type — already in the URL — and Raw (field 2)
+  // is the object itself. A body carrying neither is an empty object, not an error.
+  let object = null;
+  for (const f of pbFields(raw.subarray(4))) {
+    if (f.field === 2 && f.wire === 2) {
+      object = f.bytes;
+      break;
+    }
   }
-  return out;
+  return object ? pbObject(resource, object) : { metadata: {} };
 }
 
 // ——— the write handlers (WP108) ——————————————————————————————————————————————————————
@@ -931,7 +958,7 @@ async function handleCreate(req, res, group, resource, ns, _unused) {
   try {
     decoded = pbDecode(resource, raw, req.headers['content-type'] ?? '');
   } catch (err) {
-    process.stderr.write(`fake-kube-api: create body unparsable (${req.headers['content-type'] ?? '?'}): ${err} — hex: ${raw.subarray(0, 96).toString('hex')}\n`);
+    process.stderr.write(`fake-kube-api: create body unparsable (${req.headers['content-type'] ?? '?'}): ${err}\n`);
     return json(res, 400, statusBody(400, 'BadRequest', 'a create body must be one decodable object'));
   }
   const meta = decoded.metadata ?? {};
@@ -968,13 +995,13 @@ async function handleCreate(req, res, group, resource, ns, _unused) {
   // The StatefulSet controller's half: the pods. Emitted after the StatefulSet itself so a watcher
   // that sees one sees the other in the same order the API server would deliver them.
   if (resource === 'statefulsets') {
-    for (const pod of synthesizePods(body)) {
+    for (const pod of synthesizePods(object)) {
       store.set(storeKey('pods', ns, pod.metadata.name), pod);
       emit('pods', ns, 'ADDED', pod);
       process.stderr.write(`fake-kube-api: synthesized pod ${ns}/${pod.metadata.name} (statefulset ${name})\n`);
     }
   }
-  return json(res, 201, body);
+  return json(res, 201, object);
 }
 
 /** PUT on an object: replace it, emit MODIFIED. ResourceVersion is carried, not enforced. */

@@ -220,7 +220,17 @@ func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
 	if !r.writeGate(w, req, plan, true) {
 		return
 	}
-	if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, pod.Name); err != nil {
+	// The StatefulSet's name is not the session's name. {id} addresses the POD (a machine is a
+	// pod, the list is pods), and a StatefulSet's pod is always <sts>-<ordinal> — so handing
+	// DestroyMachine pod.Name asked it to delete a StatefulSet named cmux-dev-0 when the set is
+	// cmux-dev: a NotFound every delete tolerates, a 204 that tore nothing down. ownerStatefulSet
+	// is the resolver the drift route already uses (controller ownerReference, then the stripped
+	// ordinal); a bare pod with no owner IS its own machine, and keeps pod.Name.
+	owner := ownerStatefulSet(pod)
+	if owner == "" {
+		owner = pod.Name
+	}
+	if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, owner); err != nil {
 		WriteAuthError(w, req, err)
 		return
 	}
