@@ -1057,12 +1057,24 @@ function handleDelete(res, resource, ns, name) {
     const owner = (existing.metadata?.ownerReferences ?? []).find((o) => o.kind === 'StatefulSet');
     const sts = owner && store.get(storeKey('statefulsets', ns, owner.name));
     if (sts) {
-      const pod = synthesizePods(sts).find((p) => p.metadata.name === name);
-      if (pod) {
-        store.set(storeKey('pods', ns, name), pod);
-        emit('pods', ns, 'ADDED', pod);
-        process.stderr.write(`fake-kube-api: recreated pod ${ns}/${name} (statefulset ${owner.name})\n`);
-      }
+      // The recreated pod is the deleted one's own shape, not a re-synthesis: the fixture's sets
+      // carry one replica but hold pods at higher ordinals (cmux-api-2 under a replicas-1
+      // cmux-api), so synthesizing from the template would name cmux-api-0 and leave the deleted
+      // name gone — the exact failure this branch exists to prevent. A real controller recreates
+      // the SAME name; so does this, with a fresh uid and a Running status.
+      const pod = {
+        ...existing,
+        metadata: {
+          ...existing.metadata,
+          uid: randomUUID(),
+          resourceVersion: '2',
+          creationTimestamp: new Date().toISOString(),
+        },
+        status: { ...(existing.status ?? {}), phase: 'Running' },
+      };
+      store.set(storeKey('pods', ns, name), pod);
+      emit('pods', ns, 'ADDED', pod);
+      process.stderr.write(`fake-kube-api: recreated pod ${ns}/${name} (statefulset ${owner.name})\n`);
     }
   }
   return json(res, 200, statusBody(200, 'Success', `${resource} "${name}" deleted`));
