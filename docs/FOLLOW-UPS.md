@@ -2862,6 +2862,177 @@ of the process. The load-bearing half is the grammar.
 
 ---
 
+### F98 — the page's resume token names a row the hub never minted, so the resume protocol still never engages
+
+Two independent minters write `ts_` rows for one attach. `POST /api/v1/terminals`
+(`internal/api/terminals.go:77`) mints row **A** and the SPA persists **A** in `sessionStorage`
+(`web/src/pages/TerminalPage.tsx:65-75`). The first `/ws/exec` attach has `wsExecResolve`
+(`internal/api/exechub.go:310-325`) mint row **B** — `sess.id = store.NewID("ts")`, `byToken[B]` —
+and the exec frame's `pid` is **B**. Nothing links A to B: `wsExecResolve` never looks up an
+existing row, and the page's only handle is the one the hub doesn't know.
+
+F97 fixed the grammar; this is the identity. Post-F97 the reload dials `?resume=A`, the grammar
+admits it, `byToken` misses, and the socket falls to the `(subject, machine)` key-join — the same
+fallback, one branch later. M10's headline ("persists across a reload via the resume token") still
+runs on the fallback, and row **A is a phantom that nothing ever deletes**: no `deleteTerminal`
+consumer exists in the SPA, and `terminals.go`'s own docblock forbids exactly this — *"a row
+without a session and a session without a row are both lies."* Every machine the user opens a
+terminal on accumulates one permanent lie, plus one hub row per shell exit.
+
+> **Pointed at by** the WP107 post-merge review, finding 1 of 11, *major* — confirmed against
+> `terminals.go:77-101`, `exechub.go:283-345`, and the absence of any `TerminalSessions().Get` in
+> `exechub.go`.
+
+**Status: Open** — fix direction: the hub is the sole minter of session identity. The SPA stops
+POSTing a row before the first dial; `Terminal` already receives the exec frame's `pid`, and the
+page persists that. `POST /terminals` stays as API surface. The fix branch closes this entry.
+
+---
+
+### F99 — Terminal's reconnect is close-code-blind: permanent failures retry every 3s forever
+
+`web/src/components/Terminal.tsx:137-151` re-dials on **every** close code except the local `ended`
+flag. The hub closes with 4401 (no subject), 4403 (exec denied), 4409 (the §14 session cap), 1000
+after an `exec_failed` frame, and 1006 when `GetPod` 404s *before the upgrade* — every one of them
+permanent from the client's side, and every one retried into the ground. There is no `onerror`
+handler. A member without the exec role gets "reconnecting in 3s" against a permanent 4403,
+overnight. The model file the diff cites does it right: `state/live.ts:126` — `if (ev.code === 4403)
+return;`.
+
+> **Pointed at by** the WP107 post-merge review, finding 2 of 11, *major*.
+
+**Status: Open** — fix direction: stop retrying on 4401/4403/4409 and print the reason; add
+`onerror`; a 1006 with no prior successful open is a machine that is gone, and should say so.
+
+---
+
+### F100 — the tear-down removes the store row on any non-throwing outcome, including an unconfirmed plan
+
+`web/src/pages/Machines.tsx:71-90` discards the confirm leg's result: if the replay ever answers
+`DryRunResponse` instead of executing (a proxy stripping `?confirm`, a server ignoring it), no
+exception is thrown, the machine is still running, and the UI has removed the row and toasted
+"Tore down". The grant panel's `runWrite` keeps the final result and toasts `(dry run)` when the
+action never executed; this doesn't. No resync either — a machine gone but still listed, and a
+second click answers `not_found`.
+
+> **Pointed at by** the WP107 post-merge review, finding 3 of 11, *major*.
+
+**Status: Open** — fix direction: keep the second leg's result; remove the row only when the action
+executed; resync after, as the grant panel does.
+
+---
+
+### F101 — a torn-down machine comes back: the live stream re-snapshots through the Terminating window
+
+`live.ts:146` and `live.ts:91` replace `machinesStore.items` wholesale, and `DestroyMachine`
+deletes the StatefulSet while the pod lingers in `Terminating` for seconds to minutes. Tear down →
+a `listSessions` in that window → the terminating pod is back in the list → the machine returns, the
+toast is gone, and "Tear down" is clickable for a second 204. The comment at `Machines.tsx:79-81`
+claiming the live stream won't re-snapshot is false.
+
+> **Pointed at by** the WP107 post-merge review, finding 4 of 11, *moderate*.
+
+**Status: Open** — fix direction: refetch-and-trust like the grant panel, or filter torn-down ids
+locally until the server's delete delta arrives.
+
+---
+
+### F102 — in-place navigation dials machine A's token against machine B, and the hub never checks the machine
+
+The page does not remount when only `:name` changes; `token` is seeded once and React runs the
+child's effect before the parent's, so one commit produces `/ws/exec?session=B&resume=<A's ts_>`.
+And `wsExecResolve` checks `s.owner.ID == sub.ID` but **never that the session's machine matches
+the requested pod** (`exechub.go:286-291`), so the token resolves to machine A's session: the socket
+attaches to the wrong machine's tmux, prints "rejoined · session <A>" on B's page, and the audit row
+carries A's pid under B's attach. Same subject, so not privilege — but a wrong-terminal attach and a
+wrong audit row.
+
+> **Pointed at by** the WP107 post-merge review, finding 5 of 11, *moderate*.
+
+**Status: Open** — fix direction: `<Terminal key={name}/>` so a machine change remounts (with
+`onTokenRejected` in a `useCallback` keyed on `name`), and the hub's byToken branch requires the
+session's key to match the requested machine.
+
+---
+
+### F103 — the wizard's 403 and 409 render a single bare word
+
+`CreateMachine.tsx:74-77` collapses the error to `errorName(e)`, which drops the server's message:
+the user sees literally "forbidden" or "conflict" with no way to tell which namespace or which name.
+The grant panel hands the whole `ApiError` to `ErrorPanel`. The name is also never validated
+client-side, so a space or uppercase gets `validation_failed` rendered as the bare string.
+
+> **Pointed at by** the WP107 post-merge review, finding 6 of 11, *moderate*.
+
+**Status: Open** — fix direction: keep the `ApiError`, render `e.message` beside the code, link 409
+to the existing machine's detail, and validate the name client-side.
+
+---
+
+### F104 — the test comment claims a read-only exec gate exists; it does not
+
+`Terminal.test.tsx:20-22` was rewritten to say the gate "lives in TerminalPage's wrapper as of M10".
+It does not: `TerminalPage.tsx:109` renders `<Terminal>` unconditionally and never reads `me.role`.
+The "locked arm" is the test file's own wrapper stub. A comment asserting a fix that wasn't made is
+how the next wave concludes it's covered.
+
+> **Pointed at by** the WP107 post-merge review, finding 7 of 11, *moderate*.
+
+**Status: Open** — fix direction: land the gate or restore the honest comment; the fix branch must
+not leave the false claim standing either way.
+
+---
+
+### F105 — `/machines/new` is a reserved segment nothing enforces
+
+`routes.ts` and the route ranking handle it correctly, but the reservation is asserted in a comment
+and enforced nowhere: `provision.go:100` validates only `dnsNameish`, which accepts `new`, and a
+machine named `new` has its detail page permanently shadowed by the wizard.
+
+> **Pointed at by** the WP107 post-merge review, finding 8 of 11, *minor*.
+
+**Status: Open** — fix direction: reject reserved segments in the wizard's client-side check and in
+`handleSessionCreate`.
+
+---
+
+### F106 — the resolve `.find` over a default-50 page mints a new phantom row per reload
+
+`api.listTerminals()` is called with no limit and no cursor follow (`TerminalPage.tsx:65`,
+`response.go:37`'s `defaultLimit = 50`). Past 50 rows — which F98 guarantees grow forever — the
+`.find` can miss the machine's row and the page POSTs another, pushing the total further past the
+boundary.
+
+> **Pointed at by** the WP107 post-merge review, finding 9 of 11, *minor*.
+
+**Status: Open** — fix direction: follow `nextCursor`, or filter server-side by machine.
+
+---
+
+### F107 — "rejoined" never appears after a reload, contradicting the file's own stated intent
+
+`Terminal.tsx`'s `seen` is initialised inside the effect, and a reload is a fresh mount, so the first
+frame always prints "attached" — while the header states the label exists so "a user sees continuity
+after a reload". The pid carries the continuity correctly; the word contradicts the comment.
+
+> **Pointed at by** the WP107 post-merge review, finding 10 of 11, *minor*.
+
+**Status: Open** — fix direction: seed `seen` from the resume token, or drop the claim.
+
+---
+
+### F108 — three small lies: a missing newline, an unlabelled button, and a nullable that is never null
+
+`Terminal.tsx` lost its trailing newline. Every "Tear down" button shares one accessible name with no
+machine identity. And `types.ts:641` types `socket: string | null` while the DTO's `*string` with
+`omitempty` makes the key **absent** (`undefined`), never `null` — a lie in the type, unread today.
+
+> **Pointed at by** the WP107 post-merge review, finding 11 of 11, *minor*.
+
+**Status: Open** — fix direction: the newline, `aria-label` with the machine id, and `socket?: string`.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
