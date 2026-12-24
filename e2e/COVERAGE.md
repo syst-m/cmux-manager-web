@@ -59,8 +59,8 @@ Vitest coverage means a sibling `*.test.tsx` names the component. Status: **e2e*
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Environment” |
 | FilesTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Files added here land in the configmap mounted into every machine.” |
 | KeysTab | `web/src/pages/ConfigAndKeys.tsx` | both | e2e+vitest | `07-config-keys.spec.ts` — “Machine SSH keys” |
-| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. cmux-sam-1” |
-| CreateMachine | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. cmux-sam-1” |
+| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. 10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2” |
+| CreateMachine | `web/src/pages/CreateMachine.tsx` | both | e2e+vitest | `18-provisioning.spec.ts` — “e.g. 10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2” |
 | Login | `web/src/pages/Login.tsx` | both | e2e+vitest | `14-login-form.spec.ts` — .login-card; `15-logout.spec.ts` — .login-card; `16-oidc-login.spec.ts` — “cmxweb”; `17-tenancy.spec.ts` — “cmxweb” |
 | Logs | `web/src/pages/Logs.tsx` | both | e2e+vitest | `05-logs.spec.ts` — “Container” |
 | MachineDetail | `web/src/pages/MachineDetail.tsx` | both | e2e+vitest | `04-machine-detail.spec.ts` — .access-row; `13-confirm-dialog.spec.ts` — “Lifecycle” |
