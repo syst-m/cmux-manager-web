@@ -83,6 +83,15 @@ type wsExecScript struct {
 	output string
 	err    error
 	hold   chan struct{}
+	// block is a second gate, for the one ordering the single hold cannot stage: output that must
+	// flow while a socket is still attaching, without the session ending underneath it. The stream
+	// writes its output, then waits here — the session stays joinable, the pump stays parked on
+	// Stdout — until the gate opens (or the stream's context dies, which is how a test that bails
+	// mid-round unwinds). Without it, releasing the hold mid-dial lets the script finish, the pump
+	// end, and the hub drop the session before a joiner's handler has resolved — and the joiner
+	// mints a fresh session, which is correct behaviour for a dead session and a false alarm in a
+	// test that meant to rejoin a live one.
+	block chan struct{}
 }
 
 func newWSFixture(t *testing.T, objects ...runtime.Object) *wsFixture {
@@ -507,6 +516,13 @@ func (f *fakeExecutor) StreamWithContext(ctx context.Context, options remotecomm
 	if options.Stdout != nil && f.script.output != "" {
 		_, _ = io.WriteString(options.Stdout, f.script.output)
 	}
+	if f.script.block != nil {
+		select {
+		case <-f.script.block:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return f.script.err
 }
 
@@ -824,6 +840,111 @@ func TestWSExecCapturedArgv(t *testing.T) {
 	}
 	if !strings.Contains(argv, "-L cmux-tester") {
 		t.Errorf("argv = %q, want the tmux socket named for the appuser (cmux-tester)", argv)
+	}
+}
+
+// wsAwaitHubEmpty waits the package-global exec hub down to no sessions. The §14 cap counts
+// sessions per subject, so a hammer test that mints a session per round has to let the previous
+// round's session end — and its slot come back — before the next round may dial.
+func wsAwaitHubEmpty(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(wsExecHub.snapshot()) > 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	if n := len(wsExecHub.snapshot()); n > 0 {
+		t.Fatalf("%d exec sessions still in the hub between rounds — §14's cap would 4409 the next dial", n)
+	}
+}
+
+// TestWSExecFirstFrameIsExecEveryTime is F123's contract on the wire: the first frame on a fresh
+// exec socket is the `exec` frame, always — for N rounds, not once. A single green read proves
+// nothing against a race the tree flakes at roughly one run in five; the hammer is the assertion.
+//
+// The script has no hold on purpose: the output is on the pipe the instant the stream opens, which
+// is what puts the pump's first fanOut inside the attach→exec window this test pins shut. What the
+// test asserts is only the ordering — the frames after the exec frame are the output and the exit
+// of a session whose pump beat the handler is a pre-attach fan-out the gate never saw a seat for,
+// not an ordering violation (the unit-level leg, TestExecSeatHoldsOutputUntilExecFrame, is what
+// pins the gate's buffer-rather-than-drop half deterministically).
+func TestWSExecFirstFrameIsExecEveryTime(t *testing.T) {
+	const rounds = 60
+	for i := range rounds {
+		pod := fmt.Sprintf("sess-order-%d", i)
+		fixture := newWSFixtureWith(t, wsExecScript{output: "x\r\n"}, auth.RoleMember, wsPod(pod))
+		conn := fixture.socket(t, "/api/v1/ws/exec?session="+pod, fixture.router.handleWSExec)
+
+		// wsReadJSON fatals on a binary first frame — the exact failure F123 was filed with
+		// ("frame is 2 (x\n), want a text frame") — and the type check catches an exec frame
+		// that decoded but named another frame.
+		var attached dto.WsExecFrame
+		wsReadJSON(t, conn, &attached)
+		if attached.Type != "exec" || !strings.HasPrefix(attached.Pid, "ts_") {
+			t.Fatalf("round %d: first frame = %+v, want the exec frame carrying a ts_ pid", i, attached)
+		}
+
+		if err := conn.Close(); err != nil {
+			t.Fatalf("round %d: close the socket: %v", i, err)
+		}
+		wsAwaitHubEmpty(t)
+	}
+}
+
+// TestWSExecRejoinedFirstFrameIsExecEveryTime is the same contract for a socket that joins a
+// session already running: the joiner's pump has been fanning to the first viewer the whole time,
+// and the moment the shell prints must not be able to put a binary frame on the joiner's socket
+// before its own exec frame. The two gates stage the race: the hold releases the instant the
+// joiner has dialled, so the output is in flight exactly while the joiner's handler walks from
+// attach to the exec write, and the block gate then holds the session open — the stream cannot
+// finish, the pump cannot end, and the joiner resolves against a session that is still alive
+// (without it, the script finishing under a slow resolve drops the session from the hub and the
+// joiner mints a fresh one — correct for a dead session, a false alarm here).
+func TestWSExecRejoinedFirstFrameIsExecEveryTime(t *testing.T) {
+	const rounds = 30
+	for i := range rounds {
+		pod := fmt.Sprintf("sess-rejoin-%d", i)
+		hold := make(chan struct{})
+		block := make(chan struct{})
+		// A round that bails mid-flight still has to unwind: the fixture's cleanup closes the
+		// stream, and the block's ctx select is what lets it. The Once keeps the double close
+		// (here, then cleanup) harmless.
+		var unblock sync.Once
+		unblockFn := func() { unblock.Do(func() { close(block) }) }
+		t.Cleanup(unblockFn)
+
+		fixture := newWSFixtureWith(t, wsExecScript{output: "raced\r\n", hold: hold, block: block},
+			auth.RoleMember, wsPod(pod))
+		path := "/api/v1/ws/exec?session=" + pod
+
+		first := fixture.socket(t, path, fixture.router.handleWSExec)
+		var firstFrame dto.WsExecFrame
+		wsReadJSON(t, first, &firstFrame)
+
+		// The joiner dials, and the shell prints the moment it does — mid-attach-window by design.
+		second := fixture.socket(t, path, fixture.router.handleWSExec)
+		fixture.releaseScript()
+
+		var secondFrame dto.WsExecFrame
+		wsReadJSON(t, second, &secondFrame)
+		if secondFrame.Type != "exec" || secondFrame.Pid != firstFrame.Pid {
+			t.Fatalf("round %d: joiner's first frame = %+v, want the exec frame for the same session %q",
+				i, secondFrame, firstFrame.Pid)
+		}
+
+		// The held output still reaches the joiner, behind the exec frame — the gate buffers.
+		messageType, body := wsRead(t, second)
+		if messageType != websocket.BinaryMessage || string(body) != "raced\r\n" {
+			t.Fatalf("round %d: joiner's frame after exec = (%d, %q), want the session's output", i, messageType, body)
+		}
+
+		unblockFn()
+		if err := first.Close(); err != nil {
+			t.Fatalf("round %d: close the first socket: %v", i, err)
+		}
+		if err := second.Close(); err != nil {
+			t.Fatalf("round %d: close the joiner: %v", i, err)
+		}
+		wsAwaitHubEmpty(t)
 	}
 }
 

@@ -109,11 +109,93 @@ type execSession struct {
 	ready chan struct{}
 }
 
-// execAttachment is one socket's seat in the fan: the conn, plus the container the socket resolved —
-// the value the detach row's target names.
+// execAttachment is one socket's seat in the fan: the conn, the container the socket resolved — the
+// value the detach row's target names — and F123's ordering gate.
+//
+// The gate exists because nothing else orders the frames on a fresh socket. The pump starts at
+// adopt, and the handler writes the `exec` frame — the one carrying the pid the client persists
+// (F98) — a few lines later; in between, fanOut and the pump's end path can already write output
+// and exit frames to this same socket. wsConn's mutex serialises the writes so frames never
+// interleave corruptly, but it cannot say which frame was *first*, and a terminal that renders
+// bytes before it knows which session it is watching is the F123 defect.
+//
+// The seat therefore starts unprimed, and every session-side frame for it — the pump's output, the
+// exit frame, the closing close — is queued until the handler has written the exec frame and
+// primed the seat, at which point the queue drains in order. Queuing rather than merely moving
+// the exec write earlier is the load-bearing choice: output is not held anywhere before attach
+// (kube.ExecStream's "queue" is the resize queue; Stdout is an unbuffered pipe the pump drains
+// as bytes arrive, and fanOut writes only to seats already in the list), so the one-line move
+// would trade a frame-ordering flake for silently dropped first bytes — the same bytes the pump
+// has already read off the pipe by the time the seat joins the fan.
 type execAttachment struct {
 	conn      *wsConn
 	container string
+
+	// mu guards the primed flag and the queue below. It is never held while taking the session's
+	// mu (the fan clones the seat list under s.mu and delivers outside it, hub-first) and never
+	// held across a conn write except in prime, where holding it is what orders a late direct
+	// write behind the queue it raced.
+	primed  bool
+	pending []func() error
+	mu      sync.Mutex
+}
+
+// deliverBinary writes one chunk of terminal bytes to the socket, or — before the seat's exec
+// frame is out — queues it behind the frames the session has already produced for this socket.
+// The pump's buffer is reused across reads, so the queued copy is made here, not by the caller.
+// The returned error is the write's own; a queued frame reports nil and surfaces its error at
+// prime. Callers unseat the socket on a failed write, the rule fanOut always had.
+func (a *execAttachment) deliverBinary(data []byte) error {
+	a.mu.Lock()
+	if a.primed {
+		a.mu.Unlock()
+		return a.conn.write(websocket.BinaryMessage, data)
+	}
+	chunk := make([]byte, len(data))
+	copy(chunk, data)
+	a.pending = append(a.pending, func() error { return a.conn.write(websocket.BinaryMessage, chunk) })
+	a.mu.Unlock()
+	return nil
+}
+
+// deliver queues or writes one freshly-allocated session-side frame (the exit frame, the close):
+// same rule as deliverBinary, for callers whose data is not a reused buffer.
+func (a *execAttachment) deliver(fn func() error) error {
+	a.mu.Lock()
+	if a.primed {
+		a.mu.Unlock()
+		return fn()
+	}
+	a.pending = append(a.pending, fn)
+	a.mu.Unlock()
+	return nil
+}
+
+// prime opens the gate: the seat's exec frame is on the wire, so everything the session queued
+// for this socket drains in the order it was produced, and later frames write straight through.
+// The drain runs under the mutex so a fanOut that arrives mid-drain cannot slip its write ahead
+// of the queue it raced. The returned error is the first queued write's failure — a socket that
+// failed a queued write is a gone socket, unseated the way fanOut's failures are.
+func (a *execAttachment) prime() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.primed = true
+	var firstErr error
+	for _, fn := range a.pending {
+		if err := fn(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	a.pending = nil
+	return firstErr
+}
+
+// held reports how many frames the closed gate is holding — the observable the unit test reads to
+// say the gate held rather than wrote. Tests only; nothing in the server calls it.
+func (a *execAttachment) held() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return len(a.pending)
 }
 
 // attach seats one socket in the fan. Idempotent in effect: the end path drains the list, so an
@@ -228,13 +310,15 @@ func (s *execSession) openError() error {
 
 // fanOut writes one chunk of terminal bytes to every attached socket. A write failure means that
 // socket is gone (a closed tab stops reading); it is unseated here and its handler reports the
-// detach when its own read loop ends.
+// detach when its own read loop ends. A seat whose exec frame has not gone out yet does not fail
+// and does not lose the bytes: the chunk queues behind its gate (F123), and its error, if any,
+// surfaces when the gate opens.
 func (s *execSession) fanOut(data []byte) {
 	s.mu.Lock()
 	attached := slices.Clone(s.attached)
 	s.mu.Unlock()
 	for _, a := range attached {
-		if err := a.conn.write(websocket.BinaryMessage, data); err != nil {
+		if err := a.deliverBinary(data); err != nil {
 			s.detach(a.conn)
 		}
 	}
@@ -338,14 +422,24 @@ func (s *execSession) pump(r *Router) {
 		s.cancel()
 	}
 
+	// The end frames go through each seat's gate like any other session-side frame (F123): a shell
+	// that ends while its creator's handler has not yet written the exec frame must not deliver an
+	// exit frame — or a close — ahead of it. A seat that never primes is a seat whose handler is
+	// already reporting its own end (the reaped reconnect path closes the socket itself), and the
+	// queued frames die with it.
 	code, known := kube.ExecExitCode(streamErr)
 	for _, a := range attached {
 		if known {
-			_ = a.conn.writeJSON(dto.WsExitFrame{
-				WsFrame: wsEnvelope("exit"), Type: "exit", ExitCode: code,
+			_ = a.deliver(func() error {
+				return a.conn.writeJSON(dto.WsExitFrame{
+					WsFrame: wsEnvelope("exit"), Type: "exit", ExitCode: code,
+				})
 			})
 		}
-		a.conn.closeCode(wsCloseNormal, "exec session ended")
+		_ = a.deliver(func() error {
+			a.conn.closeCode(wsCloseNormal, "exec session ended")
+			return nil
+		})
 	}
 }
 
