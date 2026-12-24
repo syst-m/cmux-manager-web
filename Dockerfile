@@ -8,12 +8,14 @@
 # machine, and it is why the cluster's kaniko path (§9) can build amd64 on an x86_64 node
 # without a second builder: the cross-compile is the normal path here, not the fallback.
 #
-# Digest status — TODO(M2): all three digests below are the ones pgsql-insights pins today.
-# The golang and distroless images are the same images and the frontend is the same frontend,
-# so they are a valid starting point, but each must be re-resolved against this repo's build
-# date at M2 and then handed to Renovate (.github/renovate.json, pinDigests: true).
-# They are OCI *index* digests: each covers linux/amd64 and linux/arm64. A per-platform
-# digest would resolve on one target and 404 on the other.
+# Digest status — pinned; Renovate owns the refreshes. All three digests below are OCI *index*
+# digests: each covers linux/amd64 and linux/arm64, so a per-platform digest would resolve on
+# one target and 404 on the other. .github/renovate.json sets pinDigests: true and its
+# dockerfile manager matches ^Dockerfile$ (plus a regex manager for the deploy/ manifests), so
+# digest refreshes arrive as scheduled PRs and CI re-runs the whole gate set on each. The golang
+# build stage floats within 1.x by rule — a 2.x bump is a Go toolchain decision, not a digest
+# refresh. This was originally a TODO(M2) to "re-resolve at M2 and then hand to Renovate"; M2
+# closed and the hand-off is the renovate.json above, so the marker is resolved.
 #
 #   syntax frontend   1.7                       shared with pgsql-insights
 #   build stage       golang:1.27-alpine        shared — same Go 1.27 pin

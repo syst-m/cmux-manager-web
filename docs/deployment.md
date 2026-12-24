@@ -163,12 +163,14 @@ loop.
 # machine, and it is why the cluster's kaniko path (§9) can build amd64 on an x86_64 node
 # without a second builder: the cross-compile is the normal path here, not the fallback.
 #
-# Digest status — TODO(M2): all three digests below are the ones pgsql-insights pins today.
-# The golang and distroless images are the same images and the frontend is the same frontend,
-# so they are a valid starting point, but each must be re-resolved against this repo's build
-# date at M2 and then handed to Renovate (.github/renovate.json, pinDigests: true).
-# They are OCI *index* digests: each covers linux/amd64 and linux/arm64. A per-platform
-# digest would resolve on one target and 404 on the other.
+# Digest status — pinned; Renovate owns the refreshes. All three digests below are OCI *index*
+# digests: each covers linux/amd64 and linux/arm64, so a per-platform digest would resolve on
+# one target and 404 on the other. .github/renovate.json sets pinDigests: true and its
+# dockerfile manager matches ^Dockerfile$ (plus a regex manager for the deploy/ manifests), so
+# digest refreshes arrive as scheduled PRs and CI re-runs the whole gate set on each. The golang
+# build stage floats within 1.x by rule — a 2.x bump is a Go toolchain decision, not a digest
+# refresh. This was originally a TODO(M2) to "re-resolve at M2 and then hand to Renovate"; M2
+# closed and the hand-off is the renovate.json above, so the marker is resolved.
 #
 #   syntax frontend   1.7                       shared with pgsql-insights
 #   build stage       golang:1.27-alpine        shared — same Go 1.27 pin
@@ -2238,9 +2240,9 @@ someone removes the sandbox by accident. The policy is right and the UI is the g
 
 | Item | State |
 |---|---|
-| Pin the three Dockerfile digests against this repo's build date | TODO(M2); Renovate owns it after |
-| `CMXW_LB_IP` for the Certificate's `ipAddresses` SAN | Unknown until the Service exists; filled from the prior release's `kubectl get svc` (§10.3) |
-| `freeidp-ca` ConfigMap — seed from the freeidp repo root or from a Secret | Seeding path undecided; content is fixed |
+| Pin the three Dockerfile digests against this repo's build date | **Resolved** — pinned as OCI index digests; `.github/renovate.json` (`pinDigests: true`, dockerfile + regex managers) owns the refreshes on a weekly schedule, CI re-runs the gate set per PR. The `TODO(M2)` marker is cleared. |
+| `CMXW_LB_IP` for the Certificate's `ipAddresses` SAN | **Resolved** — the Service exists; the MetalLB-assigned address is `10.10.111.144` (`Makefile`'s `CMXW_LB_IP`, confirmed against the live `kubectl get svc`). |
+| `freeidp-ca` ConfigMap — seed from the freeidp repo root or from a Secret | **Resolved** — the repo renders the `freeidp-ca` ConfigMap from `deploy/freeidp-ca.pem` into `deploy/plain-yaml/10-config.yaml` (`make render`), mounted at `/etc/cmxweb/freeidp`; it is deliberately not folded into the auth Secret (public material). |
 | Resource requests/limits in §6.4 | `(recommended)` — tune from measured `container_memory_working_set_bytes` after the first heavy log tail |
 | `chart/` + `index.yaml` GitHub-Pages packaging | Deferred; the sibling repo's path, worth it only when profiles exist |
 | Rev-proxy / real ingress hostname as the v2 exposure | Recorded in §7.3, not built |
