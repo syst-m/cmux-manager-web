@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -284,9 +286,43 @@ func rowUserDTO(st store.Store, ctx context.Context, u store.User, tokens *auth.
 	return user
 }
 
+// pageSlice resolves the §1.4 limit/cursor pair for §9.2's two in-memory lists — the grant list
+// and the token list, both of which have declared Limit/Cursor in openapi.yaml since M8 without
+// applying them (F87). The cursor is the offset cursor() emits, the same encoding the store's
+// page() reads, so a client pages these routes the way it pages the store-backed ones.
+//
+// The default stays backward-compatible: a request with no ?limit= answers the full set with a
+// null nextCursor — exactly what both routes answered before F87, so no existing client changes
+// behaviour. ?limit= gets a page: limit()'s clamped size skipping offset rows, with nextCursor
+// pointing at the next page only while one remains (cursor() answers null when the page reaches
+// the end). A cursor past the end is an empty page, like the store's page() answers it; a cursor
+// that is not a non-negative integer is invalid_request, the caller's to fix.
+func pageSlice(req *http.Request, total int) (offset, n int, err error) {
+	if req.URL.Query().Get("limit") == "" {
+		return 0, total, nil
+	}
+	offset = 0
+	if c := req.URL.Query().Get("cursor"); c != "" {
+		v, cerr := strconv.Atoi(c)
+		if cerr != nil || v < 0 {
+			return 0, 0, fmt.Errorf("cursor %q is not a page offset", c)
+		}
+		offset = v
+	}
+	if offset > total {
+		offset = total
+	}
+	n = limit(req)
+	if offset+n > total {
+		n = total - offset
+	}
+	return offset, n, nil
+}
+
 // handleUserNamespaces is GET /api/v1/users/{id}/namespaces (api.md §9.2 / M8, admin): the user's
 // namespace grants, row by row — the same set User.namespaces carries on the list, projected with
-// the sub and the grant clock instead of as a bare name list.
+// the sub and the grant clock instead of as a bare name list. F87 gave it the limit/cursor
+// parameters the spec row has always declared, through the same pageSlice both §9.2 lists share.
 func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) {
 	if r.deps.Store == nil {
 		notImplemented(w, req)
@@ -307,8 +343,14 @@ func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) 
 		WriteAuthError(w, req, err)
 		return
 	}
-	body := dto.NamespaceListResponse{TotalCount: int64(len(grants))}
-	for _, g := range grants {
+	total := len(grants)
+	offset, n, err := pageSlice(req, total)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	body := dto.NamespaceListResponse{TotalCount: int64(total)}
+	for _, g := range grants[offset : offset+n] {
 		body.Namespaces = append(body.Namespaces, dto.NamespaceGrant{
 			Namespace: g.Namespace,
 			Sub:       g.Sub,
@@ -316,6 +358,7 @@ func (r *Router) handleUserNamespaces(w http.ResponseWriter, req *http.Request) 
 			GrantedAt: rfc3339(g.GrantedAt),
 		})
 	}
+	body.NextCursor = cursor(total, offset+n)
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
@@ -495,7 +538,8 @@ func containsGrant(grants []store.NamespaceGrant, namespace string) bool {
 
 // handleUserTokensList is GET /api/v1/users/{id}/tokens (api.md §9.2, admin): the account's tokens —
 // ids, names, roles, expiry, last use. Never the values (§2.4: the raw value is stored hashed and
-// shown once, at creation).
+// shown once, at creation). F87 gave it the limit/cursor parameters the spec row has always
+// declared, through the same pageSlice the grant list shares.
 func (r *Router) handleUserTokensList(w http.ResponseWriter, req *http.Request) {
 	tokens, ok := r.tokenStore()
 	if !ok {
@@ -503,16 +547,25 @@ func (r *Router) handleUserTokensList(w http.ResponseWriter, req *http.Request) 
 		return
 	}
 	owner := pathParam(req, "id")
-	all := tokens.Tokens()
-
-	body := dto.TokenListResponse{}
-	for _, t := range all {
-		if t.Owner != owner || t.Revoked {
-			continue
+	// Filter first, page second: totalCount is the owner's whole set, the page a window of it —
+	// Tokens() answers sorted by id, so the window is stable across pages.
+	matched := make([]auth.TokenRecord, 0, len(tokens.Tokens()))
+	for _, t := range tokens.Tokens() {
+		if t.Owner == owner && !t.Revoked {
+			matched = append(matched, t)
 		}
+	}
+	total := len(matched)
+	offset, n, err := pageSlice(req, total)
+	if err != nil {
+		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "%v", err)
+		return
+	}
+	body := dto.TokenListResponse{TotalCount: int64(total)}
+	for _, t := range matched[offset : offset+n] {
 		body.Tokens = append(body.Tokens, apiTokenDTO(t))
 	}
-	body.TotalCount = int64(len(body.Tokens))
+	body.NextCursor = cursor(total, offset+n)
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 

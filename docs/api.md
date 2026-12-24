@@ -782,10 +782,16 @@ session scoping (the intersection above) and the §9.2 routes read and write the
   audit entry. Role resolution: freeidp group claims (`freeidp.admin` → admin) propose a
   default; the stored role overrides.
 - `GET/POST /api/v1/users/{id}/tokens`, `DELETE …/tokens/{tokenId}` — token CRUD; creation
-  returns the cleartext token once (§2.4).
+  returns the cleartext token once (§2.4). The list honours §1.4's `limit`/`cursor` (F87): a
+  request with no `limit` answers the owner's whole set with `nextCursor: null`, as it always
+  has; `?limit=` (max 200) pages the id-sorted set and `nextCursor` carries the offset of the
+  next page, null once the set is exhausted. `totalCount` is always the whole set.
 - `GET /api/v1/users/{id}/namespaces` (WP101) — the user's grant set, sorted by namespace, in the
   shape §9.1's block shows: `{"namespaces": [...], "nextCursor": null, "totalCount": N}`. An
-  unknown `{id}` answers 404.
+  unknown `{id}` answers 404. The list honours §1.4's `limit`/`cursor` like the token list (F87):
+  no `limit` answers the full grant set with `nextCursor: null`; `?limit=` (max 200) pages it and
+  `?cursor=` takes the offset the previous page's `nextCursor` carried — a cursor that is not a
+  non-negative integer answers 400 `invalid_request`.
 - `POST /api/v1/users/{id}/namespaces` (WP101) — `{"namespace": "cmux-u-bob", "message": "…"}`;
   grants one namespace and answers the grant as the store holds it (a re-assert preserves the
   grant's original `grantedAt`; a fresh grant is stamped). Re-asserting a held grant renews the

@@ -25,6 +25,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1239,5 +1240,154 @@ func TestTokenID(t *testing.T) {
 	// The short-hash branch: an implementation whose HashToken is truncated still prefixes correctly.
 	if got := tokenID(""); got != "tok_"+auth.HashToken("")[:8] {
 		t.Errorf("tokenID(\"\") = %q, want the hash prefix of the empty value", got)
+	}
+}
+
+// ——— §9.2 the declared pagination, applied (F87) ———
+
+// TestUserNamespacesPagination pins what F87 gave the grant list: the Limit/Cursor parameters
+// openapi.yaml has declared since M8 now do something. No ?limit= stays backward-compatible — the
+// full set, null cursor — which is what every client since WP101 has been getting; ?limit= gets a
+// page and a nextCursor that advances through the set and answers null on the last page. The
+// cursor is the offset cursor() emits, the same encoding the store-backed lists use.
+func TestUserNamespacesPagination(t *testing.T) {
+	router, token, st := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+		{Username: "bob", Role: auth.RoleMember, PasswordHash: "*"},
+	})
+	seedGrants(t, st, "bob", "ns-3", "cmux-u-bob", "ns-2") // stored order is sorted: bob, ns-2, ns-3
+
+	list := func(query string) dto.NamespaceListResponse {
+		t.Helper()
+		rec := doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces"+query, token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET namespaces%s = %d, want 200: %s", query, rec.Code, truncate(rec.Body.String()))
+		}
+		var body dto.NamespaceListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode the grant list%s: %v", query, err)
+		}
+		return body
+	}
+	names := func(body dto.NamespaceListResponse) []string {
+		out := make([]string, len(body.Namespaces))
+		for i, g := range body.Namespaces {
+			out[i] = g.Namespace
+		}
+		return out
+	}
+
+	// No ?limit=: the whole set, null cursor — the pre-F87 answer, unchanged.
+	full := list("")
+	if full.TotalCount != 3 || len(full.Namespaces) != 3 || full.NextCursor != nil {
+		t.Errorf("no-limit list = %+v, want all three rows, totalCount 3, nextCursor null", full)
+	}
+	if got := names(full); !reflect.DeepEqual(got, []string{"cmux-u-bob", "ns-2", "ns-3"}) {
+		t.Errorf("no-limit rows = %v, want the repository's namespace order", got)
+	}
+
+	// ?limit=2: the first page, and a cursor that points past it.
+	first := list("?limit=2")
+	if first.TotalCount != 3 || len(first.Namespaces) != 2 {
+		t.Fatalf("limit=2 list = %+v, want two rows over totalCount 3", first)
+	}
+	if got := names(first); !reflect.DeepEqual(got, []string{"cmux-u-bob", "ns-2"}) {
+		t.Errorf("first page rows = %v, want [cmux-u-bob ns-2]", got)
+	}
+	if first.NextCursor == nil || *first.NextCursor != "2" {
+		t.Errorf("first page nextCursor = %v, want \"2\" (the offset cursor() emits)", first.NextCursor)
+	}
+
+	// The cursor's page: the tail, and no cursor — the last page answers null.
+	last := list("?limit=2&cursor=2")
+	if last.TotalCount != 3 || len(last.Namespaces) != 1 {
+		t.Fatalf("cursor=2 list = %+v, want one row over totalCount 3", last)
+	}
+	if got := names(last); !reflect.DeepEqual(got, []string{"ns-3"}) {
+		t.Errorf("last page rows = %v, want [ns-3]", got)
+	}
+	if last.NextCursor != nil {
+		t.Errorf("last page nextCursor = %v, want null — there is no page after it", *last.NextCursor)
+	}
+
+	// A cursor past the end is an empty page, like the store's page() answers it — not an error.
+	past := list("?limit=2&cursor=9")
+	if past.TotalCount != 3 || len(past.Namespaces) != 0 || past.NextCursor != nil {
+		t.Errorf("cursor past the end = %+v, want an empty page, totalCount 3, null cursor", past)
+	}
+
+	// A cursor that is not an offset is the caller's to fix: 400 invalid_request.
+	rec := doRequest(router, http.MethodGet, "/api/v1/users/bob/namespaces?limit=2&cursor=abc", token)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("a malformed cursor = %d, want 400: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code := errorCode(t, rec); code != "invalid_request" {
+		t.Errorf("malformed cursor code = %q, want invalid_request", code)
+	}
+}
+
+// TestUserTokensPagination is the tokens half of F87: the same pageSlice, the same default — the
+// owner's whole set with a null cursor when no ?limit= is given — and pages that walk the id-sorted
+// set without overlap or gap.
+func TestUserTokensPagination(t *testing.T) {
+	router, token, _ := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+	})
+	ts, ok := router.deps.Auth.Tokens.(*auth.MemoryTokenStore)
+	if !ok {
+		t.Fatal("the fixture's token store is not a MemoryTokenStore")
+	}
+	// tok_test already exists (the fixture's admin token); two more make three, and Tokens()
+	// answers them sorted by id: tok_a, tok_test, tok_z.
+	for _, id := range []string{"tok_a", "tok_z"} {
+		raw, err := auth.NewToken()
+		if err != nil {
+			t.Fatalf("auth.NewToken: %v", err)
+		}
+		if err := ts.Add(raw, auth.TokenRecord{ID: id, Owner: "tester", Role: auth.RoleMember, CreatedAt: time.Now().UTC()}); err != nil {
+			t.Fatalf("tokens.Add(%s): %v", id, err)
+		}
+	}
+
+	list := func(query string) dto.TokenListResponse {
+		t.Helper()
+		rec := doRequest(router, http.MethodGet, "/api/v1/users/tester/tokens"+query, token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET tokens%s = %d, want 200: %s", query, rec.Code, truncate(rec.Body.String()))
+		}
+		var body dto.TokenListResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode the token list%s: %v", query, err)
+		}
+		return body
+	}
+	ids := func(body dto.TokenListResponse) []string {
+		out := make([]string, len(body.Tokens))
+		for i, tok := range body.Tokens {
+			out[i] = tok.ID
+		}
+		return out
+	}
+
+	full := list("")
+	if full.TotalCount != 3 || len(full.Tokens) != 3 || full.NextCursor != nil {
+		t.Errorf("no-limit list = %+v, want all three tokens, totalCount 3, nextCursor null", full)
+	}
+
+	paged := list("?limit=2")
+	if paged.TotalCount != 3 || len(paged.Tokens) != 2 {
+		t.Fatalf("limit=2 list = %+v, want two rows over totalCount 3", paged)
+	}
+	if paged.NextCursor == nil || *paged.NextCursor != "2" {
+		t.Errorf("first page nextCursor = %v, want \"2\"", paged.NextCursor)
+	}
+	tail := list("?limit=2&cursor=2")
+	if tail.TotalCount != 3 || len(tail.Tokens) != 1 || tail.NextCursor != nil {
+		t.Fatalf("cursor=2 list = %+v, want one row, totalCount 3, null cursor", tail)
+	}
+	seen := append(ids(paged), ids(tail)...)
+	sort.Strings(seen)
+	if !reflect.DeepEqual(seen, []string{"tok_a", "tok_test", "tok_z"}) {
+		t.Errorf("the pages walked %v, want the whole id-sorted set without overlap or gap", seen)
 	}
 }
