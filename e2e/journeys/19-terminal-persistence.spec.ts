@@ -48,10 +48,12 @@ import { clearTerminalSessions, open } from '../lib/session';
 /** The machine this leg attaches to — a fixture pod, so the exec resolves without any setup. */
 const target = machines.find((m) => m.id === 'cmux-dev-0') ?? machines[0];
 
-/** One captured exec socket: the URL it dialled, and every text frame it was answered with. */
+/** One captured exec socket: the URL it dialled, its text frames, and its binary byte count. */
 interface CapturedSocket {
   url: string;
   frames: string[];
+  /** Bytes of PTY output the socket carried — the bridge's proof it is attached to a live shell. */
+  bytes: number;
 }
 
 /** The pid one captured socket's exec frame named — undefined until (or unless) one arrives. */
@@ -89,10 +91,12 @@ test.describe('19-terminal-persistence', () => {
     const sockets: CapturedSocket[] = [];
     page.on('websocket', (ws) => {
       if (!ws.url().includes('/ws/exec')) return;
-      const captured: CapturedSocket = { url: ws.url(), frames: [] };
+      const captured: CapturedSocket = { url: ws.url(), frames: [], bytes: 0 };
       sockets.push(captured);
       ws.on('framereceived', (frame) => {
-        captured.frames.push(String(frame.payload));
+        const payload = frame.payload;
+        if (typeof payload === 'string') captured.frames.push(payload);
+        else captured.bytes += (payload as { byteLength?: number; length?: number }).byteLength ?? (payload as { length?: number }).length ?? 0;
       });
     });
 
@@ -111,6 +115,19 @@ test.describe('19-terminal-persistence', () => {
     // The pid is the ts_ row the hub minted — the durable identity. A per-socket mint (the
     // exec_ ids pre-M10) would define a pid and fail the equality below; this pins the shape too.
     expect(pid, 'the pid is the hub-minted ts_ row id, not a per-socket mint').toMatch(/^ts_[0-9a-f]+$/);
+
+    // The exec frame alone proves the hub answered; the PTY bytes prove the BRIDGE carried one.
+    // Without this the mutation that removes the bridge (a named 404 for pods/exec) fails ten
+    // seconds later at the marker with a diff full of reconnect banners — the hub mints a session
+    // and prints its frame before the pump notices the dial died, so the frame passes and the
+    // output never comes. This poll is the leg that fails by name.
+    await expect
+      .poll(() => sockets[0].bytes > 0, {
+        timeout: 10_000,
+        message:
+          'the exec socket is open but carried no PTY bytes — the pods/exec bridge is not attached to a shell (or is not there)',
+      })
+      .toBe(true);
 
     // ——— type the marker ——————————————————————————————————————————————————————————————————
     await page.locator('.xterm').click();
