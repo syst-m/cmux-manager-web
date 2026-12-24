@@ -74,13 +74,22 @@ export function Machines() {
     setBusy(true);
     const key = newIdempotencyKey();
     try {
-      const planned = await api.deleteMachine(name, { idempotencyKey: key });
-      if (isDryRun(planned)) await api.deleteMachine(name, { idempotencyKey: key, confirm: true });
-      // The torn-down machine leaves the store here — the live stream will not
-      // re-snapshot it, and the next boot's stream re-seeds the fleet anyway.
-      machinesStore.set((prev) => ({ ...prev, items: prev.items.filter((m) => m.id !== name) }));
+      // F100: the final leg's result is what *happened*. If the confirmed
+      // replay ever answers the plan arm again — a proxy stripping ?confirm,
+      // a server that ignored it — nothing executed: the machine is still
+      // running, and removing the row (and toasting "Tore down") would be a
+      // lie. Keep the result, act on it, and label the dry run the way the
+      // grant panel's runWrite does.
+      let result = await api.deleteMachine(name, { idempotencyKey: key });
+      if (isDryRun(result)) result = await api.deleteMachine(name, { idempotencyKey: key, confirm: true });
       setTearing(null);
       setConfirmWord('');
+      if (isDryRun(result)) {
+        toast(`Tore down ${name} (dry run)`);
+        return; // finally clears busy; the machine stays in the fleet
+      }
+      // The torn-down machine leaves the store here.
+      machinesStore.set((prev) => ({ ...prev, items: prev.items.filter((m) => m.id !== name) }));
       toast(`Tore down ${name}`);
     } catch (e) {
       toast(errorName(e), 'error');

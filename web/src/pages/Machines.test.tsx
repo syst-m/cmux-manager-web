@@ -7,8 +7,10 @@
  *
  * M9 (WP107) adds two more: the "New machine" entry into the wizard, and the
  * delete leg — TypeToConfirm on the machine's name, then the §4.7 teardown:
- * bare DELETE → the 428 plan → the confirmed replay, one idempotency key, and
- * the row leaves the store the moment the write lands.
+ * bare DELETE → the 428 plan → the confirmed replay, one idempotency key —
+ * and F100's honesty rule: the row leaves the store only when the final leg's
+ * result says the action executed; a plan arm that comes back twice keeps the
+ * machine and toasts "(dry run)".
  */
 
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -92,13 +94,13 @@ describe('Machines', () => {
     expect(entry.getAttribute('href')).toBe('/machines/new');
   });
 
-  it('the delete leg: the phrase gates the DELETE and the teardown replays under the probe key', async () => {
+  it('the delete leg: the phrase gates the DELETE and the executed teardown leaves the fleet', async () => {
     const m = await mountAndLoad(
       '/machines',
       <Machines />,
-      // The stub answers every DELETE with the plan arm — the shape the real
-      // server's 428-then-dryRun dance arrives at.
-      tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.dryRunResponse) }),
+      // The stub answers the DELETE with the executed arm — the machine is
+      // gone when the leg is done, so no replay is needed and the row leaves.
+      tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.sessionActionResult) }),
     );
 
     // Raise the teardown from the grid.
@@ -121,13 +123,11 @@ describe('Machines', () => {
     click(del);
     await m.load();
 
-    // The §4.7/§1.7 pair: the bare DELETE, then the confirmed replay — same key.
+    // One leg, one write: the action executed, so there is nothing to replay.
     const deletes = m.calls.filter((c) => c.method === 'DELETE');
-    expect(deletes.length).toBe(2);
+    expect(deletes.length).toBe(1);
     expect(deletes[0]!.url).toBe(`/api/v1/sessions/${fx.SESSION}`);
-    expect(deletes[1]!.url).toBe(`/api/v1/sessions/${fx.SESSION}?confirm=true`);
-    expect(deletes[1]!.headers['idempotency-key']).toBe(deletes[0]!.headers['idempotency-key']);
-    expect(deletes[1]!.headers['x-cmxweb']).toBe('1');
+    expect(deletes[0]!.headers['x-cmxweb']).toBe('1');
 
     // The torn-down machine left the fleet, and the toast says so.
     expect([...m.container.querySelectorAll('.mcard .name')].map((n) => n.textContent)).toEqual([
@@ -135,6 +135,35 @@ describe('Machines', () => {
       fx.sessionNeeds.id,
     ]);
     expect(toastStore.get().at(-1)?.msg).toBe(`Tore down ${fx.SESSION}`);
+  });
+
+  it('a teardown whose replay still answers the plan arm keeps the machine — F100', async () => {
+    const m = await mountAndLoad(
+      '/machines',
+      <Machines />,
+      // The stub answers every DELETE with the plan arm — the shape a proxy
+      // stripping ?confirm, or a server ignoring it, produces. Nothing ever
+      // executed: the machine is still running.
+      tableWith({ [`DELETE /api/v1/sessions/${fx.SESSION}`]: res(fx.dryRunResponse) }),
+    );
+    click(m.container.querySelector('.grid .teardown-trigger') as HTMLButtonElement);
+    const panel = m.container.querySelector('.teardown-panel') as HTMLElement;
+    setValue(panel.querySelector('input') as HTMLInputElement, fx.SESSION);
+    click(panel.querySelector('.btn-danger') as HTMLButtonElement);
+    await m.load();
+
+    // The §4.7/§1.7 pair still ran: the bare DELETE, then the confirmed
+    // replay — same key.
+    const deletes = m.calls.filter((c) => c.method === 'DELETE');
+    expect(deletes.length).toBe(2);
+    expect(deletes[1]!.url).toBe(`/api/v1/sessions/${fx.SESSION}?confirm=true`);
+    expect(deletes[1]!.headers['idempotency-key']).toBe(deletes[0]!.headers['idempotency-key']);
+
+    // But the plan arm came back twice — nothing executed. The machine stays
+    // in the fleet and the toast is labelled: the pre-F100 code removed the
+    // row and toasted "Tore down" for an unconfirmed plan.
+    expect([...m.container.querySelectorAll('.mcard .name')].map((n) => n.textContent)).toContain(fx.SESSION);
+    expect(toastStore.get().at(-1)?.msg).toBe(`Tore down ${fx.SESSION} (dry run)`);
   });
 
   it('Cancel dismisses the teardown without writing anything', async () => {

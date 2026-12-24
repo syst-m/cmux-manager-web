@@ -2929,8 +2929,12 @@ second click answers `not_found`.
 
 > **Pointed at by** the WP107 post-merge review, finding 3 of 11, *major*.
 
-**Status: Open** — fix direction: keep the second leg's result; remove the row only when the action
-executed; resync after, as the grant panel does.
+**Status: Closed** (result-keeping half) — the commit on `wp107-web-fixes` carrying F100 (the
+merge names it). The teardown keeps the final leg's result: the row leaves the store only when
+`!isDryRun(result)`, and a plan arm that comes back twice keeps the machine, closes the panel and
+toasts "(dry run)" — the `runWrite` pattern. Mutated at its own site by discarding the second
+leg's outcome (the pre-fix shape) — the F100 test fails: the machine vanishes from the fleet while
+nothing executed. The resync half is F101's own entry and commit.
 
 ---
 
