@@ -144,7 +144,20 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 	t.Cleanup(func() {
 		fixture.releaseScript()
 		for _, sess := range wsExecHub.snapshot() {
-			go func(s *execSession) { _ = s.stream.Close() }(sess)
+			go func(s *execSession) {
+				// A session resolved but never adopted has no stream to close: the creator's dial is
+				// what adopts one, and a test that resolves through wsExecResolve directly reaches the
+				// registry before that. Closing nil would panic the whole package's test binary.
+				s.mu.Lock()
+				stream := s.stream
+				s.mu.Unlock()
+				if stream != nil {
+					_ = stream.Close()
+				}
+				if s.cancel != nil {
+					s.cancel()
+				}
+			}(sess)
 		}
 		deadline := time.Now().Add(5 * time.Second)
 		for len(wsExecHub.snapshot()) > 0 && time.Now().Before(deadline) {
@@ -198,6 +211,36 @@ func (f *wsFixture) serveAndDial(
 	t.Cleanup(server.Close)
 
 	return wsDial(t, server.URL, path)
+}
+
+// socketWithRequestContext dials like socket, but hands the handler a request context the test holds
+// the cancel of. That is the half of the exec hub's lifetime no other fixture seam can reach: net/http
+// cancels the request context when the handler returns, so with a real executor the stream dialed on
+// req.Context() dies with the socket — and no test could say so, because the fake ignored
+// cancellation. Cancelling it by hand is the same event, on a clock the test controls.
+func (f *wsFixture) socketWithRequestContext(t *testing.T, path string, handler http.HandlerFunc) (*websocket.Conn, context.CancelFunc) {
+	t.Helper()
+	// The cancel crosses from the serving goroutine to the test's through a channel, not a field:
+	// the handshake finishes inside the handler, so a plain assignment would be a write the race
+	// detector has no edge to see.
+	cancels := make(chan context.CancelFunc, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		ctx, cancel := context.WithCancel(req.Context())
+		cancels <- cancel
+		req = auth.ContextWithSubject(req.WithContext(ctx), f.subject)
+		handler(w, req)
+	}))
+	t.Cleanup(server.Close)
+
+	conn := wsDial(t, server.URL, path)
+	var cancelReq context.CancelFunc
+	select {
+	case cancelReq = <-cancels:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("dial %s never reached the handler", path)
+	}
+	t.Cleanup(cancelReq)
+	return conn, cancelReq
 }
 
 // wsDial opens one client socket against an httptest server's URL (http→ws) and closes it when the test
@@ -447,8 +490,19 @@ func (f *fakeExecutor) StreamWithContext(ctx context.Context, options remotecomm
 	}
 	// The gate is what lets a test hold a session open while it inspects the attach, then end it and
 	// watch the handler report the exit — the ordering §13.3 prescribes, made observable.
+	//
+	// It selects on ctx.Done() as well, which is the difference between this fake and the one that
+	// let F116 through: a stream whose context is cancelled has to END. The real SPDY transport ends
+	// when its context does, and a fake that ignores the cancellation cannot observe half of the
+	// exec hub's lifetime — neither "the stream survives the request that dialed it" (fd8eb9d) nor
+	// "the hub can end a session nobody is watching" (F116) is testable against a gate that only
+	// the test can open. With this select the hub's own context cancellation reaches the pump.
 	if f.script.hold != nil {
-		<-f.script.hold
+		select {
+		case <-f.script.hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 	if options.Stdout != nil && f.script.output != "" {
 		_, _ = io.WriteString(options.Stdout, f.script.output)

@@ -19,6 +19,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/websocket"
 
@@ -186,6 +187,231 @@ func TestExecHubRowIdResumeIsNotRejected(t *testing.T) {
 	}
 	if _, ok := wsExecHub.byToken[live.token]; ok {
 		t.Errorf("byToken still holds the token %q after remove()", live.token)
+	}
+}
+
+// ——— F116: the session persists, and then it ends ———
+//
+// Both halves live here because they are one lifetime, and neither is testable without a fake executor
+// that honours context cancellation: the hub's whole claim about a session is expressed in the
+// context its stream was dialed on, and a fake that ignores it (every fake until this file) makes a
+// session look immortal no matter what the hub does.
+
+// wsExecSlots is the §14 counter the hub takes a slot from at creation and gives back at end — the
+// thing a user actually runs out of. Read under its own mutex, never held across an assertion.
+func wsExecSlots(subject string) int {
+	wsStreams.mu.Lock()
+	defer wsStreams.mu.Unlock()
+	return wsStreams.counts[subject][wsChannelExec]
+}
+
+// shrinkExecIdle reclaims the idle window for the duration of one test. The window is five minutes
+// because that is how long a human may leave a terminal alone; a test that waited it would be a test
+// nobody runs, so — exactly as wsLogsIdleAfter's comment says of itself — it is a var.
+func shrinkExecIdle(t *testing.T, window time.Duration) {
+	t.Helper()
+	old := wsExecIdleAfter
+	wsExecIdleAfter = window
+	t.Cleanup(func() { wsExecIdleAfter = old })
+}
+
+// wsAwait polls until cond holds or the deadline passes, and reports the outcome so a caller can
+// assert on it rather than sleeping a fixed amount and hoping.
+func wsAwait(timeout time.Duration, cond func() bool) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return cond()
+}
+
+// TestExecHubSessionOutlivesItsRequestContext is the persistence half of fd8eb9d, and the guard it
+// shipped without. The stream must be dialed on a context that is NOT the request's: cancelling the
+// request the way net/http does when the handler returns must leave the session registered and its
+// §14 slot held. Reverting the hub to context.WithoutCancel(req.Context()) keeps this green —
+// WithoutCancel also survives a cancelled request — and reverting it to req.Context() itself, with
+// the fake now honouring cancellation, ends the session here and fails on both assertions.
+func TestExecHubSessionOutlivesItsRequestContext(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{output: "still here\r\n", hold: hold},
+		auth.RoleMember, wsPod("sess-one"))
+	path := "/api/v1/ws/exec?session=sess-one"
+
+	conn, cancelRequest := fixture.socketWithRequestContext(t, path, fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, conn, &frame)
+
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	if live == nil {
+		t.Fatal("wsExecResolve found no session for the socket that just attached")
+	}
+
+	// The request ends — the handler's ServeHTTP is about to return, which is exactly when net/http
+	// cancels the context a request-dialed stream would be riding.
+	cancelRequest()
+
+	// The session and its slot survive it. A stream dialed on req.Context() is cancelled here and
+	// its pump unwinds: the session leaves the hub and the slot comes back, which is what this
+	// assertion is watching for. The window is the real idle window, so nothing else can end it.
+	time.Sleep(200 * time.Millisecond)
+	if !wsExecHubHasFrame(live.id) {
+		t.Error("the session left the hub when its request context was cancelled — the stream is riding the request again (the fd8eb9d bug)")
+	}
+	if got := wsExecSlots(fixture.subject.ID); got != 1 {
+		t.Errorf("§14 exec slots held = %d, want 1 — the session's slot must not be released while the session is live", got)
+	}
+
+	// And the terminal is still a terminal: the bytes the shell prints reach the attached socket.
+	fixture.releaseScript()
+	messageType, body := wsRead(t, conn)
+	if messageType != websocket.BinaryMessage || string(body) != "still here\r\n" {
+		t.Errorf("output after the request ended = (%d, %q), want binary %q", messageType, body, "still here\r\n")
+	}
+}
+
+// TestExecHubIdleSessionIsReapedAndItsSlotReturns is F116's guard, both halves of the fix in one
+// walk: a session with no sockets attached is ended by the hub after the idle window, and the §14
+// slot comes back — which is the difference between "Alice closed two tabs" and "Alice can never
+// open a terminal again". Remove the reaper (detach stops arming the timer) and this fails on the
+// first assertion; the follow-on dial is the user-visible claim, so a reaper that unregisters
+// without releasing would still fail it.
+func TestExecHubIdleSessionIsReapedAndItsSlotReturns(t *testing.T) {
+	shrinkExecIdle(t, 50*time.Millisecond)
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember,
+		wsPod("sess-one"), wsPod("sess-two"))
+	path := "/api/v1/ws/exec?session=sess-one"
+
+	first := fixture.socket(t, path, fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, first, &frame)
+	if got := wsExecSlots(fixture.subject.ID); got != 1 {
+		t.Fatalf("§14 exec slots held after the attach = %d, want 1", got)
+	}
+
+	// The tab closes. The session must NOT die with it — that is fd8eb9d — and must not live
+	// forever either: the countdown starts when the last socket leaves.
+	if err := first.Close(); err != nil {
+		t.Fatalf("close the first socket: %v", err)
+	}
+	if !wsAwait(3*time.Second, func() bool { return wsExecSlots(fixture.subject.ID) == 0 }) {
+		t.Errorf("the idle session's §14 slot is still held (%d), want 0 — a reaped terminal that never gives its slot back is the F116 deadlock",
+			wsExecSlots(fixture.subject.ID))
+	}
+	if wsExecHubHasFrame(frame.Pid) {
+		t.Error("the reaped session is still in the hub — the idle timer ended nothing")
+	}
+
+	// The slot is a slot only if a new session can take it: this is the dial that used to answer
+	// 4409 forever, on a different machine as often as on this one.
+	second := fixture.socket(t, "/api/v1/ws/exec?session=sess-two", fixture.router.handleWSExec)
+	var secondFrame dto.WsExecFrame
+	wsReadJSON(t, second, &secondFrame)
+	if secondFrame.Pid == frame.Pid {
+		t.Errorf("the new dial resolved to the reaped session %q — the hub handed back a corpse", frame.Pid)
+	}
+	fixture.releaseScript()
+}
+
+// wsExecHubHasFrame reports whether the hub still holds the session whose exec frame carried pid.
+func wsExecHubHasFrame(pid string) bool {
+	for _, s := range wsExecHub.snapshot() {
+		if s.id == pid {
+			return true
+		}
+	}
+	return false
+}
+
+// TestExecHubReattachCancelsTheCountdown is the race the reaper must not win. A detach arms the
+// timer; an attach that lands before it fires is what the timer is for cancelling, and the window it
+// has to survive is a reload — a second, not five minutes. Here the second tab arrives inside a
+// generous window and then the session must outlive three windows of it: if the countdown survives
+// the reattach, the terminal dies under a reader and F116 is back wearing a different bug.
+func TestExecHubReattachCancelsTheCountdown(t *testing.T) {
+	shrinkExecIdle(t, 400*time.Millisecond)
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{output: "seen by the second tab\r\n", hold: hold},
+		auth.RoleMember, wsPod("sess-one"))
+	path := "/api/v1/ws/exec?session=sess-one"
+
+	first := fixture.socket(t, path, fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, first, &frame)
+	if err := first.Close(); err != nil {
+		t.Fatalf("close the first socket: %v", err)
+	}
+
+	// The reload, inside the window: the countdown is armed and running when this dial attaches.
+	second := fixture.socket(t, path+"&resume="+frame.Pid, fixture.router.handleWSExec)
+	var secondFrame dto.WsExecFrame
+	wsReadJSON(t, second, &secondFrame)
+	if secondFrame.Pid != frame.Pid {
+		t.Fatalf("the reload resolved to session %q, want the session it is reloading into %q", secondFrame.Pid, frame.Pid)
+	}
+
+	// Three windows later, with a socket attached the whole time: still the same live session.
+	time.Sleep(3 * 400 * time.Millisecond)
+	if !wsExecHubHasFrame(frame.Pid) {
+		t.Error("the session was reaped while a socket was attached — the idle timer survived the reattach")
+	}
+	if got := wsExecSlots(fixture.subject.ID); got != 1 {
+		t.Errorf("§14 exec slots held = %d, want 1 for the session a socket is attached to", got)
+	}
+
+	// And it is still a working terminal, not a husk the reaper left registered.
+	fixture.releaseScript()
+	messageType, body := wsRead(t, second)
+	if messageType != websocket.BinaryMessage || string(body) != "seen by the second tab\r\n" {
+		t.Errorf("output to the reattached socket = (%d, %q), want binary %q", messageType, body, "seen by the second tab\r\n")
+	}
+}
+
+// TestExecHubReapedSessionIsNotHandedBack pins the other side of the reaper's race: a resolve that
+// runs after the idle reaper claimed the session must mint a fresh one instead of handing back a
+// session whose stream is closed. Without the reaped flag on joinable(), the hub answers with a
+// corpse and the joining socket prints an exec frame for a terminal that can never send a byte.
+func TestExecHubReapedSessionIsNotHandedBack(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-one"))
+
+	seeded := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, seeded, &frame)
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	if live == nil {
+		t.Fatal("wsExecResolve found no live session")
+	}
+
+	live.mu.Lock()
+	live.reaped = true
+	live.mu.Unlock()
+
+	fresh, created, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	if fresh == live {
+		t.Error("a session the reaper claimed was handed back to a new socket — resolve must treat it as gone")
+	}
+	if !created {
+		t.Error("the resolve reported no creation for a reaped session — the hub did not mint a fresh one")
+	}
+	if fresh != nil && fresh.id != "" && fresh.id != live.id {
+		// The fall-through minted a session no handler owns — no dial, no pump, no one to end it.
+		// Unwind its slot and its registry entries by hand, exactly as the cross-machine test above
+		// unwinds its own fall-through.
+		if fresh.release != nil {
+			fresh.release()
+		}
+		if fresh.cancel != nil {
+			fresh.cancel()
+		}
+		wsExecHub.remove(fresh)
+	}
+	wsExecHub.remove(live)
+	if err := seeded.Close(); err != nil {
+		t.Fatalf("close the socket: %v", err)
 	}
 }
 
