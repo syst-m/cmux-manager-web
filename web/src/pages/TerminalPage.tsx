@@ -32,6 +32,13 @@ const Terminal = lazy(() => import('../components/Terminal').then((m) => ({ defa
 /** Where the machine's terminal-session id lives across reloads. */
 const tokenKey = (name: string): string => `cmxweb.terminal.${name}`;
 
+/**
+ * F106: the bound on the resolve's cursor walk — 50 rows a page, ten pages,
+ * and a walk that never finds the machine stops rather than spinning on a
+ * cursor that never settles.
+ */
+const MAX_RESOLVE_PAGES = 10;
+
 function readStoredToken(name: string): string | null {
   try {
     return sessionStorage.getItem(tokenKey(name));
@@ -76,13 +83,26 @@ export function TerminalPage() {
         // token from it. F98: the page never POSTs one — a row minted here
         // names nothing the hub knows (a phantom with no deleter), and the
         // identity the resume protocol speaks is the exec frame's pid.
-        const row: TerminalSession | null | undefined = (await api.listTerminals()).items?.find((t) => t.machine === name);
-        if (!row || !live) return;
-        setToken(row.id);
-        try {
-          sessionStorage.setItem(tokenKey(name), row.id);
-        } catch {
-          /* storage can throw; the in-memory token still carries this mount */
+        // F106: follow nextCursor, bounded — the server's default page is 50
+        // rows and a `.find` over one page silently misses everything past
+        // it. Found ends the walk (one request in the common case); the bound
+        // ends it when the cursor never stops moving.
+        let cursor: string | null | undefined;
+        for (let page = 0; page < MAX_RESOLVE_PAGES; page++) {
+          const list = await api.listTerminals(cursor ? { cursor } : {});
+          const row: TerminalSession | null | undefined = list.items?.find((t) => t.machine === name);
+          if (row) {
+            if (!live) return;
+            setToken(row.id);
+            try {
+              sessionStorage.setItem(tokenKey(name), row.id);
+            } catch {
+              /* storage can throw; the in-memory token still carries this mount */
+            }
+            return;
+          }
+          if (!list.nextCursor) return;
+          cursor = list.nextCursor;
         }
       } catch {
         /* the terminals read degraded — a bare dial rejoins by the hub's key */

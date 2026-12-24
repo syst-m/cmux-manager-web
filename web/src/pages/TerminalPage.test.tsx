@@ -157,6 +157,25 @@ describe('TerminalPage', () => {
     expect(dial(sockets.length - 1).searchParams.get('resume')).toBe(fx.terminalSession.id);
   });
 
+  it('follows nextCursor past the first page, bounded — F106', async () => {
+    // The stub answers every page with the same shape: no items, a cursor that
+    // never settles. The walk follows it — the default page is 50 rows and a
+    // `.find` over one page misses everything past it — and stops at the bound
+    // rather than spinning.
+    const m = mount(
+      `/machines/${fx.SESSION}/terminal`,
+      page,
+      tableWith({ 'GET /api/v1/terminals': { items: [], nextCursor: 'cur_2', totalCount: 600 } }),
+    );
+    await settleLazy(m);
+    const reads = m.calls.filter((c) => c.method === 'GET' && c.url.startsWith('/api/v1/terminals'));
+    expect(reads).toHaveLength(10); // MAX_RESOLVE_PAGES, not one, not forever
+    expect(reads[0]!.url).toBe('/api/v1/terminals');
+    expect(reads[1]!.url).toBe('/api/v1/terminals?cursor=cur_2');
+    // The page still renders — the resolve degraded, the dial did not care.
+    expect(m.container.querySelector('.term')).toBeTruthy();
+  });
+
   it('carries the persisted token on the very first dial — the reload contract', async () => {
     // The reload case: the key already holds the previous session's id before
     // a single request answers.

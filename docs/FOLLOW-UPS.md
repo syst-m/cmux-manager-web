@@ -3046,7 +3046,13 @@ boundary.
 
 > **Pointed at by** the WP107 post-merge review, finding 9 of 11, *minor*.
 
-**Status: Open** — fix direction: follow `nextCursor`, or filter server-side by machine.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F106 (the merge names it). The
+resolve follows `nextCursor` in a bounded walk (ten pages, early-out on found — one request in the
+common case). The interaction with F98 is the reason this is a completeness fix and not a
+leak fix: F98 removed the POST, so a missed row no longer mints a phantom — it only fails to seed
+the token, and the bare dial's key-join still rejoins. The walk makes the seed itself reliable
+past the 50-row default page. `TestProvision`-style guard: the page test pins both halves —
+found-on-page-one costs one request, and a cursor that never settles stops at the bound.
 
 ---
 
