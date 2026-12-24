@@ -292,7 +292,13 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	key := sub.ID + "\x00" + pod.Name
 	wsExecHub.mu.Lock()
 	if token != "" {
-		if s, ok := wsExecHub.byToken[token]; ok && !s.endedNow() && s.owner.ID == sub.ID {
+		// F102: the token resolves only against the machine it was minted on.
+		// In-place navigation between two machines' terminals used to produce
+		// /ws/exec?session=B&resume=<A's id>, and the owner check alone let it
+		// resolve to machine A's session: a wrong-terminal attach and a wrong
+		// audit row under the same subject. A token from another machine now
+		// falls through to the byKey lookup for the requested machine.
+		if s, ok := wsExecHub.byToken[token]; ok && !s.endedNow() && s.owner.ID == sub.ID && s.key == key {
 			wsExecHub.mu.Unlock()
 			return s, false, false
 		}

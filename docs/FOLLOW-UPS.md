@@ -2972,9 +2972,14 @@ wrong audit row.
 
 > **Pointed at by** the WP107 post-merge review, finding 5 of 11, *moderate*.
 
-**Status: Open** — fix direction: `<Terminal key={name}/>` so a machine change remounts (with
-`onTokenRejected` in a `useCallback` keyed on `name`), and the hub's byToken branch requires the
-session's key to match the requested machine.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F102 (the merge names it). Both
+halves landed: `<Terminal key={name}/>` remounts the component on a machine change (`onTokenRejected`
+in a `useCallback` keyed on `name`, deliberately not in the dial effect's deps), and the hub's
+`byToken` branch requires `s.key == key` — the subject + machine key already computed — so a token
+from another machine falls through to the `byKey` lookup for the machine actually dialed.
+`TestExecHubResumeTokenDoesNotCrossMachines` is the guard: a valid token from machine A presented
+on a dial for machine B must not return A's session. Mutated at its own site by dropping
+`s.key == key` — the test fails with B resolving to A's session.
 
 ---
 

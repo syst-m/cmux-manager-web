@@ -188,3 +188,53 @@ func TestExecHubRowIdResumeIsNotRejected(t *testing.T) {
 		t.Errorf("byToken still holds the token %q after remove()", live.token)
 	}
 }
+
+// TestExecHubResumeTokenDoesNotCrossMachines is F102's guard. In-place navigation between two
+// machines' terminals produced /ws/exec?session=B&resume=<A's id>, and the byToken branch checked
+// only the owner — the token resolved to machine A's session: a wrong-terminal attach, "rejoined ·
+// session <A>" printed on B's page, and an audit row carrying A's pid under B's attach. Same
+// subject, so not privilege — but the hub now requires the session's key (subject + machine) to
+// match the requested machine, and a token from another machine falls through to the byKey lookup
+// for the machine actually dialed. Drop `s.key == key` from the byToken branch and this test is
+// the one that dies.
+func TestExecHubResumeTokenDoesNotCrossMachines(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{output: "row-id resume\r\n", hold: hold},
+		auth.RoleMember, wsPod("sess-a"), wsPod("sess-b"))
+
+	// Machine A's session, minted the way the hub mints it: one bare dial.
+	seeded := fixture.socket(t, "/api/v1/ws/exec?session=sess-a", fixture.router.handleWSExec)
+	var frame dto.WsExecFrame
+	wsReadJSON(t, seeded, &frame)
+	if !strings.HasPrefix(frame.Pid, "ts_") {
+		t.Fatalf("exec pid = %q, want a ts_ row id", frame.Pid)
+	}
+	a, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-a"), "")
+	if a == nil || a.id != frame.Pid {
+		t.Fatalf("machine A's session did not resolve by its own key: %+v (pid %q)", a, frame.Pid)
+	}
+
+	// Machine B — same subject — presenting machine A's session id.
+	b, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-b"), frame.Pid)
+	if b == nil {
+		t.Fatal("wsExecResolve on machine B returned no session")
+	}
+	if b == a || b.id == a.id {
+		t.Errorf("machine B's dial with A's token resolved session %q — a resume token must not cross machines", b.id)
+	}
+	if want := fixture.subject.ID + "\x00sess-b"; b.key != want {
+		t.Errorf("resolved session key = %q, want machine B's key %q", b.key, want)
+	}
+
+	// Housekeeping: end A's socket, and unwind the session B's fall-through minted
+	// (it was resolved directly, so no pump owns it — release its §14 slot and deregister it
+	// before the fixture's snapshot cleanup walks the registry).
+	if err := seeded.Close(); err != nil {
+		t.Fatalf("close the socket: %v", err)
+	}
+	wsExecHub.remove(a)
+	if b.release != nil {
+		b.release()
+	}
+	wsExecHub.remove(b)
+}

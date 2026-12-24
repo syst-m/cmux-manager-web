@@ -87,6 +87,24 @@ export function TerminalPage() {
   }, [name]);
 
   /**
+   * F102: keyed on the machine so its identity is stable across renders —
+   * passing it inline would remount xterm on every parent render if it ever
+   * joined the dial effect's deps, and the page's other effect re-seeds the
+   * token on the param change, so this is the one function whose identity
+   * must not move.
+   */
+  const onTokenRejected = useCallback((): void => {
+    // The hub outlived the token — drop the persisted copy so the next mount
+    // resolves fresh instead of replaying a rejected one.
+    setToken(null);
+    try {
+      sessionStorage.removeItem(tokenKey(name));
+    } catch {
+      /* storage can throw; see above */
+    }
+  }, [name]);
+
+  /**
    * F98: the hub is the sole minter of session identity. The exec frame the
    * hub answers a dial with carries the pid — the ts_ row's id — and this is
    * the only thing the page persists for the next mount. Deliberately not
@@ -126,19 +144,17 @@ export function TerminalPage() {
         }
       >
         <Terminal
+          // F102: a machine change remounts the component. In-place navigation
+          // from A's terminal to B's used to run the child's dial effect before
+          // the parent's re-seed effect, producing one commit of
+          // /ws/exec?session=B&resume=<A's token> — a wrong-terminal attach
+          // (the hub's key check is the other half of this fix). The key makes
+          // the remount total: a fresh xterm, a fresh dial, B's own seed.
+          key={name}
           session={name}
           resumeToken={token}
           onSession={onSession}
-          onTokenRejected={() => {
-            // The hub outlived the token — drop the persisted copy so the next
-            // mount resolves fresh instead of replaying a rejected one.
-            setToken(null);
-            try {
-              sessionStorage.removeItem(tokenKey(name));
-            } catch {
-              /* see above */
-            }
-          }}
+          onTokenRejected={onTokenRejected}
         />
       </Suspense>
       {conn?.knownHosts && (
