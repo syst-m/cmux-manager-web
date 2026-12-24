@@ -25,6 +25,8 @@ import (
 	"sync"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/fake"
 
@@ -86,6 +88,11 @@ type provisionFixture struct {
 	router *Router
 	store  *store.Memory
 	token  string
+	// cs is the fake clientset underneath the fixture's kube.Client. The teardown's
+	// bare-pod branch deletes through it (F115), and the fake deletes synchronously, so
+	// a test can assert the pod is gone against cs — without racing the informer
+	// cache the handler's own reads use.
+	cs *fake.Clientset
 }
 
 func newProvisionFixture(t *testing.T, role auth.Role, objects ...runtime.Object) *provisionFixture {
@@ -132,7 +139,7 @@ func newProvisionFixture(t *testing.T, role auth.Role, objects ...runtime.Object
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
-	return &provisionFixture{router: router, store: st, token: raw}
+	return &provisionFixture{router: router, store: st, token: raw, cs: cs}
 }
 
 // seedProvisionGrants writes the caller's namespace grants through the store — the same
@@ -425,6 +432,175 @@ func TestProvisionDeleteGateAndTrail(t *testing.T) {
 	}
 	if executed != 1 || dry != 1 {
 		t.Errorf("audit rows: %d executed, %d dry-run, want 1 and 1", executed, dry)
+	}
+}
+
+// provisionPodWithOwner is wsPod carrying one controller ownerReference of the given kind —
+// the fixture the F115 guard needs, because the shape that matters is a pod whose name ends
+// in digits but whose owner is NOT a StatefulSet.
+func provisionPodWithOwner(name, kind, owner string) *corev1.Pod {
+	p := wsPod(name)
+	controller := true
+	p.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "apps/v1", Kind: kind, Name: owner, Controller: &controller,
+	}}
+	return p
+}
+
+// TestProvisionDeleteTargetsTheRealMachine is F115's guard, and the one this handler family
+// was missing: TestProvisionDeleteGateAndTrail discards the fake applier and asserts only 204
+// and the audit rows, so reverting the owner resolution to pod.Name leaves the Go suite green.
+// This test asserts the *value* handed to DestroyMachine, and — because the bare-pod branch
+// deletes through the kube client rather than the applier — that the addressed pod actually
+// goes down when there is no machine behind it.
+//
+// The CronJob case is the one that matters. If someone later "helpfully" restores the
+// ordinal-strip fallback for non-StatefulSet owners (or hands DestroyMachine pod.Name again),
+// the backup-1766553600 case records a destroy of machine "backup" and fails here — the
+// unrelated machine's Services and <name>-data-* PVCs, which is exactly what the strip fed
+// DestroyMachine before the fix.
+//
+// The StatefulSet case also pins F117: the executed audit row's Target names the machine —
+// the StatefulSet that went down — not the pod that was addressed, and the dry-run plan's
+// reversibility line offers POST of the machine's own name, since POST of the pod's name
+// would mint a different machine.
+func TestProvisionDeleteTargetsTheRealMachine(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pod  *corev1.Pod
+		// machine is the name DestroyMachine must receive — the pod's controller
+		// ownerReference when it is a StatefulSet, and "" when the pod must be deleted
+		// itself and the machine applier must never be called.
+		machine string
+	}{
+		{name: "StatefulSet-owned machine", pod: provisionPodWithOwner("cmux-dev-0", "StatefulSet", "cmux-dev"), machine: "cmux-dev"},
+		// No owner and a numeric suffix: the strip would name machine "loose" —
+		// there is no such machine, and the addressed pod is what must go down.
+		{name: "ownerless pod with a numeric suffix", pod: wsPod("loose-3")},
+		// The F115 case: a CronJob's Job pod in a user-writable namespace. Its name
+		// ends in digits and its owner is a Job, so only the pod is the session.
+		{name: "CronJob's Job pod", pod: provisionPodWithOwner("backup-1766553600", "Job", "backup")},
+		// No owner, no numeric suffix: the pre-F115 pod.Name branch handed
+		// DestroyMachine a name that matched no object — a 204 that tore nothing
+		// down. The pod itself must go down.
+		{name: "bare pod, no suffix", pod: wsPod("standalone")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProvisionFixture(t, auth.RoleAdmin, tc.pod)
+			applier := stubProvisionApplier(t)
+
+			rec := doRequestJSON(f.router, http.MethodDelete,
+				"/api/v1/sessions/"+tc.pod.Name+"?confirm=true", "", f.token)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("DELETE ?confirm = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+			}
+
+			// The value handed to DestroyMachine — the assertion the old test skipped.
+			if tc.machine == "" {
+				if len(applier.destroyed) != 0 {
+					t.Fatalf("DestroyMachine calls = %v, want none — only a StatefulSet's "+
+						"controller ownerReference may feed the prefix-deleting teardown (F115)",
+						applier.destroyed)
+				}
+				// The addressed pod itself is what was deleted: the bare-pod branch
+				// goes through kube.Client.DeletePod, and the fake clientset deletes
+				// synchronously.
+				if _, err := f.cs.CoreV1().Pods(tc.pod.Namespace).Get(context.Background(),
+					tc.pod.Name, metav1.GetOptions{}); !kube.IsNotFound(err) {
+					t.Errorf("pod %s still exists after DELETE (err = %v), want gone — the "+
+						"204 must mean the addressed pod went down", tc.pod.Name, err)
+				}
+			} else {
+				if got := applier.destroyed; len(got) != 1 || got[0] != [2]string{tc.pod.Namespace, tc.machine} {
+					t.Fatalf("DestroyMachine calls = %v, want exactly [[%s %s]]", got, tc.pod.Namespace, tc.machine)
+				}
+			}
+
+			// F117: the audit trail names what was torn down — the machine, when there
+			// was one, and the pod otherwise.
+			events, _, err := f.store.Audit().List(context.Background(), store.AuditQuery{Action: "sessions.delete"})
+			if err != nil {
+				t.Fatalf("audit list: %v", err)
+			}
+			wantTarget := tc.pod.Name
+			if tc.machine != "" {
+				wantTarget = tc.machine
+			}
+			executed := 0
+			for _, ev := range events {
+				if ev.DryRun {
+					continue
+				}
+				executed++
+				if ev.Target != wantTarget {
+					t.Errorf("executed audit row target = %q, want %q", ev.Target, wantTarget)
+				}
+			}
+			if executed != 1 {
+				t.Errorf("executed audit rows = %d, want 1", executed)
+			}
+		})
+	}
+}
+
+// TestProvisionDeletePlanNamesTheRealMachine pins F117's dry-run half: for a machine, the
+// plan's reversibility line offers POST of the StatefulSet's name — the name that restores
+// *that* machine — and never the pod's, because POST of cmux-dev-0 would mint StatefulSet
+// cmux-dev-0 and pod cmux-dev-0-0, a different machine under a different id.
+func TestProvisionDeletePlanNamesTheRealMachine(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleAdmin, provisionPodWithOwner("cmux-dev-0", "StatefulSet", "cmux-dev"))
+	stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodDelete, "/api/v1/sessions/cmux-dev-0?dryRun=true", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("DELETE ?dryRun = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var plan struct {
+		Reversibility string   `json:"reversibility"`
+		SideEffects   []string `json:"sideEffects"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+		t.Fatalf("decode the plan: %v (%s)", err, truncate(rec.Body.String()))
+	}
+	if !strings.Contains(plan.Reversibility, "sessions/cmux-dev —") {
+		t.Errorf("reversibility = %q, want it to offer POST /api/v1/sessions/cmux-dev — the machine's own name", plan.Reversibility)
+	}
+	if strings.Contains(plan.Reversibility, "cmux-dev-0") {
+		t.Errorf("reversibility = %q, want no POST of the pod's name — it would mint a different machine", plan.Reversibility)
+	}
+	found := false
+	for _, s := range plan.SideEffects {
+		if strings.Contains(s, "cmux-dev-data-") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("sideEffects = %v, want the machine's PVC prefix cmux-dev-data-* named", plan.SideEffects)
+	}
+}
+
+// TestProvisionCreateConflictResolvesTheSetSpelling is F118's guard: the conflict probe
+// must resolve the same two spellings the reads do. POST of a StatefulSet's name against
+// the machine it already materialised as pod <name>-0 is a conflict, not a silent re-apply
+// — the probe only probed the bare name, so the repeat POST re-applied the bundle.
+func TestProvisionCreateConflictResolvesTheSetSpelling(t *testing.T) {
+	pod := wsPod("cmux-wp108-1-0") // the machine a POST of cmux-wp108-1 creates.
+	f := newProvisionFixture(t, auth.RoleAdmin, pod)
+	seedProvisionGrants(t, f.store, "tester", "scratch")
+	applier := stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wp108-1",
+		`{"namespace": "scratch", "image": "registry/cmux-dev:1.4.2"}`, f.token)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("POST provision of the set's name over its <name>-0 pod = %d, want 409: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, msg := provisionError(t, rec); code != "conflict" {
+		t.Errorf("code = %q, want conflict (%s)", code, msg)
+	} else if !strings.Contains(msg, "cmux-wp108-1-0") {
+		t.Errorf("message = %q, want it to name the pod that answered", msg)
+	}
+	if len(applier.applied) != 0 || len(applier.ensured) != 0 {
+		t.Errorf("applied/ensured = %v/%v, want none — the conflict answers before the render", applier.applied, applier.ensured)
 	}
 }
 

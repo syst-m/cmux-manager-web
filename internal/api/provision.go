@@ -149,15 +149,27 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 			owner = sub.Username
 		}
 	}
-	if existing, err := r.deps.Kube.GetPod(name); err == nil {
-		if scope == nil || scope[existing.Namespace] {
-			WriteErrorf(w, req, http.StatusConflict, "conflict",
-				"a session named %q already exists in %s (§1.3): a create is idempotent at the URL, not at the cluster",
-				existing.Name, existing.Namespace)
+	// F118: the probe resolves both spellings, the same two steps sessionPod walks on the read
+	// side — the bare name, then the ordinal-0 pod a StatefulSet of that name materialises.
+	// Reading {id} accepts the set's name (F109), so "a create is idempotent at the URL" is only
+	// true if the write's probe sees what the reads resolve: POST /sessions/cmux-wp108-1 against
+	// an existing pod cmux-wp108-1-0 is a conflict, not a silent re-apply. The scope check
+	// below runs against whichever pod answered, exactly as it did against the bare name.
+	existing, err := r.deps.Kube.GetPod(name)
+	if err != nil {
+		if !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
 			return
 		}
-	} else if !kube.IsNotFound(err) {
-		WriteAuthError(w, req, err)
+		if existing, err = r.deps.Kube.GetPod(statefulSetPod(name)); err != nil && !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
+			return
+		}
+	}
+	if existing != nil && (scope == nil || scope[existing.Namespace]) {
+		WriteErrorf(w, req, http.StatusConflict, "conflict",
+			"a session named %q already exists in %s (§1.3): a create is idempotent at the URL, not at the cluster",
+			existing.Name, existing.Namespace)
 		return
 	}
 	plan := dto.DryRunResponse{
@@ -214,6 +226,14 @@ func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
 	if !ok {
 		return
 	}
+	// F115: only the pod's controller ownerReference earns the machine teardown. The
+	// StatefulSet's name is not the session's name — {id} addresses the POD — but the
+	// ordinal-strip fallback is not a safe substitute here, because DestroyMachine deletes by
+	// prefix (Services <name>, <name>-headless and every <name>-data-* PVC) and tolerates a
+	// missing StatefulSet: a CronJob's Job pod named backup-1766553600 would destroy an
+	// unrelated machine called `backup` and leave the addressed pod running. So the reference
+	// is trusted or the pod is deleted — nothing else is handed to DestroyMachine.
+	machine := controllerStatefulSet(pod)
 	plan := dto.DryRunResponse{
 		Action:    "sessions.delete",
 		SessionID: strPtrIfNotEmpty(pod.Name),
@@ -223,33 +243,53 @@ func (r *Router) handleSessionDelete(w http.ResponseWriter, req *http.Request) {
 			"startedAt": strPtrIfNotEmpty(podStartTime(pod)),
 		},
 		After: map[string]any{"state": "absent"},
-		SideEffects: []string{
-			"the StatefulSet and its Services are deleted",
-			"the workspace PVC is reclaimed unless the reclaim policy retains it",
+	}
+	// F117: the plan and the audit row name the machine that is actually torn down, not the pod
+	// that was addressed. A machine is its StatefulSet, and POST restores *it* — re-provisioning
+	// under the pod's name would mint a different set (<pod>-0) and a different machine.
+	if machine != "" {
+		plan.SideEffects = []string{
+			"the StatefulSet " + machine + " and its Services are deleted (its pod cascades)",
+			"the workspace PVC " + machine + "-data-* is reclaimed unless the reclaim policy retains it",
 			"the machine's tmux sessions die with the pod",
-		},
-		Reversibility: "provisioned again by POST /api/v1/sessions/" + pod.Name +
-			" — the same identity returns when the PVC survived",
+		}
+		plan.Reversibility = "provisioned again by POST /api/v1/sessions/" + machine +
+			" — the same machine returns when its PVC " + machine + "-data-0 survived; " +
+			"re-provisioning under the pod's name would mint a different machine"
+	} else {
+		plan.SideEffects = []string{
+			"the pod is deleted — it has no owning StatefulSet, so no machine bundle is torn down",
+			"the pod's tmux sessions die with it",
+		}
+		plan.Reversibility = "POST /api/v1/sessions/" + pod.Name +
+			" creates a NEW machine (StatefulSet " + pod.Name + ", pod " + pod.Name +
+			"-0) — this pod itself is not restored"
 	}
 	if !r.writeGate(w, req, plan, true) {
 		return
 	}
-	// The StatefulSet's name is not the session's name. {id} addresses the POD (a machine is a
-	// pod, the list is pods), and a StatefulSet's pod is always <sts>-<ordinal> — so handing
-	// DestroyMachine pod.Name asked it to delete a StatefulSet named cmux-dev-0 when the set is
-	// cmux-dev: a NotFound every delete tolerates, a 204 that tore nothing down. ownerStatefulSet
-	// is the resolver the drift route already uses (controller ownerReference, then the stripped
-	// ordinal); a bare pod with no owner IS its own machine, and keeps pod.Name.
-	owner := ownerStatefulSet(pod)
-	if owner == "" {
-		owner = pod.Name
+	if machine != "" {
+		if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, machine); err != nil {
+			WriteAuthError(w, req, err)
+			return
+		}
+	} else {
+		// The addressed object is the pod, so the pod is what goes down — same call, same grace
+		// period as restart (§4.1). A NotFound here is a concurrent teardown, which this delete
+		// already wanted.
+		if err := r.deps.Kube.DeletePod(req.Context(), pod.Name, pod.Spec.TerminationGracePeriodSeconds); err != nil && !kube.IsNotFound(err) {
+			WriteAuthError(w, req, err)
+			return
+		}
 	}
-	if _, err := applier.DestroyMachine(req.Context(), pod.Namespace, owner); err != nil {
-		WriteAuthError(w, req, err)
-		return
+	target := pod.Name
+	if machine != "" {
+		// F117: the audit trail is the only record of what a teardown destroyed, so it names the
+		// StatefulSet that went down — not a pod that was never the machine.
+		target = machine
 	}
 	r.auditAction(req, logx.AuditEvent{
-		Action: "sessions.delete", Target: pod.Name,
+		Action: "sessions.delete", Target: target,
 		Before: plan.Before, After: plan.After,
 	})
 	w.WriteHeader(http.StatusNoContent)
