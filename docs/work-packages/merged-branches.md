@@ -101,8 +101,8 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp-teststrength` | `398c1f2` | `86e095b` |
 | `wp-matrix-redrive` | `5ed97bd` | `800fb21` |
 | `wp-wizard-correctness` | `9e6b1a3` | `da47efd` |
-| `wp-teardown-f115` | `4799ba1` | HEAD-1 |
-| `wp-coverage-f113f114` | `b3b6195` | HEAD |
+| `wp-teardown-f115` | `4799ba1` | `8437590` |
+| `wp-coverage-f113f114` | `b3b6195` | `ed9be75` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
