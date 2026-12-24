@@ -105,6 +105,10 @@ type recorder struct {
 	// write. A *pgconn.PgError with Code 23505 arms the unique-violation mapping without a
 	// server in the loop.
 	execErr error
+	// queryRows, when armed, is what every QueryContext answers with: a canned result set for
+	// the multi-column reads the resolvedID row cannot shape — F88's ListForSubs scans
+	// namespace/sub/username/granted_at, four columns the "id" row never had.
+	queryRows [][]driver.Value
 }
 
 type stmtCall struct {
@@ -174,13 +178,24 @@ func (c *recordingConn) ExecContext(_ context.Context, q string, args []driver.N
 func (c *recordingConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
 	c.rec.record(q, args)
 	c.rec.mu.Lock()
+	defer c.rec.mu.Unlock()
+	if c.rec.queryRows != nil {
+		return &recordingRows{cols: []string{"namespace", "sub", "username", "granted_at"}, vals: c.rec.queryRows}, nil
+	}
 	rows := [][]driver.Value(nil)
 	if c.rec.resolvedID != "" {
 		rows = [][]driver.Value{{c.rec.resolvedID}}
 	}
-	c.rec.mu.Unlock()
 	return &recordingRows{cols: []string{"id"}, vals: rows}, nil
 }
+
+// CheckNamedValue passes driver arguments through unconverted. database/sql's default converter
+// rejects types like the []string ListForSubs sends as $1 before the driver ever sees them, while
+// the real pool (pgx stdlib) accepts them; the recording driver exists to capture what a
+// repository sends, not to re-litigate argument typing. (NamedValueChecker, not ColumnConverter:
+// on the ExecerContext/QueryerContext path database/sql consults no Stmt, so the column converter
+// is never reached — the connection's NamedValueChecker is the hook that runs.)
+func (recordingConn) CheckNamedValue(*driver.NamedValue) error { return nil }
 
 type recResult struct{}
 
@@ -320,6 +335,54 @@ func TestPostgresUsersUpsertContract(t *testing.T) {
 	}
 	if calls2[1].args[9] != nil {
 		t.Errorf("last_seen_at arg = %#v, want NULL — Upsert does not own that clock", calls2[1].args[9])
+	}
+}
+
+// TestPostgresNamespaceGrantsListForSubsContract is F88's untagged half: the shape the bulk read
+// must send — one statement, WHERE sub = ANY($1), the sub slice as the single argument — captured
+// at the driver seam like the Upsert contract above. If this regresses to a per-sub query, the
+// users list's N+1 is back and this test says so without a cluster. The round-trip behind it
+// (grouping, the UTC stamp) lives under the integration tag in postgres_integration_test.go.
+func TestPostgresNamespaceGrantsListForSubsContract(t *testing.T) {
+	ctx := context.Background()
+	rec := &recorder{queryRows: [][]driver.Value{
+		{"alpha", "sub-1", "one", t0},
+		{"solo", "sub-2", "two", t0},
+	}}
+	db := openRecordingDB(t, rec)
+	g := &PostgresNamespaceGrants{cfg: Config{Now: func() time.Time { return t0 }}, db: db}
+
+	bulk, err := g.ListForSubs(ctx, []string{"sub-1", "sub-2"})
+	if err != nil {
+		t.Fatalf("ListForSubs: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 1 {
+		t.Fatalf("ListForSubs sent %d statements, want the one bulk read (the N+1 F88 removes): %v", len(calls), calls)
+	}
+	if !strings.Contains(calls[0].query, "sub = ANY($1)") {
+		t.Errorf("bulk query = %q, want a single WHERE sub = ANY($1) read", calls[0].query)
+	}
+	subs, ok := calls[0].args[0].([]string)
+	if !ok || len(subs) != 2 || subs[0] != "sub-1" || subs[1] != "sub-2" {
+		t.Errorf("bulk args[0] = %#v, want the sub slice as the one argument", calls[0].args[0])
+	}
+	if len(bulk) != 2 || len(bulk["sub-1"]) != 1 || bulk["sub-1"][0].Namespace != "alpha" ||
+		len(bulk["sub-2"]) != 1 || bulk["sub-2"][0].Namespace != "solo" {
+		t.Errorf("ListForSubs grouped %+v, want alpha under sub-1 and solo under sub-2", bulk)
+	}
+
+	// The empty sub set must not reach the database at all.
+	before := len(rec.calls())
+	empty, err := g.ListForSubs(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListForSubs(nil): %v", err)
+	}
+	if empty == nil || len(empty) != 0 {
+		t.Errorf("ListForSubs(nil) = %+v, want an empty non-nil map", empty)
+	}
+	if after := len(rec.calls()); after != before {
+		t.Errorf("ListForSubs(nil) sent %d more statements; an empty sub set reads nothing", after-before)
 	}
 }
 

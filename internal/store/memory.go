@@ -759,6 +759,11 @@ type NamespaceRepository interface {
 	// ListForSub returns every binding for a subject — the set M8's /api/v1/me answers with —
 	// sorted by namespace.
 	ListForSub(ctx context.Context, sub string) ([]NamespaceGrant, error)
+	// ListForSubs is the bulk form of ListForSub (F88): the bindings for many subjects in one
+	// read, keyed on sub, each subject's set sorted by namespace. A subject with no bindings has
+	// no entry, and an empty subs slice reads nothing. The §9.1 users list fills a whole page's
+	// User.namespaces from this, so the page's cost stops scaling with the page size.
+	ListForSubs(ctx context.Context, subs []string) (map[string][]NamespaceGrant, error)
 	// Delete removes a binding; a missing one is ErrNotFound.
 	Delete(ctx context.Context, sub, namespace string) error
 }
@@ -802,6 +807,28 @@ func (g *MemoryNamespaceGrants) ListForSub(_ context.Context, sub string) ([]Nam
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Namespace < out[j].Namespace })
+	return out, nil
+}
+
+// ListForSubs is the bulk form of ListForSub (F88): one pass over the table under one read lock,
+// grouped by sub — the N+1 the §9.1 users list used to pay, one ListForSub scan per row, answered
+// here as a single sweep.
+func (g *MemoryNamespaceGrants) ListForSubs(_ context.Context, subs []string) (map[string][]NamespaceGrant, error) {
+	want := make(map[string]struct{}, len(subs))
+	for _, sub := range subs {
+		want[sub] = struct{}{}
+	}
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make(map[string][]NamespaceGrant, len(subs))
+	for _, grant := range g.byKey {
+		if _, ok := want[grant.Sub]; ok {
+			out[grant.Sub] = append(out[grant.Sub], grant)
+		}
+	}
+	for _, grants := range out {
+		sort.Slice(grants, func(i, j int) bool { return grants[i].Namespace < grants[j].Namespace })
+	}
 	return out, nil
 }
 

@@ -278,6 +278,23 @@ func TestPostgresNamespaceGrantsRoundTrip(t *testing.T) {
 		t.Errorf("ListForSub(nobody) = (%+v, %v), want empty", got, err)
 	}
 
+	// F88's bulk read, round-tripped: one read keyed on sub, each set sorted by namespace, a
+	// sub with no grants absent from the map. (Skips without a cluster, like the rest of this
+	// file — the statement shape is pinned untagged in postgres_test.go.)
+	bulk, err := p.Namespaces().ListForSubs(ctx, []string{"sub-1", "sub-nobody"})
+	if err != nil {
+		t.Fatalf("ListForSubs: %v", err)
+	}
+	if len(bulk) != 1 {
+		t.Fatalf("ListForSubs = %d entries, want 1 (sub-nobody holds nothing): %+v", len(bulk), bulk)
+	}
+	if got := bulk["sub-1"]; len(got) != 2 || got[0].Namespace != "alpha" || got[1].Namespace != "beta" {
+		t.Errorf("ListForSubs[sub-1] = %+v, want [alpha beta] — sorted like ListForSub", got)
+	}
+	if empty, err := p.Namespaces().ListForSubs(ctx, nil); err != nil || len(empty) != 0 {
+		t.Errorf("ListForSubs(nil) = (%+v, %v), want an empty map", empty, err)
+	}
+
 	if err := p.Namespaces().Put(ctx, NamespaceGrant{Namespace: "", Sub: "sub-1"}); !errors.Is(err, ErrInvalidConfig) {
 		t.Errorf("Put(empty namespace) err = %v, want ErrInvalidConfig", err)
 	}

@@ -951,6 +951,84 @@ func TestUserNamespacePutTrimsTheNamespace(t *testing.T) {
 	}
 }
 
+// countingGrants wraps a NamespaceRepository and counts which read the handler reaches for.
+// F88's whole point is invisible without it: the per-row ListForSub loop and the one bulk
+// ListForSubs answer the same responses, so only the call counts can tell them apart.
+type countingGrants struct {
+	store.NamespaceRepository
+	lists, bulk int
+}
+
+func (c *countingGrants) ListForSub(ctx context.Context, sub string) ([]store.NamespaceGrant, error) {
+	c.lists++
+	return c.NamespaceRepository.ListForSub(ctx, sub)
+}
+
+func (c *countingGrants) ListForSubs(ctx context.Context, subs []string) (map[string][]store.NamespaceGrant, error) {
+	c.bulk++
+	return c.NamespaceRepository.ListForSubs(ctx, subs)
+}
+
+// countingStore swaps the grant repository under an otherwise real store, so a test can watch
+// which read path the handlers take without replacing any behaviour.
+type countingStore struct {
+	store.Store
+	grants *countingGrants
+}
+
+func (s *countingStore) Namespaces() store.NamespaceRepository { return s.grants }
+
+// TestUsersListGrantsComeFromOneBulkRead is F88's guard: the §9.1 users list fills the page's
+// User.namespaces from one Namespaces().ListForSubs, not one ListForSub per row. The per-row loop
+// and the bulk read are response-identical on a healthy store, so the assertion is on the call
+// counts — the N+1 is otherwise a test-invisible regression — plus the projection itself, so a
+// bulk read that drops a sub's rows fails on the affected user's empty namespaces field.
+func TestUsersListGrantsComeFromOneBulkRead(t *testing.T) {
+	router, token, st := usersRouter(t, []auth.LocalUser{
+		{Username: "tester", Role: auth.RoleAdmin, PasswordHash: "*"},
+		{Username: "bob", Role: auth.RoleMember, PasswordHash: "*"},
+		{Username: "carol", Role: auth.RoleMember, PasswordHash: "*"},
+	})
+	seedGrants(t, st, "tester", "cmux-u-tester")
+	seedGrants(t, st, "bob", "cmux-u-bob", "shared")
+	// carol holds nothing: her namespaces must come back null, the shape nothing-granted always had.
+
+	counts := &countingGrants{NamespaceRepository: st.Namespaces()}
+	router.deps.Store = &countingStore{Store: router.deps.Store, grants: counts}
+
+	rec := doRequest(router, http.MethodGet, "/api/v1/users", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET users = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body dto.UserListResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode the users list: %v", err)
+	}
+	if counts.bulk != 1 {
+		t.Errorf("the page answered with %d ListForSubs calls, want exactly 1", counts.bulk)
+	}
+	if counts.lists != 0 {
+		t.Errorf("the page answered with %d per-row ListForSub calls — F88's N+1 is back", counts.lists)
+	}
+	want := map[string][]string{
+		"tester": {"cmux-u-tester"},
+		"bob":    {"cmux-u-bob", "shared"},
+		"carol":  nil,
+	}
+	if len(body.Users) != len(want) {
+		t.Fatalf("users list = %d rows, want %d", len(body.Users), len(want))
+	}
+	for _, u := range body.Users {
+		got := u.Namespaces
+		if len(got) == 0 {
+			got = nil
+		}
+		if !reflect.DeepEqual(got, want[u.Username]) {
+			t.Errorf("user %s namespaces = %v, want %v", u.Username, got, want[u.Username])
+		}
+	}
+}
+
 // dryRunAction decodes a §1.7 dry-run body and returns its action.
 func dryRunAction(t *testing.T, rec *httptest.ResponseRecorder) string {
 	t.Helper()

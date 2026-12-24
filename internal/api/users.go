@@ -111,13 +111,31 @@ func (r *Router) handleUsers(w http.ResponseWriter, req *http.Request) {
 	// a page is sorted the same way so two pages of the same table read as one table.
 	sort.Slice(users, func(i, j int) bool { return users[i].Username < users[j].Username })
 
+	// F88: the page's grant sets in one bulk read. namespacesOf used to run per row, so a
+	// 100-row page was 1 list plus 100 index scans of the same table; ListForSubs answers the
+	// whole sub set in one read on both drivers.
+	subs := make([]string, len(users))
+	for i, row := range users {
+		subs[i] = grantSubKey(row)
+	}
+	grantsBySub, err := r.deps.Store.Namespaces().ListForSubs(ctx, subs)
+	if err != nil {
+		// The error policy F88 had to pick, and the pick is the read surface's own: the users
+		// list does not 500 because one bulk lookup failed — namespaces degrade to empty exactly
+		// as namespacesOf always degraded them, so one bad grant read cannot take the table down.
+		// What changed is the silence: the failure is logged now, so a transient store fault is
+		// visible instead of reading forever as "nothing granted".
+		logx.Named(r.deps.Logger, logx.LoggerAPI).Warn("bulk namespace grant read failed; the page's namespaces answer empty",
+			"error", err, "users", len(users))
+		grantsBySub = map[string][]store.NamespaceGrant{}
+	}
 	body := dto.UserListResponse{TotalCount: int64(total)}
 	for _, row := range users {
 		u := store.UserDTO(row)
 		if hasTokens {
 			u.TokenCount = countTokens(tokens, row.Username)
 		}
-		u.Namespaces = namespacesOf(r.deps.Store, ctx, row)
+		u.Namespaces = grantNames(grantsBySub[grantSubKey(row)])
 		body.Users = append(body.Users, u)
 	}
 	body.NextCursor = cursor(total, len(body.Users))
@@ -135,14 +153,24 @@ func grantSubKey(u store.User) string {
 	return u.ID
 }
 
-// namespacesOf is one row's grant set — what User.namespaces carries on the list, the per-row
-// twin of the field /api/v1/me answers from the subject. A failing read leaves it nil: the list
-// is a read surface, and one bad grant lookup must not take the whole table down.
+// namespacesOf is one row's grant set — the per-row twin of the field /api/v1/me answers from the
+// subject, used by the single-row reads (the role write's response). The users list does not go
+// through it: F88 moved that page onto Namespaces().ListForSubs, one bulk read for every row.
+// A failing read leaves it nil: the list is a read surface, and one bad grant lookup must not
+// take the whole table down.
 func namespacesOf(st store.Store, ctx context.Context, u store.User) []string {
 	grants, err := st.Namespaces().ListForSub(ctx, grantSubKey(u))
-	if err != nil || len(grants) == 0 {
-		// nil for "nothing granted", the same null handleMe answers from a subject whose
-		// Namespaces authenticate left nil — the two read surfaces share one empty shape.
+	if err != nil {
+		return nil
+	}
+	return grantNames(grants)
+}
+
+// grantNames projects a grant set onto the name list User.namespaces carries. An empty set is
+// nil — the same null handleMe answers from a subject whose Namespaces authenticate left nil, so
+// the two read surfaces share one empty shape.
+func grantNames(grants []store.NamespaceGrant) []string {
+	if len(grants) == 0 {
 		return nil
 	}
 	out := make([]string, len(grants))
