@@ -3371,11 +3371,23 @@ goes down the `pod.Name` branch, and `DestroyMachine` deletes no pod at all. Tha
 > **Pointed at by** the post-merge review of `fd8eb9d`, finding 1 of 5, *major*. Verified against the
 > tree, not taken on report.
 
-**Status: Open** — two shapes, either is acceptable:
+**Status: Closed** — shape 1, trust only the ownerReference, on branch `wp-teardown-f115`.
+`handleSessionDelete` now resolves through `controllerStatefulSet` (`internal/api/sessions.go`), the
+strict sibling of `ownerStatefulSet` that reads nothing but the pod's controller ownerReference:
+a StatefulSet-owned pod tears the machine down (`DestroyMachine` with the set's name), and every
+other pod — ownerless, CronJob-owned, ReplicaSet-owned — is deleted itself via
+`kube.Client.DeletePod`, the same call restart uses. Shape 2 was rejected: verifying with
+`GetStatefulSet` first still hands `DestroyMachine` a strip-derived prefix for any pod that *does*
+name an existing set it does not own, and the tolerance for a missing set is what lets the prefix
+delete through anyway. The guard is `TestProvisionDeleteTargetsTheRealMachine`
+(`internal/api/provision_test.go`), which asserts the *value* handed to `DestroyMachine` across the
+four shapes — including the CronJob case — and that the bare-pod branch actually deletes the
+addressed pod. Mutation-checked: reverting to the strip leaves the CronJob case failing with
+`DestroyMachine calls = [[ade-sandbox backup]], want none`. The two shapes considered were:
 
 1. **Trust only the ownerReference for the destroy.** If the pod's owner is a StatefulSet, tear the
    machine down; otherwise delete the pod itself (`internal/kube/write.go:66` already has `DeletePod`).
-   This closes both halves — the wrong-destroy and the still-no-op bare pod.
+   This closes both halves — the wrong-destroy and the still-no-op bare pod. **(chosen)**
 2. **Keep the strip but verify first.** `GetStatefulSet(owner)` before `DestroyMachine`; on NotFound,
    fall back to `DeletePod`. Note that `DestroyMachine` tolerating NotFound on the StatefulSet is
    *precisely* what makes it unsafe here — it still deletes the Services and the PVC prefix.
@@ -3465,9 +3477,13 @@ actually torn down and what actually restores it.
 
 > **Pointed at by** the post-merge review of `fd8eb9d`, finding 4 of 5, *minor*.
 
-**Status: Open** — fold into F115's fix: the handler resolves the owner, so it should report the owner.
-The audit trail is the only record of what a teardown destroyed, and right now it names a pod that was
-never the machine.
+**Status: Closed** — folded into F115's fix on branch `wp-teardown-f115`, as this entry asked. The
+handler now resolves the owner before building the plan, so the executed audit row's `Target` is the
+StatefulSet that went down (the pod's own name for a bare pod), and the plan's `Reversibility` line
+offers `POST /api/v1/sessions/<set>` — the name that restores *that* machine — and says plainly that
+re-provisioning under the pod's name would mint a different one. The dry-run half is pinned by
+`TestProvisionDeletePlanNamesTheRealMachine`, the audit half by
+`TestProvisionDeleteTargetsTheRealMachine`'s StatefulSet case.
 
 ---
 
@@ -3487,11 +3503,13 @@ not, and the difference is silent — a repeat POST is a 201 and a re-apply, not
 > left it out of a package scoped to the landing page. *Minor* — **pre-existing, not introduced by
 > F109** (the probe never knew the ordinal) — but F109 is what makes it visible.
 
-**Status: Open** — the probe should resolve through the same spine the reads now use, or check both
-spellings. Four lines, plus the test obligation that comes with it: a case that POSTs the set's name
-against an existing `<name>-0` machine and expects 409. Note the interaction with F115 before fixing
-either — both touch this handler's name resolution, and F115 is the destructive one, so **F115 goes
-first**.
+**Status: Closed** — the probe now checks both spellings, the bare name then
+`statefulSetPod(name)`, the same two steps `sessionPod` walks on the read side; the scope check runs
+against whichever pod answered, exactly as before. F115 went first, as this entry ordered. The test
+obligation is `TestProvisionCreateConflictResolvesTheSetSpelling`
+(`internal/api/provision_test.go`): POST of `cmux-wp108-1` against the existing pod `cmux-wp108-1-0`
+answers 409 naming the pod, with nothing applied. Mutation-checked: removing the second spelling
+turns it back into a 201 and a re-apply.
 
 ---
 
