@@ -3028,8 +3028,12 @@ machine named `new` has its detail page permanently shadowed by the wizard.
 
 > **Pointed at by** the WP107 post-merge review, finding 8 of 11, *minor*.
 
-**Status: Open** — fix direction: reject reserved segments in the wizard's client-side check and in
-`handleSessionCreate`.
+**Status: Closed** — the commit on `wp107-web-fixes` carrying F105 (the merge names it).
+`handleSessionCreate` rejects the reserved set (`reservedSegments` beside `dnsNameish`, one entry
+today: `new`) with `validation_failed`, and the wizard's client-side check rejects the same name
+before the round trip. `TestProvisionCreateValidatesTheBody` grows the reserved-segment case —
+drop the check and it answers 201 — and the wizard test pins the client half. `docs/api.md`'s
+row-44 paragraph carries the reservation now that it is enforced.
 
 ---
 

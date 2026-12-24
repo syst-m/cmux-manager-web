@@ -251,6 +251,10 @@ func TestProvisionCreateValidatesTheBody(t *testing.T) {
 		// the gate's route lookup answers not_found for "/api/v1/sessions/", so the case
 		// is spelled with a non-empty value the handler can reject.)
 		{"undns name", "/api/v1/sessions/UPPER", `{"namespace": "scratch"}`},
+		// F105: a well-formed name the route tree reserves — `new` is the wizard. Drop
+		// the reservedSegments check and this is the case that answers 201 and shadows
+		// the wizard's own detail page forever.
+		{"reserved segment", "/api/v1/sessions/new", `{"namespace": "scratch"}`},
 	} {
 		rec := doRequestJSON(f.router, http.MethodPost, tc.path, tc.body, f.token)
 		if rec.Code != http.StatusUnprocessableEntity {

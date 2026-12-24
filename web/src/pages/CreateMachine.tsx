@@ -48,6 +48,13 @@ const TEMPLATE_DEFAULTS = {
  */
 const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
+/**
+ * F105: the {id} values the route tree reserves — `new` is this very wizard
+ * at /machines/new. The server rejects the same set with validation_failed;
+ * the wizard catches it before the round trip, the way it catches the grammar.
+ */
+const RESERVED_SEGMENTS = new Set(['new']);
+
 export function CreateMachine() {
   const me = useStore(sessionStore).me;
   const navigate = useNavigate();
@@ -84,6 +91,20 @@ export function CreateMachine() {
           {
             code: 'validation_failed',
             message: `“${id}” is not a DNS label — lowercase letters, digits and dashes, starting and ending alphanumeric (the server enforces the same grammar).`,
+            requestId: 'client',
+          },
+          422,
+        ),
+      );
+      return;
+    }
+    if (RESERVED_SEGMENTS.has(id)) {
+      setErrName(id);
+      setErr(
+        new ApiError(
+          {
+            code: 'validation_failed',
+            message: `“${id}” is reserved — it names a route of the manager (this wizard lives at /machines/new), not a machine. The server rejects the same name.`,
             requestId: 'client',
           },
           422,

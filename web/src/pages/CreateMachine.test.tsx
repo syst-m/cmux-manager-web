@@ -148,6 +148,16 @@ describe('CreateMachine', () => {
     expect(alert?.textContent).toContain('validation_failed');
   });
 
+  it('the reserved name `new` is caught before the round trip (F105)', async () => {
+    const m = mount('/machines/new', page);
+    await m.load();
+    fill(m.container, 'new');
+    submit(m.container.querySelector('form') as HTMLFormElement);
+    await m.load();
+    expect(m.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
+    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('reserved');
+  });
+
   it('a 403 reads as the server sentence beside its code, not a bare word (F103)', async () => {
     const m = mount(
       '/machines/new',

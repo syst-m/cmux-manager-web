@@ -1123,6 +1123,13 @@ func podResources(pod *corev1.Pod) dto.Resources {
 // every cosmetic name shape (an orca pod named `orca-` still gets its URL).
 var dnsNameish = regexp.MustCompile(`^[a-z0-9.-]+$`)
 
+// reservedSegments are the {id} values the route tree itself owns (F105): `new` is the
+// provisioning wizard at /machines/new, and a machine named `new` would have its detail page
+// permanently shadowed by it. The router ranks the segments correctly — the gap was that the
+// name was validated nowhere, so the reservation was a comment. Any future reserved segment joins
+// here, and handleSessionCreate rejects it with validation_failed.
+var reservedSegments = map[string]bool{"new": true}
+
 // podConnect inlines the connect pair in the list, which §4.1 says is deliberate ("the Connect panel
 // on the list page costs zero extra requests"). A cmux session has an ssh endpoint on the pod IP and
 // no ws one until v1.1's lease exists; an orca session is the mirror image — no ssh, an in-cluster ws
