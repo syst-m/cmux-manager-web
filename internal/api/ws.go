@@ -455,7 +455,15 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	// ts_ terminal-session row's id — so every socket of the session, and every socket that ever
 	// rejoins it, prints the same "attached · pid …". Kubernetes reports no process id over
 	// pods/exec; the row is what stands in for one.
-	sess.attach(&execAttachment{conn: c, container: container})
+	//
+	// F123: the seat joins the fan gated, and the gate opens only once this frame is on the wire.
+	// The pump has been running since adopt and can fan output to this socket in the window between
+	// attach and this write — the mutex keeps the frames uncorrupted but never says which came
+	// first, and the client reads the pid off the first one it is told is the exec frame. Queued
+	// frames (output, and the exit frame if the shell dies in the window) drain behind this write,
+	// in order, when prime runs below.
+	seat := &execAttachment{conn: c, container: container}
+	sess.attach(seat)
 	if sess.reapedNow() {
 		// F116's one race: resolve handed this socket back a session that the idle reaper closed in
 		// the microseconds since — resolve checked joinable() a heartbeat too early. Attaching to it
@@ -471,6 +479,13 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	_ = c.writeJSON(dto.WsExecFrame{
 		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: sess.id, StartedAt: rfc3339(sess.started),
 	})
+	// F123: the exec frame is out — open the seat's gate so the frames the session queued for this
+	// socket (output, and the end frames if the shell already died) flow behind it, in order. A
+	// failed queued write means the socket is gone; unseat it here the way fanOut unseats on a
+	// failed write, and let the read loop end report the detach.
+	if err := seat.prime(); err != nil {
+		sess.detach(c)
+	}
 	r.recordAction(req, wsAuditEvent("exec.attach", sub, session, container, "ok",
 		map[string]any{"pid": sess.id,
 			"command": strings.Join(wsExecCommand(sess.appuser, sess.name), " ")}))

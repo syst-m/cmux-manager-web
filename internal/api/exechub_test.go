@@ -17,6 +17,8 @@ package api
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -463,4 +465,82 @@ func TestExecHubResumeTokenDoesNotCrossMachines(t *testing.T) {
 		b.release()
 	}
 	wsExecHub.remove(b)
+}
+
+// TestExecSeatHoldsOutputUntilExecFrame is F123's contract at the mechanism level, and the only
+// exec-ordering test that fails *deterministically* against a tree without the gate: the pump's
+// output is fanned to an attached seat whose exec frame has not gone out, and the seat must hold
+// it — nothing reaches the client until prime runs after the exec write.
+//
+// The wire-level hammer (TestWSExecFirstFrameIsExecEveryTime in ws_test.go) asserts the same
+// contract through the real handler, but the attach→exec window it races is microseconds wide, so
+// an un-gated tree fails it only sometimes. This test drives fanOut and prime by hand, so the
+// ordering question is asked with the window pinned wide open: without the gate the frame is on
+// the wire before the test ever writes the exec frame, and the first assertion below fails every
+// run.
+func TestExecSeatHoldsOutputUntilExecFrame(t *testing.T) {
+	// One real socket, driven from both ends: the server side is the seat's conn, the client side
+	// is what the browser would read.
+	ready := make(chan *websocket.Conn, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		conn, err := wsUpgrader.Upgrade(w, req, nil)
+		if err == nil {
+			ready <- conn
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	client := wsDial(t, server.URL, "/")
+	var serverConn *websocket.Conn
+	select {
+	case serverConn = <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the test server never accepted the upgrade")
+	}
+	t.Cleanup(func() { _ = serverConn.Close() })
+
+	// The bare session: fanOut and the seat's gate touch nothing but mu and the seat list, so a
+	// session with no stream behind it is enough to drive them — and no pump exists to race here.
+	sess := &execSession{id: "ts_gate", ready: make(chan struct{})}
+	close(sess.ready)
+	seat := &execAttachment{conn: &wsConn{conn: serverConn}, container: "app"}
+	sess.attach(seat)
+
+	// The pump's first chunk, before the handler has written the exec frame: the closed gate must
+	// hold it on the seat, not on the wire. A direct write (the pre-F123 fanOut) empties nothing
+	// into the queue and puts the bytes on the wire first — this line fails on exactly that tree,
+	// every run. The queue is inspected rather than the wire because gorilla corrupts a connection
+	// whose read times out ("all future reads will return an error"), and a "nothing arrived yet"
+	// check can only be a timeout.
+	sess.fanOut([]byte("early bytes\r\n"))
+	if held := seat.held(); held != 1 {
+		t.Fatalf("fanOut with the gate closed queued %d frames, want 1 — the chunk went to the wire "+
+			"ahead of the exec frame, F123's ordering gap is open", held)
+	}
+
+	// The handler's half: the exec frame goes out first, then the gate opens and everything the
+	// session produced for this seat drains behind it, in order.
+	if err := seat.conn.writeJSON(dto.WsExecFrame{
+		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: sess.id,
+	}); err != nil {
+		t.Fatalf("write the exec frame: %v", err)
+	}
+	if err := seat.prime(); err != nil {
+		t.Fatalf("prime the seat: %v", err)
+	}
+	if held := seat.held(); held != 0 {
+		t.Fatalf("prime left %d frames queued, want 0 — the drain must empty the gate", held)
+	}
+
+	if err := client.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	messageType, body := wsRead(t, client)
+	if messageType != websocket.TextMessage || !strings.Contains(string(body), `"type":"exec"`) {
+		t.Errorf("first frame after prime = (%d, %q), want the exec text frame", messageType, body)
+	}
+	messageType, body = wsRead(t, client)
+	if messageType != websocket.BinaryMessage || string(body) != "early bytes\r\n" {
+		t.Errorf("second frame after prime = (%d, %q), want the held output as binary — the gate must buffer, not drop", messageType, body)
+	}
 }
