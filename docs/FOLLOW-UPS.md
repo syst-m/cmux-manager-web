@@ -3788,7 +3788,23 @@ pid equality across a reload and could flake for the same reason the Go test doe
 > **flaky test over a real ordering gap**, not a data race. *Important* — a flake in the exec hub is
 > the suite teaching you to ignore red.
 
-**Status: Open** — the fix is probably one line moved, but verify the premise first: `ws.go:335`'s
+**Status: Closed** — `599e790` on `wp-exec-order`, merged at `0577bc8`. The premise was checked and it was
+**false**: output is *not* queued until attach, so moving the write would have silently dropped the first
+bytes — a worse bug than the one being fixed. The fix is a gate instead. The seat starts unprimed, every
+session-side frame queues behind it, and `prime()` opens the gate once the exec frame is on the wire,
+at which point the queue drains in order. Queuing rather than moving is what makes the ordering a
+guarantee rather than a probability.
+
+Verified with the repeated runs this defect demands, because `-v` masks it:
+
+| tree | `TestWSExecCapturedArgv\|TestWSExecFailedSessionAuditsAnError -count=20 -race` |
+|---|---|
+| `main` | 1 failure in 20 |
+| branch | **0 failures in 20** |
+
+Journey 19 now grades the ordering rather than only the pid. The original direction, retained:
+
+The fix is probably one line moved, but verify the premise first: `ws.go:335`'s
 comment claims `kube.ExecStream` *owns the queue* until the exec is attached, and if that is true then
 writing the exec frame before `attach()` loses nothing and the ordering becomes guaranteed. If output
 is **not** queued until attach, moving the write would drop the first bytes and the fix is a channel
@@ -3798,6 +3814,45 @@ Two things the fix must do beyond the move: make the Go test assert the ordering
 first frame is `exec`, always, for N runs) rather than reading whatever arrives; and check whether
 `Terminal.tsx` needs a guard for output-before-exec in case the fix lands on the channel side. Note
 `-v` masking the flake — do not use a verbose run as evidence that it is fixed; use `-count=10`.
+
+---
+
+### F124 — `TestWSLiveResumeRules` writes a hard-coded token into a package-global map, so it can only pass once per process
+
+`go test ./internal/api -count=20 -race` fails **19 times in 20** on `main`. The first run passes; every
+subsequent one fails the same assertion:
+
+```
+ws_test.go:1372: an unknown-but-valid resume token is not flagged resynced
+```
+
+The cause is test-side, not product-side. `wsLiveRegistry` (`internal/api/ws.go:1304`) is a
+package-global map, and the test asserts that a well-formed token the registry *never issued* comes back
+`resynced: true` — using a hard-coded `rt_deadbeef`. The same test then asserts the opposite property a
+few lines later ("the second lookup finds the state the first registered"), which **registers**
+`rt_deadbeef` in the global map. Nothing removes it. On the second `-count` iteration the token is no
+longer unknown, so `resynced` is false and the assertion fails.
+
+Two consequences, and the second is the one that matters:
+
+1. `-count=N` — a standard CI and debugging technique — is unusable for `internal/api`. Anything that
+   reaches for it gets a wall of unrelated failures and learns to distrust them.
+2. It is a trap for the next test. Anyone adding a case that reuses a resume token inherits a failure
+   whose message points at resume semantics, not at test isolation.
+
+The product behaviour is defensible: a process-global resume registry is the design, and F121 already
+records that there are three of them (`wsLiveRegistry`, `wsExecHub`, `wsStreams`). What is missing is
+a test that resets what it dirties.
+
+> **Pointed at by** the post-merge verification of `wp-exec-order`, which ran `-count=20` to measure an
+> ordering flake and found this dominating the result instead. Baselined against `main` to establish it
+> is pre-existing and not the branch's. *Minor* — but it silently degrades a verification command.
+
+**Status: Open** — either randomise the token per run, or clear `wsLiveRegistry` between iterations.
+The second is stronger: a test helper that snapshots and restores the three process-level maps makes the
+whole package `-count`-safe and closes the trap for tests not yet written. Note the interaction with
+F123's verification, which had to isolate two tests by name so this leak could not mask the ordering
+result — a `-count`-safe package would not have needed that.
 
 ---
 
