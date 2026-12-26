@@ -4343,13 +4343,7 @@ carrying its stored `sessionId`, which is how the response says which row is the
 rule if an id ever did arrive from both lists (a future in-place rekey): the pod-spelling row wins,
 being the spelling every current write uses.
 
-The population claim, verified rather than assumed: under the deployed configuration (`db.driver:
-memory` in both the template and the rendered config) the store is an in-memory map — a restart
-clears it — and the restart that ships F120's code *is* the restart that wipes the pre-F120 rows, so
-the legacy population on a memory-driver cluster is empty. The rows persist only under
-`db.driver: postgres`, which is wired and selectable but not what the manifests deploy; there the
-population is the entry's "small", rows never expire away (the sweep flips state, nothing deletes).
-The fix is worth it for that case, where the failure is silent and the read is cheap.
+The population claim, **half** verified: under the deployed configuration (`db.driver: memory`) the memory store is an in-process map, so the restart that shipped F120's code is the restart that wiped the pre-F120 rows — that half is verified, and the reviewer confirmed no *new* set-name rows can be produced either, since the single production `IssueRequest{}` site always writes `pod.Name`. The postgres half is **not** verified and is not: `git log -S postgres` over `deploy/plain-yaml/10-config.yaml` and `deploy/templates/10-config.yaml.tmpl` shows the driver has never been anything but `memory` in this repo's history, so no postgres lease rows ever existed either. The correct claim is that the population is empty in every configuration this repo has shipped, and that the fix is forward insurance for the postgres flip rather than a repair of live data. The sentence this replaces advertised itself as verified while half of it was an assumption.
 
 Mutated at its own site: dropping the set's-name read fails
 `TestLeaseListShowsALegacyRowStoredUnderTheSetSpelling` and
@@ -4360,6 +4354,71 @@ expected result for a tiebreak the stores make unreachable.
 
 The F119 interaction stands: the rows the merged list returns still carry the schema the daemon
 cannot read, unchanged by this fix.
+
+---
+
+### F132 — `leases.session_id` has no index, so `ListBySession` is a sequential scan on a table that only grows
+
+The F131 review caught this and it is the one finding in that review worth acting on immediately,
+because the cost is **pre-existing** — F131 doubled it rather than introduced it.
+
+`internal/store/schema.go:110-111` creates only two secondary indexes on the leases table —
+`token_hash` and `previous_token_hash`. But `PostgresLeases.ListBySession` queries
+`WHERE session_id = $1 ORDER BY issued_at DESC, seq DESC` (`internal/store/postgres.go:251-253`),
+which is a **sequential scan**, not an indexed read. And the table only grows: the sweep flips state
+and nothing calls `Delete`, so every lease ever issued stays.
+
+F131 made this worse by listing under two spellings, so a lease-list request now performs the scan
+**twice**. The memory path has the same shape — `MemoryLeases.ListBySession` is an O(n) map scan under
+`RLock` (`internal/store/memory.go:160-171`), now taken twice.
+
+The register entry that closed F131 justified the cost as "one extra indexed read". **That sentence is
+wrong** and should not be left standing: there is no such index.
+
+> **Pointed at by** the F131 post-merge review, finding 1. *Minor* today — the deployed driver is
+> memory and the table is small — but it is a latent cost on the one driver where the fix has any
+> effect, and it grows without bound.
+
+**Status: Open** — `CREATE INDEX leases_session_id_idx ON leases (session_id)` alongside the query,
+which also fixes F125's pre-existing scan and is the larger win. Either that, or correct the two
+sentences in F131's entry to say "one extra scan; the `session_id` index is missing and tracked
+here". The index is the better fix, because it makes the tradeoff F131's entry claims to have made
+actually true.
+
+---
+
+### F133 — three things in the F131 change that are untested, unreachable, or able to fail the request
+
+From the same review. None is a correctness defect — the verdict was **ship** — but all three are
+things the next person to copy this pattern would inherit.
+
+**1. The re-sort is untested, and no existing test *can* reach it.** `mergeLeaseSpellings`' only
+contribution beyond concatenation is `sort.SliceStable`. In every scenario the three tests can
+construct, the input is already descending: `seedLegacyLease` stamps `IssuedAt` from `time.Now()` at
+seed time and the POST issues afterwards, so the pod row is always newer and the pod list is read
+first. **Deleting `sort.SliceStable` fails nothing.** A direct unit test with a legacy row carrying a
+*later* `IssuedAt` than the pod row is ~6 lines, and it is the only way the "keeps §8.2's list
+contract across the two spellings" claim is verified rather than asserted.
+
+**2. The dedup guard is provably unreachable, and allocated on every request.** The reasoning holds —
+`lease.NewID()` mints a random per-lease handle, both stores key rows on the ID alone, and
+`session_id` is a column never a key — so the two lists are disjoint and the `seen` map can never
+fire. The comment justifies keeping it against "a future in-place rekey", which is *the one case
+F131's own entry rules out*. Keep it if you like, but make the claim true with a unit test (duplicate
+id → one row, pod spelling wins) rather than carrying dead code described as a rule no test
+exercises.
+
+**3. A server-derived key can now fail the request with a 500.** `writeLeaseError` maps anything that
+is not `ErrNotFound` through `WriteAuthError`. If the second `List` fails — plausibly a context
+deadline, since it starts later and per F132 is a full scan — a request that would have answered 200
+with complete-for-current-rows data now answers 500. The pod rows are already in hand and valid; the
+failure is on a key the server invented, not one the caller asked about.
+
+> **Pointed at by** the F131 post-merge review, findings 2, 3 and 4. *Minor*.
+
+**Status: Open** — all three are small and belong together: the sort test, the dedup test, and a
+decision on whether the second read's failure should degrade rather than fail. Note the third
+interacts with F132: once the index exists, the deadline argument for degrading weakens.
 
 ---
 
