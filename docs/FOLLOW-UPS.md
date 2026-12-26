@@ -3947,6 +3947,52 @@ first — not by removing the signal.
 
 ---
 
+### F125 — the lease *list* resolves neither spelling, so a lease issued at the set's name is unreachable from it
+
+F120 taught the lease *issue* path to resolve the set's name to its pod and store the row under the
+pod. `handleLeaseList` was left calling `Issuer.List(ctx, pathParam(req, "id"))` with no pod read at
+all, so it lists by whatever string the caller typed. A lease issued as `cmux-wp108-1` is stored under
+`cmux-wp108-1-0`, and listing at `cmux-wp108-1` finds nothing.
+
+The fix is not as simple as adding a `GetPod`, and that is why it was left out of F120 rather than
+rushed: resolving would add a **seventh** `GetPod` site, and it would 404 the *list* for a machine that
+no longer exists — a list endpoint answering 404 for an absent collection is a behaviour change beyond
+name resolution, and the caller cannot tell "no leases" from "no such machine".
+
+> **Pointed at by** the F120 package, which found it while routing the other lease path and correctly
+> scoped it out. *Minor* — the UI lists leases through the pod spelling — but the two lease routes now
+> disagree about what a session id names, which is the asymmetry F120 existed to remove.
+
+**Status: Open** — decide the semantics first (an empty list, or a 404 that distinguishes the two
+cases), then implement. Note it interacts with F119: whatever the lease list returns, the rows it
+returns carry a schema the daemon cannot read.
+
+---
+
+### F126 — the terminal page joins on the name the URL carried, while the row records the pod the server resolved
+
+`web/src/pages/TerminalPage.tsx:93` does `list.items?.find(t => t.machine === name)`. F120 made the
+`ts_` row record the **resolved pod** (`row.machine`), and F109 made the read spine accept the
+StatefulSet's name — so a machine reached by the URL `/machines/cmux-dev` now resolves to pod
+`cmux-dev-0` on the server, while the page's `name` is still the set's name from the route. The join
+misses: the terminal exists, the row exists, and the page cannot find it.
+
+F120's package flagged this and could not fix it — `web/src` was outside its ownership. It is not
+reachable through the UI today, because every page passes `detail.id`, which is the server's own
+projection of the resolved pod. It becomes reachable the moment anything navigates or links by the set
+name, which is exactly what F109 made possible.
+
+> **Pointed at by** the F120 package as an interaction it could not own. *Minor* today, *important* the
+> moment a set-name link exists — the failure is a silently missing terminal, not an error.
+
+**Status: Open** — resolve the name once on the client, or have the page read the pod name off the
+resolved machine rather than off the route. The cheaper fix is the second: `MachineDetail` already has
+the resolved pod, so anything downstream of it should carry that and not the route's string. Note this
+is the same shape as F98 — the page acting on an identity it was given rather than one the server
+resolved.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
