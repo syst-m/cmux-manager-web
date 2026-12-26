@@ -3708,9 +3708,59 @@ the page that navigates; it did not fix the API family that the page's next acti
 > and the UI lists pods — but the set name is now accepted by reads and refused by eight other paths,
 > which is the same asymmetry F109 was filed to remove.
 
-**Status: Open** — either route these through `sessionPod`'s resolution or give them the same
-`statefulSetPod` fallback. The cheap version is one helper they all call. Note the interaction with
-F118: both are "the name resolution the reads learned, the writes did not".
+**Status: Closed, description corrected** — the entry's cheaper option, and the count in its title was
+wrong in two ways worth recording before the fix is read.
+
+*The count.* There are **six** `GetPod` sites, not eight, and only **two** of the four `ws.go` ones
+are handlers. `handleWSLive` never called `GetPod` at all — it streams from the informer cache and
+takes no machine name — so the entry's "the four WS handlers" is `handleWSExec`, `handleWSLogs`, and
+two helpers behind the logs handler: `serveWSLogs`'s per-pass re-read and `wsLogEndReason`'s UID
+comparison. The line numbers had also drifted (353/569/617/744 → 353/613/661/788 after the exec-reaper
+and exec-order merges).
+
+*The shape.* `resolvePod` (`internal/api/sessions.go`, beside `sessionPod`) is the resolution
+extracted, and it is the "one helper they all call" the entry asked for rather than a third copy:
+`sessionPod` and the create's conflict probe (F118) were each carrying their own of the two steps, and
+both now call it. It **returns the error instead of writing a response**, which is the answer to the
+entry's design question. `sessionPod` cannot serve these callers: it takes `(w, req)`, reads
+`pathParam(req, "id")` rather than a query parameter, writes its own 404, and runs the by-id scope
+check — so calling it from a lease issue or a socket upgrade would have *added* a scope ruling those
+routes never had and changed the status a client sees. Each caller keeps its own miss branch and its
+own wording (a pre-upgrade 404, `notFound`, `validation_failed`), and each still names the string the
+caller typed, so the by-id ruling is untouched: the fallback reads `<name>-0` and nothing else, so it
+cannot confirm a machine exists.
+
+Two consequences the entry did not anticipate, both of which would have made the fix a half-fix:
+
+- **`/ws/logs` resolves once but re-reads on every pass.** `serveWSLogs`'s loop called
+  `GetPod(session)` with the name off the query string. Left alone it would have looked up a
+  StatefulSet that is not a pod, missed, and ended a healthy socket with `pod_replaced`;
+  `wsLogEndReason` had the same shape and would have reported a replacement that never happened at the
+  end of every clean stream. Both now read the resolved pod. `TestWSLogsResolvesTheSetSpelling` is
+  what catches it: reverting the re-read turns the lines frame into an end frame.
+- **The lease is stored under `pod.Name`, not the `{id}` the caller typed.** `internal/lease` pins
+  `SessionID` as *"the pod name the lease was issued for"* and `ListBySession` is keyed on it, so a row
+  stored under the set's name would have been unreachable from the pod spelling every read of the
+  machine uses. Same reason the `ts_` row records the resolved pod: `DELETE /terminals/{id}` execs the
+  tmux kill with `Pod: row.Machine`, and an exec against a StatefulSet name reaches no pod.
+
+**Does the UI send the set name today? No.** Every page reaches these endpoints through `detail.id`
+(`MachineDetail.tsx:167,170`), and `detail.id` is `pod.Name` — the server's own projection of the
+resolved pod (`sessionSummary`, `internal/api/sessions.go`). The wizard's success path navigates to
+the set's name, the landing page resolves it, and every link onward carries the pod. So the set name
+reaches these paths from a hand-typed URL or a direct API client only, which is why no e2e leg can
+exercise the fix and none was added. The fix is API symmetry, not a user-visible repair.
+
+Mutations, each confirmed applied by grep before reading the failure: reverting the lease's call site
+kills `TestLeaseIssueResolvesTheSetSpelling` at a 404; reverting the terminal register's kills
+`TestTerminalsCreateResolvesTheSetSpelling` at 422 and the explicit-namespace leg at the row's
+`machine`; reverting both socket handlers' kills the two dial tests at the handshake; reverting only
+the logs re-read turns the lines frame into `pod_replaced`; reverting `wsLogEndReason` alone gives
+`pod_replaced` where `log_truncated` belongs; storing the lease under the typed `{id}` fails both its
+assertions, including the "the row is unreachable from the pod spelling" one. And neutering
+`resolvePod`'s second lookup — one mutation at the shared helper — kills all ten, F120's seven plus
+F109's `TestSessionResolvesStatefulSetName` and F118's `TestProvisionCreateConflictResolvesTheSetSpelling`,
+which is the evidence the extraction lost neither.
 
 ---
 
@@ -3855,11 +3905,44 @@ a test that resets what it dirties.
 > ordering flake and found this dominating the result instead. Baselined against `main` to establish it
 > is pre-existing and not the branch's. *Minor* — but it silently degrades a verification command.
 
-**Status: Open** — either randomise the token per run, or clear `wsLiveRegistry` between iterations.
-The second is stronger: a test helper that snapshots and restores the three process-level maps makes the
-whole package `-count`-safe and closes the trap for tests not yet written. Note the interaction with
-F123's verification, which had to isolate two tests by name so this leak could not mask the ordering
-result — a `-count`-safe package would not have needed that.
+**Status: Closed** — the entry's stronger option, and it needed no production change.
+
+`isolation_test.go` carries `snapshotWSRegistries` / `restore` / `isolateWSRegistries`: the three
+maps F121 named (`wsLiveRegistry`, `wsExecHub`, `wsStreams`), copied one mutex at a time and put back
+when the test ends. No reset hook in `ws.go` or `exechub.go` — the three globals are package-level and
+their fields are unexported, and a test in package `api` can read and write both directly, so a hook
+would be production code carrying a test-only contract and a test forgetting to call it. The snapshot
+takes **copies** of the maps, and `restore` replaces the *contents* of the map objects rather than
+swapping in new ones, so a goroutine still holding a reference keeps writing to the map the registry
+actually is. It restores the **pre-test** state rather than clearing to empty, which is what makes it
+safe to call from a test that arrives expecting state an earlier one left behind.
+
+`TestWSLiveResumeRules` calls it, and the hard-coded `rt_deadbeef` stays: randomising the token was
+the weaker option, and the entry is right that a hard-coded token is not the defect — the leak is.
+
+| `go test ./internal/api -count=20 -race` | failures in 20 |
+|---|---|
+| `main` at `f0a0f56` | **19** — every iteration but the first, all the same assertion |
+| after | **0** |
+
+One further note on the baseline: that run also carried a single `TestWSLivePollDiff` failure. It did
+not recur — not in a second full `-count=20 -race` run, nor in twenty focused runs with and without
+`-race` — and it is informer-cache timing inside `awaitCache`, not a registry leak, so it is recorded
+here rather than chased. F123's discipline applies: one red run under a loaded suite is not a result.
+
+Mutations, each confirmed applied by grep before reading the failure: removing
+`isolateWSRegistries(t)` from `TestWSLiveResumeRules` restores the baseline exactly — **19 failures
+in 20**. Making `restore` a no-op fails all three of the helper's own legs, so it is the helper doing
+the work and not the call site's placement. The three legs each reproduce one leak inside a single
+test — register, restore, register again — because a `t.Cleanup` runs after the assertion that would
+observe it, which is why they call `restore` directly instead of through the helper.
+
+**One part of the suggested fix was not applied, deliberately.** The helper is opt-in per test rather
+than wired into `newWSFixture`. A blanket restore would also *hide* two defect classes this package's
+tests exist to catch: a `release()` a socket never ran, and a session a test resolved and never
+ended. Those should fail the test that caused them. The trap is closed by the helper's documented
+trigger — a test that calls `wsLiveResume`, `wsExecResolve` or `wsAcquireStream` directly isolates
+first — not by removing the signal.
 
 ---
 

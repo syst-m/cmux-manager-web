@@ -654,8 +654,8 @@ func (r *Router) serveWSLogs(c *wsConn, req *http.Request, pod *corev1.Pod, quer
 	// pod.Name, not query's `session`. handleWSLogs resolved the caller's spelling already (F120), and
 	// every read from here on must read the object that resolution landed on: re-reading the typed name
 	// would look up a StatefulSet that is not a pod, miss, and report `pod_replaced` on a machine that
-	// is sitting there perfectly well. `session` below is what the caller asked for and only ever
-	// reaches a message.
+	// is sitting there perfectly well. `asked` is the name the caller typed; it reaches a message only,
+	// so the socket says what the client asked for while everything it reads is the pod.
 	session := pod.Name
 	asked := query.Get("session")
 	container := wsContainerName(pod, query.Get("container"))
