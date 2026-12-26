@@ -177,30 +177,58 @@ func (r *Router) handleSession(w http.ResponseWriter, req *http.Request) {
 // and one for the pod's, never a 403 that confirms the set exists.
 func (r *Router) sessionPod(w http.ResponseWriter, req *http.Request) (*corev1.Pod, bool) {
 	id := pathParam(req, "id")
-	pod, err := r.deps.Kube.GetPod(id)
+	// F109: the id named a StatefulSet, not a pod. resolvePod tries the ordinal the set owns before
+	// declaring the machine absent — and the *caller's* id is carried into every error below, so the
+	// 404 names what was asked for, not the pod that answered.
+	pod, err := r.resolvePod(id)
 	if err != nil {
-		if !kube.IsNotFound(err) {
-			WriteAuthError(w, req, err)
+		if kube.IsNotFound(err) {
+			notFound(w, req, "session", id)
 			return nil, false
 		}
-		// F109: the id named a StatefulSet, not a pod. Try the ordinal it owns before
-		// declaring the machine absent — and carry the *caller's* id into every error
-		// below, so the 404 names what was asked for, not the pod that answered.
-		pod, err = r.deps.Kube.GetPod(statefulSetPod(id))
-		if err != nil {
-			if kube.IsNotFound(err) {
-				notFound(w, req, "session", id)
-				return nil, false
-			}
-			WriteAuthError(w, req, err)
-			return nil, false
-		}
+		WriteAuthError(w, req, err)
+		return nil, false
 	}
 	if scope := r.sessionScope(req); scope != nil && !scope[pod.Namespace] {
 		notFound(w, req, "session", id)
 		return nil, false
 	}
 	return pod, true
+}
+
+// resolvePod is the name resolution itself, with none of sessionPod's response writing: read a machine
+// by either of the two spellings this API accepts — the bare name, then the ordinal-0 pod a
+// StatefulSet of that name materialises (F109) — and hand back the pod or the error.
+//
+// It exists because the resolution grew out of the read spine and the writes never followed it.
+// handleLeaseIssue, the /ws/exec and /ws/logs handlers, the terminal register and (later) the create's
+// conflict probe each inlined `GetPod(name)`, so a machine the wizard provisioned as `cmux-wp108-1`
+// could be read by either spelling and leased, terminalled or websocketed only as `cmux-wp108-1-0`
+// (F120). The helper is the "one helper they all call" that finding asked for; sessionPod and the
+// create's probe were the two that already had it, and both now call this instead of carrying a copy.
+//
+// It returns the error rather than writing it, on purpose. The callers do not share an error shape:
+// a WS handler answers 404 *before* the upgrade, the lease handler answers 404 through notFound, the
+// terminal register answers validation_failed because a machine it cannot find is a body problem and
+// not a missing row. sessionPod's (w, req) cannot serve those — and calling it from a handler whose
+// scope ruling differs would also *add* a by-id scope check that route never had. So the helper
+// resolves and returns; each caller keeps its own miss branch, and each still names the caller's own
+// string in it, which is what keeps the by-id ruling one answer rather than an oracle.
+//
+// Like the read spine's arm, this is not an existence check: it reads `<name>-0` and nothing else, so
+// it cannot invent a machine, and a name that is neither a pod nor the set owning one comes back
+// not-found exactly as the bare read would have answered it.
+func (r *Router) resolvePod(name string) (*corev1.Pod, error) {
+	pod, err := r.deps.Kube.GetPod(name)
+	if err != nil {
+		if !kube.IsNotFound(err) {
+			return nil, err
+		}
+		if pod, err = r.deps.Kube.GetPod(statefulSetPod(name)); err != nil && !kube.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	return pod, err
 }
 
 // handleSessionEvents is GET …/events (api.md §4.3): the cached Event objects for one pod, newest

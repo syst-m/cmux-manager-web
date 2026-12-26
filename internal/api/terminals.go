@@ -54,20 +54,31 @@ func (r *Router) handleTerminalsCreate(w http.ResponseWriter, req *http.Request)
 		return
 	}
 	sub, _ := auth.SubjectFrom(req)
+	// resolvePod reads either spelling the API accepts — the machine's name or the ordinal-0 pod its
+	// StatefulSet materialises (F120) — so a wizard that knows only the name it posted can register a
+	// terminal. The resolved *pod* is what the row records, not the name the caller typed: `machine` is
+	// not a label here, DELETE /terminals/{id} execs the tmux kill with Pod: row.Machine, and an exec
+	// against a StatefulSet name reaches no pod at all. The namespace resolves from the same pod.
+	resolved, resolveErr := r.resolvePod(machine)
 	ns := strings.TrimSpace(body.Namespace)
 	if ns == "" {
-		pod, err := r.deps.Kube.GetPod(machine)
+		// The namespace has nowhere else to come from, so a miss here is the answer: a validation
+		// failure naming the field the caller can supply, exactly as it always was.
 		switch {
-		case err == nil:
-			ns = pod.Namespace
-		case !kube.IsNotFound(err):
-			WriteAuthError(w, req, err)
+		case resolveErr == nil:
+			ns, machine = resolved.Namespace, resolved.Name
+		case !kube.IsNotFound(resolveErr):
+			WriteAuthError(w, req, resolveErr)
 			return
 		default:
 			writeValidationFailed(w, req, []string{
 				"namespace: required — machine " + machine + " names no namespace the cache knows"})
 			return
 		}
+	} else if resolveErr == nil {
+		// The namespace was supplied, so a miss or a failure is not this request's to judge — the
+		// pre-F120 behaviour, kept: only the name is normalised, to the pod the cache knows.
+		machine = resolved.Name
 	}
 	if scope := r.sessionScope(req); scope != nil && !scope[ns] {
 		WriteErrorf(w, req, http.StatusForbidden, "forbidden",

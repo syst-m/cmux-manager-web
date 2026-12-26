@@ -349,8 +349,12 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// The session is resolved before the upgrade so an unknown one is a 404 the client can read, not a
-	// socket that dies after accepting it.
-	pod, err := r.deps.Kube.GetPod(session)
+	// socket that dies after accepting it. resolvePod reads either spelling the API accepts — the
+	// machine's name or the ordinal-0 pod its StatefulSet materialises (F109/F120) — so the socket a
+	// page dials at the name it was handed does not depend on which of the two the URL carries. The
+	// miss branch is unchanged and still names the caller's own `session`; the scope ruling stays
+	// where it was, in the hub, and is not added here.
+	pod, err := r.resolvePod(session)
 	if err != nil {
 		if kube.IsNotFound(err) {
 			notFound(w, req, "session", session)
@@ -610,7 +614,10 @@ func (r *Router) handleWSLogs(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ws/logs requires a session query parameter")
 		return
 	}
-	pod, err := r.deps.Kube.GetPod(session)
+	// As in /ws/exec: resolvePod reads either spelling the API accepts (F109/F120), and the miss is a
+	// pre-upgrade 404 naming the caller's own `session`. Everything below then reads the *pod*, so the
+	// stream and its re-reads cannot disagree about which machine the socket is watching.
+	pod, err := r.resolvePod(session)
 	if err != nil {
 		if kube.IsNotFound(err) {
 			notFound(w, req, "session", session)
@@ -644,14 +651,20 @@ func (r *Router) handleWSLogs(w http.ResponseWriter, req *http.Request) {
 // container switch reopens the upstream read without touching the socket — §13.2's "the client
 // connection never re-dials, it is independent of the k8s read it bridges".
 func (r *Router) serveWSLogs(c *wsConn, req *http.Request, pod *corev1.Pod, query url.Values) {
-	session := query.Get("session")
+	// pod.Name, not query's `session`. handleWSLogs resolved the caller's spelling already (F120), and
+	// every read from here on must read the object that resolution landed on: re-reading the typed name
+	// would look up a StatefulSet that is not a pod, miss, and report `pod_replaced` on a machine that
+	// is sitting there perfectly well. `session` below is what the caller asked for and only ever
+	// reaches a message.
+	session := pod.Name
+	asked := query.Get("session")
 	container := wsContainerName(pod, query.Get("container"))
 
 	// §13.2's error path: previous=true with no previous instance is reported and then ignored — the
 	// SPA "falls back to current logs with a toast", so the stream continues.
 	if wsParamBool(query, "previous") && !wsHasPrevious(pod, container) {
 		_ = c.writeJSON(wsErrorFrame("previous_unavailable",
-			fmt.Sprintf("container %s in session %s has no previous instance", container, session)))
+			fmt.Sprintf("container %s in session %s has no previous instance", container, asked)))
 	}
 
 	controls := make(chan wsControl, 8)
@@ -664,7 +677,7 @@ func (r *Router) serveWSLogs(c *wsConn, req *http.Request, pod *corev1.Pod, quer
 			_ = c.writeJSON(dto.WsEndFrame{
 				WsFrame: wsEnvelope("end"), Type: "end", Reason: wsEndPodReplaced, Container: container,
 			})
-			c.closeCode(wsCloseNormal, "session "+session+" is gone")
+			c.closeCode(wsCloseNormal, "session "+asked+" is gone")
 			return
 		}
 		lines, closer, err := r.openWSLogStream(req.Context(), wsLogQuery(query, session, container))
@@ -784,8 +797,14 @@ func (r *Router) pumpWSLogs(c *wsConn, container string, podUID types.UID, lines
 // gone or its UID moved → pod_replaced, which is the signal the SPA auto-reconnects on. Anything else
 // — the API server closed a follow stream that had not gone idle — reports log_truncated, the only
 // remaining value that is not a lie. The spec's enum has no "the log simply ended" value.
+//
+// resolvePod, not GetPod: `session` here is whatever the query carried, and a miss answers
+// pod_replaced — "the machine you were watching was replaced", the signal the SPA reconnects on.
+// Under the set's spelling a bare GetPod always misses, so a clean stream end would have been
+// reported as a replacement that never happened (F120). Resolving both spellings keeps the answer
+// about the UID, which is the only thing this function is comparing.
 func (r *Router) wsLogEndReason(session string, startUID types.UID) string {
-	pod, err := r.deps.Kube.GetPod(session)
+	pod, err := r.resolvePod(session)
 	if err != nil || pod.UID != startUID {
 		return wsEndPodReplaced
 	}

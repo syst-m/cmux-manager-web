@@ -149,22 +149,17 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 			owner = sub.Username
 		}
 	}
-	// F118: the probe resolves both spellings, the same two steps sessionPod walks on the read
-	// side — the bare name, then the ordinal-0 pod a StatefulSet of that name materialises.
-	// Reading {id} accepts the set's name (F109), so "a create is idempotent at the URL" is only
-	// true if the write's probe sees what the reads resolve: POST /sessions/cmux-wp108-1 against
-	// an existing pod cmux-wp108-1-0 is a conflict, not a silent re-apply. The scope check
-	// below runs against whichever pod answered, exactly as it did against the bare name.
-	existing, err := r.deps.Kube.GetPod(name)
-	if err != nil {
-		if !kube.IsNotFound(err) {
-			WriteAuthError(w, req, err)
-			return
-		}
-		if existing, err = r.deps.Kube.GetPod(statefulSetPod(name)); err != nil && !kube.IsNotFound(err) {
-			WriteAuthError(w, req, err)
-			return
-		}
+	// F118: the probe resolves both spellings, the same two steps resolvePod walks — the bare name,
+	// then the ordinal-0 pod a StatefulSet of that name materialises. Reading {id} accepts the set's
+	// name (F109), so "a create is idempotent at the URL" is only true if the write's probe sees
+	// what the reads resolve: POST /sessions/cmux-wp108-1 against an existing pod
+	// cmux-wp108-1-0 is a conflict, not a silent re-apply. The scope check below runs against
+	// whichever pod answered, exactly as it did against the bare name. F120 turned this into the
+	// shared helper the rest of the family now calls, rather than a second copy of the two steps.
+	existing, err := r.resolvePod(name)
+	if err != nil && !kube.IsNotFound(err) {
+		WriteAuthError(w, req, err)
+		return
 	}
 	if existing != nil && (scope == nil || scope[existing.Namespace]) {
 		WriteErrorf(w, req, http.StatusConflict, "conflict",
