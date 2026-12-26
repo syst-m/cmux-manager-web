@@ -4325,14 +4325,41 @@ exists in the store and the list does not show it.
 > **Pointed at by** the F125/F126 package, as a consequence of its own fix. *Minor* — a bounded set of
 > pre-change rows on a cluster that has not been dogfooding long.
 
-**Status: Open** — three shapes, and the first is probably right:
-1. List under both spellings and merge, deduplicating on the lease id.
-2. A one-off migration that renames legacy rows to the pod spelling.
-3. Accept it and record it, on the grounds that the rows age out.
+**Status: Closed** — `58324cd` on `wp-lease-legacy`, shape 1: list under both spellings and merge,
+deduplicating on the lease id. `handleLeaseList` still reads the resolved pod first (F125's rows),
+then — when the pod's set name is derivable via `ownerStatefulSet`, the same ownerReference-or-
+ordinal rule the read spine uses — also lists under the set's name, and merges the two newest-first.
+Not shape 2: the entry's own note is the argument — the daemon cannot read the schema at all (F119),
+so renaming a key on an unreadable document fixes nothing a consumer sees. Not shape 3: the failure
+is silent, and the fix is one extra indexed read.
 
-Whichever it is, note the interaction with F119: whatever the list returns, those rows carry a schema
-the daemon cannot read, so a migration that "fixes" the key would still be fixing a key on an
-unreadable document.
+The dedup rule, and why it is a tiebreak rather than a merge decision: the lease id is a random
+per-lease handle (`lease.NewID`, 8 hex of `crypto/rand`), not a function of the machine, and both
+stores key rows on the id alone (`MemoryLeases.byID`, Postgres' primary key) — a row's spelling is
+its `session_id` field, and one id lives under exactly one spelling. A `Put` of an existing id
+replaces the row; it cannot fork it across two spellings. So the two lists are provably disjoint
+today, two rows under two spellings are two *different* leases, and the merge shows both — each DTO
+carrying its stored `sessionId`, which is how the response says which row is the legacy one. The
+rule if an id ever did arrive from both lists (a future in-place rekey): the pod-spelling row wins,
+being the spelling every current write uses.
+
+The population claim, verified rather than assumed: under the deployed configuration (`db.driver:
+memory` in both the template and the rendered config) the store is an in-memory map — a restart
+clears it — and the restart that ships F120's code *is* the restart that wipes the pre-F120 rows, so
+the legacy population on a memory-driver cluster is empty. The rows persist only under
+`db.driver: postgres`, which is wired and selectable but not what the manifests deploy; there the
+population is the entry's "small", rows never expire away (the sweep flips state, nothing deletes).
+The fix is worth it for that case, where the failure is silent and the read is cheap.
+
+Mutated at its own site: dropping the set's-name read fails
+`TestLeaseListShowsALegacyRowStoredUnderTheSetSpelling` and
+`TestLeaseListWithBothSpellingsShowsBothLeasesOnce`; dropping the pod's-name read fails
+`TestLeaseListStillShowsTheRowIssuedUnderThePodSpelling`; replacing the merge with a
+legacy-overwrite fails the both-spellings test. Disabling the id dedup alone fails nothing — the
+expected result for a tiebreak the stores make unreachable.
+
+The F119 interaction stands: the rows the merged list returns still carry the schema the daemon
+cannot read, unchanged by this fix.
 
 ---
 

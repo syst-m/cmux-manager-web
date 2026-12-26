@@ -20,6 +20,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
 	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/lease"
 )
 
 // nameSpineSet is the machine the wizard provisions and the pod the controller materialises from it.
@@ -81,6 +83,108 @@ func TestLeaseListResolvesTheSetSpelling(t *testing.T) {
 		!strings.Contains(rec.Body.String(), nameSpinePod) {
 		t.Errorf("GET the lease list by the set's name = %d %s, want the one lease stored under the pod %q",
 			rec.Code, truncate(rec.Body.String()), nameSpinePod)
+	}
+}
+
+// seedLegacyLease writes a lease row straight into the issuer's repository under the given session
+// spelling — the shape a pre-F120 handleLeaseIssue left behind when the caller typed the
+// StatefulSet's name (F131). No API path can write it any more, which is exactly why the test needs
+// the repository: the row it must find is unreachable by the very fix being tested.
+func seedLegacyLease(t *testing.T, repo lease.Repository, sessionID string) lease.Lease {
+	t.Helper()
+	doc, err := lease.NewWithToken(sessionID, "uid-"+sessionID, "legacy-token-"+sessionID)
+	if err != nil {
+		t.Fatalf("seed the legacy lease: %v", err)
+	}
+	if err := repo.Put(context.Background(), doc); err != nil {
+		t.Fatalf("put the legacy lease: %v", err)
+	}
+	return doc
+}
+
+// TestLeaseListShowsALegacyRowStoredUnderTheSetSpelling is F131's first direction: a row written
+// before F120 stored it under whatever the caller typed — the set's name — and F125's pod-only list
+// could not see it, silently. The list now reads under both spellings of the resolved machine, so
+// the legacy row answers from either spelling the caller uses. Reverting the dual-spelling read
+// (dropping the set's-name list) fails this test on both GETs.
+func TestLeaseListShowsALegacyRowStoredUnderTheSetSpelling(t *testing.T) {
+	router, token, repo := newRouterFixtureWithLeases(t, wsPod(nameSpinePod))
+	legacy := seedLegacyLease(t, repo, nameSpineSet)
+
+	for _, spelling := range []string{nameSpineSet, nameSpinePod} {
+		rec := doRequestJSON(router, http.MethodGet, "/api/v1/sessions/"+spelling+"/leases", "", token)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), legacy.ID) {
+			t.Errorf("GET the lease list by %q = %d %s, want the legacy row %s the pre-F120 issue stored under the set's name",
+				spelling, rec.Code, truncate(rec.Body.String()), legacy.ID)
+		}
+	}
+}
+
+// TestLeaseListStillShowsTheRowIssuedUnderThePodSpelling is F131's second direction: the merge must
+// not trade the current rows for the legacy ones. A lease issued through the API today is stored
+// under the pod (F120) and still answers from either spelling. Dropping the pod's-name read (the
+// list that reads the set's spelling only) fails this test.
+func TestLeaseListStillShowsTheRowIssuedUnderThePodSpelling(t *testing.T) {
+	router, token, _ := newRouterFixtureWithLeases(t, wsPod(nameSpinePod))
+
+	rec := doRequestJSON(router, http.MethodPost, "/api/v1/sessions/"+nameSpineSet+"/leases",
+		`{"ttl": "12h"}`, token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST a lease = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var issued dto.Lease
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil {
+		t.Fatalf("decode the issue response: %v", err)
+	}
+
+	rec = doRequestJSON(router, http.MethodGet, "/api/v1/sessions/"+nameSpinePod+"/leases", "", token)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), issued.LeaseID) ||
+		!strings.Contains(rec.Body.String(), `"totalCount":1`) {
+		t.Errorf("GET the lease list by the pod's name = %d %s, want exactly the issued lease %s",
+			rec.Code, truncate(rec.Body.String()), issued.LeaseID)
+	}
+}
+
+// TestLeaseListWithBothSpellingsShowsBothLeasesOnce is F131's merge rule: a machine carrying a
+// legacy row under the set's name *and* a current row under the pod's name shows both — they are
+// two different leases (the id is a random per-lease handle and both stores key rows on it alone,
+// so one id can never live under two spellings) — and each appears exactly once. Dropping the
+// set's-name read fails the count; a merge that listed one spelling twice fails the once-each
+// counts.
+func TestLeaseListWithBothSpellingsShowsBothLeasesOnce(t *testing.T) {
+	router, token, repo := newRouterFixtureWithLeases(t, wsPod(nameSpinePod))
+	legacy := seedLegacyLease(t, repo, nameSpineSet)
+
+	rec := doRequestJSON(router, http.MethodPost, "/api/v1/sessions/"+nameSpineSet+"/leases",
+		`{"ttl": "12h"}`, token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST a lease = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var issued dto.Lease
+	if err := json.Unmarshal(rec.Body.Bytes(), &issued); err != nil {
+		t.Fatalf("decode the issue response: %v", err)
+	}
+
+	for _, spelling := range []string{nameSpineSet, nameSpinePod} {
+		rec = doRequestJSON(router, http.MethodGet, "/api/v1/sessions/"+spelling+"/leases", "", token)
+		body := rec.Body.String()
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET the lease list by %q = %d, want 200: %s", spelling, rec.Code, truncate(body))
+		}
+		if !strings.Contains(body, `"totalCount":2`) {
+			t.Errorf("GET by %q: totalCount missing from %s, want 2 — the legacy row under the set's name and the row under the pod are both leases of this machine",
+				spelling, truncate(body))
+		}
+		for id, want := range map[string]int{legacy.ID: 1, issued.LeaseID: 1} {
+			if n := strings.Count(body, id); n != want {
+				t.Errorf("GET by %q: lease %s appears %d times in %s, want %d", spelling, id, n, truncate(body), want)
+			}
+		}
+		// Each row says which spelling it is stored under, so a caller never has to guess
+		// whether the set-named row is a stale duplicate of the pod-named one.
+		if !strings.Contains(body, `"sessionId":"`+nameSpineSet+`"`) || !strings.Contains(body, `"sessionId":"`+nameSpinePod+`"`) {
+			t.Errorf("GET by %q: %s, want both rows to carry their stored sessionId", spelling, truncate(body))
+		}
 	}
 }
 

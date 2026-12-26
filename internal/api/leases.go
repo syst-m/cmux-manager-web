@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"sort"
 	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
@@ -148,12 +149,68 @@ func (r *Router) handleLeaseList(w http.ResponseWriter, req *http.Request) {
 			writeLeaseError(w, req, sessionID, err)
 			return
 		}
+		// F131: and also under the *set's* spelling, because F120 only moved the write
+		// from that point forward. A row issued before F120 was stored under whatever the
+		// caller typed, and a caller who typed the set's name left a row under the set's
+		// name — a row the pod-only list above cannot see, silently. The set name comes
+		// from the resolved pod (ownerStatefulSet: the controller ownerReference, failing
+		// that the ordinal stripped), never from the caller's input, so the two reads are
+		// over two different keys and neither can repeat the other. A pod with no
+		// derivable set (a bare pod: no ownerReference, no numeric suffix) has only the
+		// one spelling and skips the second read.
+		//
+		// One metric footnote: Issuer.List observes cmxweb_leases_active per spelling,
+		// so the second read also publishes the set's own series. It is a distinct label
+		// on the same gauge, not a conflicting write, and the series it describes is the
+		// legacy rows' truth.
+		if legacyName := ownerStatefulSet(pod); legacyName != "" && legacyName != pod.Name {
+			legacy, lerr := r.deps.Issuer.List(req.Context(), legacyName)
+			if lerr != nil {
+				writeLeaseError(w, req, sessionID, lerr)
+				return
+			}
+			docs = mergeLeaseSpellings(docs, legacy)
+		}
 	}
 	body := dto.LeaseListResponse{TotalCount: int64(len(docs))}
 	for _, doc := range docs {
 		body.Items = append(body.Items, doc.DTO())
 	}
 	_ = writeDTO(w, req, http.StatusOK, body)
+}
+
+// mergeLeaseSpellings merges handleLeaseList's two reads for one machine — the rows under the
+// pod's name (every row F120+ writes) and the rows under the set's name (what a pre-F120 caller
+// stored under the name they typed, F131) — into one newest-first list, deduplicating on the
+// lease id with the pod row winning.
+//
+// The dedup is a tiebreak that the stores make nearly unreachable, and the reason matters: the id
+// is a random per-lease handle (lease.NewID), not a function of the machine, and both stores key
+// rows on it alone (MemoryLeases.byID, Postgres' primary key) — a row's spelling is its session_id
+// field, and one id lives under exactly one spelling. A Put of an existing id replaces the row, it
+// does not fork it, so the two lists can never share an id through the repository, and two rows
+// for the same machine under the two spellings are two *different* leases — a legacy one and a
+// current one, each with its own token — which the merged list must show both of, not choose
+// between. Each DTO carries its stored sessionId, so the response says which spelling each row is
+// under. The rule is still stated: if an id ever did arrive from both lists (a future in-place
+// rekey — the migration F131's entry rules out), the pod-spelling row wins, because it is the
+// spelling every current write uses and the one a caller acting on the id would land on.
+func mergeLeaseSpellings(pod, legacy []lease.Lease) []lease.Lease {
+	seen := make(map[string]bool, len(pod)+len(legacy))
+	out := make([]lease.Lease, 0, len(pod)+len(legacy))
+	for _, docs := range [][]lease.Lease{pod, legacy} {
+		for _, doc := range docs {
+			if seen[doc.ID] {
+				continue
+			}
+			seen[doc.ID] = true
+			out = append(out, doc)
+		}
+	}
+	// Both inputs arrive newest-first (Issuer.List sorts); the merge re-sorts so the
+	// combined list keeps §8.2's list contract across the two spellings, not within each.
+	sort.SliceStable(out, func(i, j int) bool { return out[i].IssuedAt.After(out[j].IssuedAt) })
+	return out
 }
 
 // handleLeaseAction is the mux handler for POST /api/v1/leases/{leaseId} — the single pattern that
