@@ -122,7 +122,34 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 # default render produced the tag form and render-check failed on it. WP25 had to pass the
 # digest on the command line to prove its own render, which is the same class of defect as
 # the LB IP below — a golden file whose inputs the Makefile does not carry.
-CMXW_IMAGE_DIGEST ?= 8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807
+#
+# The rule this value obeys is the LB IP's, stated there: **the default is whatever makes a
+# bare `make render` reproduce the committed manifests.** It had drifted from that rule. The
+# 2026-12-26 dogfood roll (007577f) moved deploy/plain-yaml/30-deployment.yaml to the
+# 607007e3… image and left this line on the v0.1.6 release digest, 8c7a9a61… — so a bare
+# render rewrote the Deployment back to the release image, `render-check` then failed on its
+# own overwrite, and CI's `manifests` job (which runs bare `make render-check`) was red on a
+# tree whose other gates were all green. That is F129's first trap in its live form: the
+# default was not the tree's identity, so the default *reverted* the tree.
+#
+# Two details about the value, both load-bearing for byte-equality:
+#
+#   The `sha256:` prefix is kept because the golden was rendered with it. 30-deployment.yaml's
+#   template substitutes `__IMAGE_DIGEST__` into a *comment* as well as into the image ref, and
+#   render-manifests.py normalizes the ref (prefix stripped) but substitutes the comment slot
+#   raw. The roll passed the digest the way `make push-local` prints it — with the prefix — so
+#   the committed comment reads `sha256:607007e3…`, and a bare-hex default reproduces every line
+#   except that one. The prefix is therefore not cosmetic here. (The wart underneath is the
+#   template's: a comment slot that renders a value means the golden depends on the *spelling*
+#   of an input. Fixing it means editing deploy/templates/**, which is a re-render-everything
+#   change and out of scope here — filed rather than forced.)
+#
+#   The v0.1.6 release digest is not lost by moving this: it stays where a release record
+#   belongs — docs/plan.md's v0.1.6 row, docs/deploy-log.md, and the `v0.1.6` tag. What this
+#   line is for is reproducing the golden files, and a pin that disagrees with the files it is
+#   supposed to reproduce is not a pin, it is a trap. Note docs/plan.md's v0.1.6 row still says
+#   `Makefile:103` pins this digest; that sentence is now stale and plan.md is not mine to edit.
+CMXW_IMAGE_DIGEST ?= sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
@@ -549,14 +576,69 @@ render:
 	CMXW_FREEIDP_CA_FILE=$(CMXW_FREEIDP_CA_FILE) \
 		python3 scripts/render-manifests.py
 
-## render-check: the golden test — render, then the committed manifests must be unchanged.
+## render-check: the golden test — a fresh render must reproduce the committed manifests.
 # Catches a template edit committed without re-rendering: a Deployment pinned to last
 # release's digest while CHANGELOG.md claims a new one.
-render-check: render
-	@test -n "$$(git status --porcelain -- deploy/plain-yaml)" && { \
+#
+# **The order is render → commit → render-check**, not render → render-check → commit (F129
+# trap 2). The comparison below is `git status`, which grades the render against *committed*
+# state, so an uncommitted render reads as staleness. docs/deploy-log.md §10 item 3 records it
+# from the roll; this is where the Makefile says it, and §11.1's runbook now says it too.
+#
+# The other half is why this target renders at all, and the trap that rendering used to cause
+# (F129 trap 1). It used to be `render-check: render`, so a bare `make render-check` re-rendered
+# with CMXW_IMAGE_DIGEST's *default*. When the working tree held a render made with different
+# inputs — a roll's, mid-flight — that re-render silently overwrote it with the default's,
+# `git status` came back clean, the target printed "ok", and the following `git add -A && git
+# commit` staged nothing. A false pass, which is worse than a failure: the gate pronounced the
+# tree consistent a moment after deleting the work it was grading.
+#
+# So the render is only allowed to overwrite a tree that agrees with it. If deploy/plain-yaml is
+# dirty on entry, snapshot it, render, and put the snapshot back — failing and naming the inputs
+# — if the render *rewrote* anything. Two details that keep the guard from crying wolf:
+#
+#   only content differences count. `diff -rq` also reports "Only in …" for a file the snapshot
+#   has and the render does not, and an untracked stray in deploy/plain-yaml is not something a
+#   render destroyed; it is something the committed-state check below reports as untracked.
+#   Filtering to "Files … differ" means the guard fires on a rewrite and on nothing else.
+#
+#   a clean tree needs no snapshot. There the committed-state check is the whole grading, and it
+#   is the one that catches a genuinely stale manifest — a template edited without re-rendering.
+render-check:
+	@set -eu; \
+	dirty=$$(git status --porcelain -- deploy/plain-yaml); \
+	snap=""; \
+	if [ -n "$$dirty" ]; then \
+		snap=$$(mktemp -d "$${TMPDIR:-/tmp}/cmxweb-render-check.XXXXXX"); \
+		cp -a deploy/plain-yaml "$$snap/plain-yaml"; \
+	fi; \
+	$(MAKE) --no-print-directory render; \
+	rewritten=0; \
+	if [ -n "$$snap" ]; then \
+		rewritten=$$(diff -rq "$$snap/plain-yaml" deploy/plain-yaml 2>&1 \
+		              | grep -c '^Files .* differ$$' || true); \
+	fi; \
+	if [ "$$rewritten" -gt 0 ]; then \
+		cp -a "$$snap/plain-yaml/." deploy/plain-yaml/; \
+		echo "FAIL: this render does not reproduce what is in deploy/plain-yaml — $$rewritten"; \
+		echo "      file(s) would have been overwritten. The working tree has been restored."; \
+		echo "      Two ways to be here: the tree holds render output made with *different*"; \
+		echo "      inputs (a roll's, mid-flight), or a hand edit that 'make render' overwrites."; \
+		echo "      Either way, do not let this target decide for you — pass the inputs to both"; \
+		echo "      targets, or commit first. This invocation would render:"; \
+		echo "        CMXW_VERSION=$(CMXW_VERSION) CMXW_IMAGE=$(CMXW_IMAGE)"; \
+		echo "        CMXW_IMAGE_DIGEST=$(CMXW_IMAGE_DIGEST) CMXW_LB_IP=$(CMXW_LB_IP)"; \
+		echo "        uncommitted on entry: $$(echo "$$dirty" | head -3 | tr '\n' ' ')"; \
+		rm -rf "$$snap"; \
+		exit 1; \
+	fi; \
+	[ -z "$$snap" ] || rm -rf "$$snap"; \
+	if [ -n "$$(git status --porcelain -- deploy/plain-yaml)" ]; then \
 		echo "FAIL: deploy/plain-yaml is stale or untracked — run 'make render' and commit"; \
-		git status --porcelain -- deploy/plain-yaml | head -20; exit 1; } || \
-		echo "ok: deploy/plain-yaml matches the templates"
+		echo "      (the order is render → commit → render-check; this target grades against HEAD)"; \
+		git status --porcelain -- deploy/plain-yaml | head -20; exit 1; \
+	fi; \
+	echo "ok: deploy/plain-yaml matches the templates"
 
 ## rules-check: promtool check rules over the rendered PrometheusRule.
 # The CRD envelope is not what promtool parses, so spec.groups is extracted first.
