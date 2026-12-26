@@ -1195,7 +1195,16 @@ function serveExecBridge(sock, head, url) {
   if (tmux) tmuxSockets.add(tmux[1]);
 
   process.stderr.write(`fake-kube-api: exec bridge: ${JSON.stringify(commands)}\n`);
-  const child = spawn('script', ['-qec', shellLine, '/dev/null'], { stdio: ['pipe', 'pipe', 'pipe'] });
+  // tmux's attach client (`new-session -A`, no -d) refuses to start when TERM is unset or `dumb` —
+  // "open terminal failed: terminal does not support clear" — and a CI runner (or any supervisor-
+  // spawned process) inherits no TERM at all, which is why journey 19 failed on the runner while
+  // passing on a dev shell. script(1) gives the PTY but not a terminal type, so the bridge supplies
+  // one: keep a usable inherited TERM, else fall back to xterm-256color (always in terminfo).
+  const term = process.env.TERM && process.env.TERM !== 'dumb' ? process.env.TERM : 'xterm-256color';
+  const child = spawn('script', ['-qec', shellLine, '/dev/null'], {
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: { ...process.env, TERM: term },
+  });
   execChildren.add(child);
   let closed = false;
   const close = () => {
