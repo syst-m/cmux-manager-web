@@ -665,19 +665,102 @@ kustomize:
 	@test -d deploy/kustomize || { echo "FAIL: deploy/kustomize missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone > /dev/null
 
-## deploy: apply the overlay into ade-sandbox
+## deploy: apply deploy/plain-yaml/*.yaml into ade-sandbox, one file at a time, in §10's order
 #
-# Not `kubectl apply -k deploy/kustomize`. The base lists `../plain-yaml/*.yaml`, and kubectl
-# (v1.37.1 / kustomize v5.8.1) refuses to load a resource above the kustomization root:
-# "security; file '…/deploy/plain-yaml/00-rbac.yaml' is not in or below
-# '…/deploy/kustomize'". That restriction is lifted by `--load-restrictor=LoadRestrictionsNone`,
-# which `kubectl kustomize` accepts and `kubectl apply` does not — so the two-step form below is
-# the same build `make kustomize` and the CI job already validate, piped into apply. The command
-# as written here had never succeeded: WP25's deploy-log records applying the plain-yaml files one
-# by one with `-f`, and `make deploy` was never the route that deployed it.
+# What it does: `kubectl apply -f` each rendered manifest in filename order — the files are
+# numbered, so shell order *is* §10's apply order — waits for
+# `certificate/cmux-manager-web-tls` to be Ready before the workload (§10's #7, the one hard
+# dependency in that table), prints a per-file summary of what landed and what did not, and
+# exits non-zero if any step failed.
+#
+# Why the files are applied individually and the kustomize build is not (F128, shape 1). The
+# piped form — `kubectl kustomize … | kubectl apply -f -` — had never succeeded, and the three
+# things wrong with it are the three this fixes:
+#
+#   - Its errors name `STDIN`. The object that failed is real (`rolebinding.rbac.authorization
+#     .k8s.io "cmux-manager-web"`) but the *file* is not, so an operator cannot grep for it or
+#     re-apply it on its own. Per file, kubectl says `error when creating
+#     "deploy/plain-yaml/00-rbac.yaml"` and the failure is locatable.
+#   - One pipe cannot express §10 at all. The table requires the Certificate to be Ready before
+#     the Deployment is applied; a single `apply -f -` submits every object at once, so the
+#     constraint is not merely unexpressed, it is unexpressible. The wait below is what makes
+#     the per-file order mean something.
+#   - Its exit code cannot say which half landed. The 2026-12-26 roll's Deployment moved because
+#     apply happens to work in order and RBAC happens to sort last — luck, not design. A change
+#     touching RBAC and nothing else would have applied nothing and reported failure.
+#
+# The object set is the same, and that is measured rather than assumed: the base kustomization's
+# only transform is `namespace: ade-sandbox`, which every object in deploy/plain-yaml already
+# carries, and `kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone`
+# yields the same 17 (kind, name, namespace) tuples as the six files. `make kustomize` still
+# validates that build; this target no longer routes through it.
+#
+# Two things this deliberately does NOT do, because both would change live permissions silently:
+#
+#   - It does not `replace` a RoleBinding whose `roleRef` has drifted (F128's shape 2).
+#     `roleRef` is immutable, so no apply can migrate it and the API rejects the object; this
+#     target reports that and leaves the migration to a person. On the 2026-12-26 cluster the
+#     live binding points at `Role/cmux-manager-web` while the manifest points at
+#     `ClusterRole/cmux-manager-web-namespaced` — and auto-replacing would have pointed the
+#     running app at a ClusterRole that does not exist in the cluster and that the credentials
+#     in use cannot create. It would have bought a green exit code by taking the deployment's
+#     permissions away.
+#   - It does not barrel through the Certificate wait. §10 calls #7 a hard dependency — a
+#     Deployment whose `tls` volume cannot mount produces a Pending pod — so that one step
+#     stops the sequence. Every *other* file's failure is reported and the loop continues,
+#     because a RoleBinding that cannot be replaced does not stop the Deployment from being
+#     applied, and an operator needs to know which half landed either way.
+#
+# DEPLOY_DRY_RUN=1 adds `--dry-run=server` to every apply. That is how this target is verified
+# without touching the cluster: it exercises the loop, the wait and the summary, and writes
+# nothing.
+#
+# What this target cannot fix, stated so it is not mistaken for a bug in the target: applying
+# 00-rbac.yaml's cluster-scoped half (three ClusterRoles, two ClusterRoleBindings) needs
+# credentials that may grant them. The kubeconfig in use on the build host authenticates as
+# `system:serviceaccount:ade-sandbox:cmux-dev`, which the API rejects with "attempting to grant
+# RBAC permissions not currently held" — and the ClusterRoleBinding errors that follow are a
+# cascade of that, not independent failures: a binding whose roleRef names a ClusterRole that
+# was never created reports `NotFound`. Until an operator with cluster-admin applies that file,
+# `make deploy` reports it failed and exits non-zero. That is the honest answer.
+DEPLOY_DRY_RUN ?= 0
 deploy:
-	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone \
-		| kubectl apply -n ade-sandbox -f -
+	@test -d deploy/plain-yaml || { echo "FAIL: deploy/plain-yaml missing — run 'make render'"; exit 1; }
+	@set -uo pipefail; \
+	flags=""; \
+	if [ "$(DEPLOY_DRY_RUN)" = "1" ]; then flags="--dry-run=server"; fi; \
+	landed=""; failed=""; stopped=""; \
+	for f in deploy/plain-yaml/*.yaml; do \
+		echo "==> kubectl apply -n ade-sandbox $$flags -f $$f"; \
+		if kubectl apply -n ade-sandbox $$flags -f "$$f"; then \
+			landed="$$landed $$f"; \
+		else \
+			failed="$$failed $$f"; \
+			echo "FAIL: $$f did not apply — kubectl's output above names the object"; \
+		fi; \
+		case "$$f" in \
+			*20-service.yaml) \
+				echo "==> waiting for certificate/cmux-manager-web-tls Ready (deployment.md §10's #7)"; \
+				if ! kubectl -n ade-sandbox wait --for=condition=Ready \
+				        certificate/cmux-manager-web-tls --timeout=120s; then \
+					echo "FAIL: certificate/cmux-manager-web-tls is not Ready within 120s."; \
+					echo "      §10's #7 is a hard dependency — the Deployment's tls volume cannot"; \
+					echo "      mount until it is — so the sequence stops before the workload."; \
+					stopped="yes"; break; \
+				fi;; \
+		esac; \
+	done; \
+	echo "---"; \
+	echo "applied:$${landed:- none}"; \
+	echo "failed: $${failed:- none}"; \
+	if [ -n "$$stopped" ]; then \
+		echo "FAIL: stopped at the Certificate wait — the manifests after it were not applied"; exit 1; \
+	fi; \
+	if [ -n "$$failed" ]; then \
+		echo "FAIL: the cluster is not converged — fix the files above and re-run 'make deploy'"; \
+		exit 1; \
+	fi; \
+	echo "ok: every manifest applied"
 
 ## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
 ## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
