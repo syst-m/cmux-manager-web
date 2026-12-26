@@ -105,6 +105,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp-coverage-f113f114` | `b3b6195` | `ed9be75` |
 | `wp-exec-reaper` | `a442354` | `1c0a6e0` |
 | `wp-exec-order` | `da0e286` | `0577bc8` |
+| `wp-g12-matrix` | `278c4cb` | `fddcf3f` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
