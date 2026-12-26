@@ -119,9 +119,9 @@ func isolateWSRegistries(t *testing.T) {
 
 // TestWSRegistryIsolationResetsTheLiveRegistry is F124's failure, stated as a contract: the same
 // hard-coded token must come back `resynced: true` twice in a row, with a restore between them.
-// Without the restore the second lookup finds what the first registered and the assertion TestWSLiveResumeRules
-// makes about a *known* token is the one that fires — which is how the finding presented: a failure
-// about resume semantics on iteration two.
+// Without the restore the second lookup finds what the first registered, and the assertion
+// TestWSLiveResumeRules makes about a *known* token is the one that fires — which is how the finding
+// presented: a failure about resume semantics on iteration two.
 func TestWSRegistryIsolationResetsTheLiveRegistry(t *testing.T) {
 	sub := auth.Subject{ID: "sub_isolate_live", Role: auth.RoleAdmin}
 	const token = "rt_isolate_probe"
