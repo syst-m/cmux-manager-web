@@ -4040,17 +4040,42 @@ Three things make this worse than a one-line inconvenience:
 > *Minor* — a workaround exists (`TAG=$(git rev-parse --short HEAD)`) and is what the roll used — but it
 > is a workaround nobody documented, found by being blocked.
 
-**Status: Open** — two shapes, and the second is the one that actually prevents this:
+**Status: Closed** — `c1ddfc3` on `wp-deploy-gates`, and **both** shapes, because they cover
+different collisions and neither covers the other. Shape 2 is the default now, with one deviation
+from the entry's text: `TAG ?= $(shell git describe --tags --always --dirty)` rather than
+`git rev-parse --short HEAD`. The describe form carries the release version as well as the
+commit, so the Job name answers "what built this" and not only "when"; and `make sha-check` greps
+`scripts/*.sh` for `rev-parse --short` and fails on it, so the entry's literal would have put the
+script on the wrong side of a gate whose reasoning is sound even where its grep is blunt. Rather
+than route around the grep, `scripts/kaniko-build.sh` derives its own default from `VERSION` —
+one derivation of the same fact, the Job name and the `--build-arg VERSION=` cannot disagree, and
+there is nothing left to object to. `--dirty` is kept for the same reason it is in `VERSION`: a
+build off a dirty tree gets a name of its own instead of colliding with the clean one.
+`make -n push-local` resolves to `job/cmxweb-kaniko-v0.1.6-167-g05fcb76`.
 
-1. Have `kaniko-build.sh` delete a Job of the same name before submitting it (`kubectl delete job
-   --ignore-not-found`), so re-running with the same TAG is idempotent.
-2. Make the default TAG carry the commit — `TAG ?= $(shell git rev-parse --short HEAD)` — so the name
-   changes with the tree and a stale Job can never collide. This also makes the Job name identify what
-   it built, which the `dev` default never did.
+Shape 1 is the guard for what a moving name does not reach: a deliberate re-run under one explicit
+release tag (`make push-local TAG=v0.1.6`), and a rebuild whose context changed in a way `git
+describe` cannot see — untracked files, which `--snapshot-mode=redo` does build from.
 
-Either way the runbook in `docs/deployment.md` should state the constraint, and `make push-local`'s
-recipe should not be piped in a way that can mask its exit code. Note the interaction with the ledger:
-a Job name that encodes the commit is also the name an operator will see when asking "what built this".
+The delete is not unconditional, and that is the part worth reading. A **finished** Job of the
+name is deleted before the new one is submitted; a **running** one is refused, named, and left
+alone, with the wait command printed. Deleting a build in flight and then reporting success for a
+build that never finished is the misreading this entry's third complaint recorded, so the guard
+exists to prevent the fix from committing it. `scripts/test_kaniko_build.sh` grades all three
+worlds (`STUB_JOB_STATE=missing|stale|running`) and is mutation-checked: with the running-Job
+refusal deleted from a copy of the script, the `running` case fails because the script deletes
+the in-flight Job and applies anyway.
+
+The runbook now states the constraint (`docs/deployment.md` §11.1, step 1, and §9.1's script copy
+is unchanged history), and `make push-local` runs under `set -euo pipefail` so the digest parse
+inside it cannot be masked by `sed`/`tail` exiting 0 — the half of the piped-target complaint the
+recipe owns. An operator piping the *target* through `tail` is still their shell's doing; the
+target says so in its comment.
+
+Residual, stated rather than buried: the kaniko route no longer produces `:dev`, because the
+default tag is now a commit. `make image` (buildx) still does, every manifest pins a digest, and
+nothing resolves an image by that tag — but `:dev` is no longer the dogfood tag, and a reader
+looking for it there will not find it.
 
 ---
 
@@ -4087,10 +4112,44 @@ not tell from the exit code which half landed.
 > **Pointed at by** the dogfood roll, which used `make deploy` as documented. *Important* — the
 > documented deploy route does not deploy, and its failure mode hides what did.
 
-**Status: Open** — either make the target apply the files individually (the route the deploy-log
-actually records), or split RBAC into a step that tolerates an unchanged `roleRef` (compare, then
-`replace` only when the subject set differs). Whichever it becomes, the target's comment should stop
-documenting its own failure as history and start describing what it does.
+**Status: Closed** — `0aefefc` on `wp-deploy-gates`, **shape 1**, and shape 2 is rejected on
+evidence rather than taste. `make deploy` now applies the six rendered files one at a time in
+§10's order, waits for `certificate/cmux-manager-web-tls` to be Ready before the workload, prints
+which files landed and which did not, and exits non-zero if any failed. The piped kustomize form is
+gone, and with it the two things it could not do: name the file in its errors instead of `STDIN`,
+and express §10's ordering at all — a single `apply -f -` submits every object at once, so the
+Certificate-before-Deployment constraint was not merely unexpressed, it was unexpressible. The
+object set is unchanged and that is measured, not assumed: the base kustomization's only transform
+is `namespace: ade-sandbox`, which every object already carries, and
+`kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone` yields the same 17
+(kind, name, namespace) tuples as the six files. `make kustomize` still validates that build.
+
+Shape 2 — compare the `roleRef`, `replace` when the subjects differ — would have made the target
+exit 0 on the 2026-12-26 cluster by taking the running app's permissions away. The live
+`RoleBinding cmux-manager-web` points at `Role/cmux-manager-web`; the manifest points at
+`ClusterRole/cmux-manager-web-namespaced`, which **does not exist in the cluster** and cannot be
+created by the credentials on the build host. A replace would have repointed the deployment at a
+nonexistent ClusterRole. The target reports the conflict and prints the command that would migrate
+it, and leaves the decision to a person.
+
+Verified without touching the cluster, via `make deploy DEPLOY_DRY_RUN=1` (`--dry-run=server` on
+every apply): five files apply, `00-rbac.yaml` fails, the Certificate wait reports `condition met`,
+the summary names both lists, and the target exits 1.
+
+**Two residuals this entry does not cover, both found while closing it.** Neither is a Makefile
+defect and neither is fixed here:
+
+1. The cluster-scoped half of `00-rbac.yaml` (three ClusterRoles, two ClusterRoleBindings) is
+   **absent from the cluster**, and the build host's kubeconfig authenticates as
+   `system:serviceaccount:ade-sandbox:cmux-dev`, which the API rejects with "attempting to grant
+   RBAC permissions not currently held". So `make deploy` will report that file failed and exit
+   non-zero on this box until an operator with cluster-admin applies it. The
+   `clusterrolebindings … not found` errors quoted above are a *cascade* of that rejection, not
+   independent failures — a binding whose `roleRef` names a ClusterRole that was never created
+   reports NotFound — which the entry's quotation presented as two problems.
+2. The drifted `roleRef` itself. The live binding is older than the manifest that replaced it, and
+   nothing in the repo records when or why. Migrating it is a permissions decision, not a code
+   change.
 
 ---
 
@@ -4122,19 +4181,62 @@ with the version the **binary** carries, read back from the running pod.
 > **Pointed at by** the dogfood roll, which hit all three in sequence. *Important* — trap 1 loses work
 > silently and trap 3 makes the final gate fail for a reason that reads like a versioning mistake.
 
-**Status: Open** — the fixes are small and mostly documentary:
+**Status: Closed** — `1460c73` (traps 1 and 2) and `4e1550e` (trap 3) on `wp-deploy-gates`. All
+three, and trap 1's fix is stronger than the entry's first option.
 
-1. Make `render-check` pass its inputs through, or have it fail loudly when `CMXW_IMAGE_DIGEST` is at
-   its default while a render was just made with a different one.
-2. State the render → commit → render-check order in the target's comment and in `docs/deployment.md`
-   §11's runbook. The deploy-log already records it; the Makefile does not.
-3. Give the dogfood roll an explicit route: render `CMXW_VERSION` from the running binary, or let
-   `verify` accept a `-158-g<sha>` suffix as matching the bare tag. Option 2 is the smaller change and
-   keeps releases strict.
+**1 — the silent revert.** Passing the inputs through was not enough, because the trap is not that
+the inputs go missing: it is that a *bare* `render-check` re-renders with the defaults and then
+finds a clean tree, so it prints `ok` and the commit that follows stages nothing. A false pass is
+worse than a failure — the gate pronounced the tree consistent a moment after deleting the work it
+was grading. So the render is now only allowed to overwrite a tree that agrees with it: if
+`deploy/plain-yaml` is dirty on entry it is snapshotted, and if the render *rewrote* anything the
+snapshot goes back and the target fails naming the inputs it would have used. Only content
+differences count, so an untracked stray reaches the committed-state check instead of tripping the
+guard. Verified both ways: a dirty tree rendered with a different digest fails and comes back
+byte-identical; an untracked stray does not trip the guard and reaches the order message.
 
-Note the interaction with F127: a dogfood roll currently needs a commit-scoped kaniko TAG, a
-hand-read version for the manifest, and a per-file apply because `make deploy` cannot do RBAC. Three
-manual steps, none documented as required.
+The entry's alternative — "fail loudly when the digest is at its default while a render was just
+made differently" — needs a way to tell a default from a passed value, and `$(origin …)` would
+give it, but it would still let the render run before the verdict. The snapshot guard needs no
+such distinction and protects a hand edit as well as a roll's render.
+
+**The default digest was the live form of this trap, and the entry did not name it.**
+`CMXW_IMAGE_DIGEST`'s documented job is "the value that makes a default render reproduce the
+committed manifest"; the roll (`007577f`) moved `30-deployment.yaml` to `sha256:607007e3…` and left
+the line on the v0.1.6 release digest, so a bare `make render` rewrote the Deployment back to the
+release image, `render-check` failed on its own overwrite, and CI's `manifests` job — which runs
+bare `make render-check` — was red on a tree whose other gates were green. The default now carries
+the rolled digest, `sha256:` prefix included: the template substitutes `__IMAGE_DIGEST__` into a
+comment as well as the image ref, only the ref is normalized, and the golden was rendered with the
+prefix, so a bare-hex default reproduces every line except that one. The wart underneath is the
+template's — a comment slot that renders a value makes the golden depend on the *spelling* of an
+input — and fixing it means editing `deploy/templates/**`, a re-render-everything change. Filed,
+not forced.
+
+**2 — the order.** Now stated in `render-check`'s comment, in its failure message, in
+`make push-local`'s closing hint, and in `docs/deployment.md` §11.1, which is rewritten around the
+real sequence (build → render → commit → render-check → deploy → verify) and no longer tells the
+operator to `make render CMXW_IMAGE=<repo>@sha256:…` — a form that fails outright now that
+`CMXW_IMAGE_DIGEST` has a non-empty default, since `render-manifests.py` rejects an `@`-bearing
+image plus a digest.
+
+**3 — the version.** The entry's option 2, as recommended: `vX.Y.Z-<commits>-g<sha>` satisfies a
+manifest reading `vX.Y.Z`. Releases stay strict, a dogfood roll verifies clean, and no moving
+string enters a golden file. Mutation-checked eight ways against the live pod — `v0.2.0`,
+`v0.1.6-158`, `v0.1.6-dirty`, `v0.1.60-1-gabcdef0` (a longer tag that merely starts with the
+manifest's string), `v0.1.6-158-gXYZ9999` (non-hex) and `v0.1.6-158-gd5f3f91-dirty` all fail with
+rc=2; `v0.1.6-158-gd5f3f91` and bare `v0.1.6` pass. Deleting the tolerance makes the real dogfood
+case fail, so it is load-bearing. The battery also caught a bug in the fix itself: the restructured
+`case` had lost its `exit 1`, so a failing comparison printed FAIL and exited 0.
+
+**The interaction with F127 is closed from the other side.** A dogfood roll no longer needs a
+commit-scoped TAG by hand (it is the default), no hand-read version for the manifest (verify
+accepts describe's shape), and no per-file apply (`make deploy` does it and reports which half
+landed). §11.1 says all of it.
+
+Residual not fixed here: `docs/plan.md`'s v0.1.6 row still asserts that `Makefile:103` pins the
+v0.1.6 release digest. That sentence is stale as of this change and plan.md is not in scope to
+edit.
 
 ---
 

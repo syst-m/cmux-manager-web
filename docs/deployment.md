@@ -1994,38 +1994,103 @@ kubectl -n ade-sandbox get svc cmux-manager-web \
 kubectl apply -f deploy/plain-yaml/30-deployment.yaml
 ```
 
+**`make deploy` is this sequence, automated** — one `kubectl apply -f` per file in the order the
+table numbers them, the Certificate wait between the Services and the workload, and a summary of
+which files landed and which did not (`DEPLOY_DRY_RUN=1` runs it against
+`--dry-run=server`). The block above is the manual route and is still the right one for a single
+file. Two differences from it are deliberate: the Certificate is applied *inside*
+`20-service.yaml`, so the wait that this table places before the Service is placed after it — the
+constraint that matters is Certificate-Ready-before-Deployment, and on a first install the wait
+cannot precede the object it waits for. And a file that fails does not stop the ones after it,
+because an operator needs to know which half landed; the target still exits non-zero.
+
+What `make deploy` will not do is migrate a `RoleBinding` whose `roleRef` has drifted. `roleRef`
+is immutable, so no apply can change it, and replacing the live object to force it would swap the
+running app's permissions for a green exit code. The target reports the conflict and leaves the
+decision to a person: `kubectl -n ade-sandbox replace --force -f deploy/plain-yaml/00-rbac.yaml`,
+or delete the binding and re-apply, once you have confirmed the ClusterRole it will point at
+exists.
+
 ---
 
 ## 11. Runbook
 
 ### 11.1 Roll the manager
 
+Restart on the digest already pinned — no manifest change, fresh pods. The Deployment is
+`cmux-manager-web`, which is what every manifest in `deploy/` renders; there is no `cmxweb`
+Deployment or Service to name:
+
 ```bash
-kubectl -n ade-sandbox rollout restart deploy/cmxweb           # same digest, fresh pods
-kubectl -n ade-sandbox rollout status deploy/cmxweb --timeout=120s
+kubectl -n ade-sandbox rollout restart deploy/cmux-manager-web
+kubectl -n ade-sandbox rollout status deploy/cmux-manager-web --timeout=120s
 ```
 
-Or move the version — the normal path, because the Deployment pins a **digest**, not a tag
+To move the version — the normal path, because the Deployment pins a **digest**, not a tag
 (§3's rationale: the registry has a mutable tag space and a documented lying-cache failure, so a
-tag in a manifest is a promise the registry can break):
+tag in a manifest is a promise the registry can break). The sequence below is the whole route, and
+the **order of the middle two steps is not the order the names suggest**:
 
 ```bash
-make push-local TAG=v0.1.1                                      # §9.1
-# The pushed digest comes out of the kaniko Job's own log; kaniko writes one line per stage and
-# names the manifest it pushed. (When the image is built on the dev machine instead — `make
-# image` — the equivalent is `docker buildx imagetools inspect <repo>:v0.1.1`.)
-DIGEST=$(kubectl -n ade-sandbox logs "job/cmxweb-kaniko-v0.1.1" \
-         | sed -n 's/.*[[:space:]]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1)
-test ${#DIGEST} -eq 71 || { echo "no digest parsed from the kaniko log"; exit 1; }
+# 1. Build. TAG defaults to `git describe --tags --always --dirty` — the same string the binary is
+#    stamped with — so the Job is named after the tree it built (`cmxweb-kaniko-v0.1.6-167-g05fcb76`)
+#    and a second build can never collide with a finished one, because a Job's spec.template is
+#    immutable (F127). An explicit TAG is still the release form: `make push-local TAG=v0.1.1`.
+make push-local                       # §9.1; prints sha256:… and the next four commands
+DIGEST=<paste the sha256:… it printed>   # or recover it by hand, below
 
-make render CMXW_IMAGE=10.10.111.134:5000/ade-sandbox/cmux-manager-web@$DIGEST
-kubectl apply -f deploy/plain-yaml/30-deployment.yaml
-kubectl -n ade-sandbox rollout status deploy/cmxweb
+# 2. Render, and KEEP the inputs. render-check re-renders with whatever it is given and then
+#    grades against COMMITTED state, so a bare `make render-check` here would overwrite this
+#    render with the Makefile's defaults and the commit that follows would find nothing to stage
+#    (F129 trap 1). Hence render → commit → render-check, not render → render-check → commit
+#    (trap 2).
+IMG=10.10.111.134:5000/ade-sandbox/cmux-manager-web
+make render CMXW_IMAGE=$IMG CMXW_IMAGE_DIGEST=$DIGEST
+git add -A && git commit -m "roll: pin <digest>"
+
+# 3. Grade, deploy, verify — the same inputs to render-check.
+make render-check CMXW_IMAGE=$IMG CMXW_IMAGE_DIGEST=$DIGEST
+make deploy        # one file at a time in §10's order; DEPLOY_DRY_RUN=1 to see it first
+make verify        # the running binary's build_info against the rendered manifest
 ```
+
+`make push-local` prints steps 2–4 itself with the digest filled in, which is the short route
+through this sequence. Recovering the digest by hand, if the target's copy is gone: kaniko
+writes `Pushed <registry>/<repo>@sha256:<hex>`, so the delimiter between the repository and the
+digest is an `@`, not whitespace — a sed that accepts only whitespace matches nothing and reports
+"no digest parsed" from a build that pushed cleanly.
+
+```bash
+DIGEST=$(kubectl -n ade-sandbox logs "job/cmxweb-kaniko-$(git describe --tags --always --dirty)" \
+         | sed -n 's/.*[[:space:]@]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1)
+test ${#DIGEST} -eq 71 || { echo "no digest parsed from the kaniko log"; exit 1; }
+```
+
+Run that **before** step 2's commit: the Job is named after the commit that was built, and
+committing the render moves `HEAD`. (When the image is built on the dev machine instead —
+`make image` — the equivalent is `docker buildx imagetools inspect <repo>:<tag>`.)
 
 The digest is committed back into `deploy/plain-yaml/`, which is why `render-check` exists: a
 roll done by hand without re-rendering leaves the *manifest* on the old digest while
 `CHANGELOG.md` claims the new one.
+
+Three things this runbook does not promise, each of which cost a step in the 2026-12-26 roll and
+is recorded in [FOLLOW-UPS](FOLLOW-UPS.md) as F127–F129:
+
+- **`make deploy` applies one file at a time, in §10's order**, and reports which landed. It does
+  not silently migrate a `RoleBinding` whose `roleRef` has drifted — `roleRef` is immutable, so
+  no apply can, and the target names the conflict instead. Its cluster-scoped half
+  (`00-rbac.yaml`: three ClusterRoles, two ClusterRoleBindings) needs credentials that may grant
+  them; with a namespace-scoped identity it reports that file failed and exits non-zero while the
+  other five apply.
+- **`make verify` accepts a `git describe` suffix.** A dogfood roll's binary reports
+  `v0.1.6-158-gd5f3f91` while the manifest says `v0.1.6`, and that is a pass — the rule is that
+  `vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`. A release must match exactly,
+  and a `-dirty` build fails.
+- **`make render-check` will not overwrite a render it cannot reproduce.** If `deploy/plain-yaml`
+  is dirty and the render changes it, the tree is restored and the target fails naming the
+  inputs. That is the guard against the silent revert; the price is that a hand edit in
+  `deploy/plain-yaml` has to be committed or reconciled before `render-check` will run.
 
 ### 11.2 Pin to a digest
 
@@ -2033,7 +2098,7 @@ roll done by hand without re-rendering leaves the *manifest* on the old digest w
 tag is documentation:
 
 ```bash
-kubectl -n ade-sandbox patch deploy cmxweb --type=json \
+kubectl -n ade-sandbox patch deploy cmux-manager-web --type=json \
   -p='[{"op":"replace","path":"/spec/template/spec/containers/0/image","value":"10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:<digest>"}]'
 ```
 
@@ -2041,7 +2106,7 @@ Verify what is actually running — the binary reports its own stamped commit, a
 exposes the same pair to Prometheus ([observability](observability.md#1-the-self-metrics-surface)):
 
 ```bash
-kubectl -n ade-sandbox exec deploy/cmxweb -- /usr/local/bin/cmxweb version
+kubectl -n ade-sandbox exec deploy/cmux-manager-web -- /usr/local/bin/cmxweb version
 # (distroless: no shell, so use the binary directly — kubectl exec needs no shell)
 ```
 
@@ -2055,7 +2120,7 @@ kubectl -n ade-sandbox get secret cmux-manager-web-auth -o jsonpath='{.data.admi
 PW=$(openssl rand -base64 33)
 kubectl -n ade-sandbox patch secret cmux-manager-web-auth --type=merge \
   -p "$(printf '{"stringData":{"admin-password":"%s"}}' "$PW")"
-kubectl -n ade-sandbox rollout restart deploy/cmxweb
+kubectl -n ade-sandbox rollout restart deploy/cmux-manager-web
 ```
 
 The first step prints a live credential to the terminal *and into your shell history*, which is

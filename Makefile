@@ -59,8 +59,38 @@ BUILDER    ?=
 BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
 
 # kaniko path (§9.1): the cluster's own build, from inside the sandbox pod.
-# `make push-local TAG=v0.1.1` is the runbook form; the job name follows the tag.
-TAG         ?= dev
+#
+# TAG defaults to what the tree *is*, not `dev` (F127). A Job's `spec.template` is **immutable**
+# and the Job is named `cmxweb-kaniko-$(TAG)`, so a fixed default name collides the moment a
+# second build needs different `--build-arg` values: the API rejects it by serialising the entire
+# pod spec to report that one field (`field is immutable`, several thousand characters) and never
+# names the Job that is already there. `dev` collided on every rebuild — the 2026-12-26 roll had
+# to work around it with a commit-scoped TAG. Making that the default means the name changes with
+# the tree, so a stale Job can never collide, and the Job name now says what it built, which `dev`
+# never did.
+#
+# The form is `git describe`, the same command VERSION above uses, and not
+# `git rev-parse --short HEAD` as the entry suggested. Two reasons, and the second is the one that
+# decided it:
+#
+#   it carries the release version as well as the commit — `v0.1.6-167-g05fcb76` answers "what
+#   built this" from the Job name alone, where a bare short SHA answers only "when";
+#   `make sha-check` greps scripts/*.sh for `rev-parse --short` and fails on it, because a short
+#   SHA is not a valid *version stamp*. That is right about a stamp and blunt about a name, but
+#   the honest answer is not to route around a grep: scripts/kaniko-build.sh now derives its own
+#   default from VERSION rather than computing a second short SHA, so there is nothing left for
+#   the gate to object to and the Job name and the build args cannot disagree about what the build
+#   is. `--dirty` is kept for the same reason it is in VERSION: a build off a dirty tree gets a
+#   name of its own instead of colliding with the clean one.
+#
+# `make push-local TAG=v0.1.1` is still the runbook form for a release, and a *deliberate* re-run
+# under one tag is idempotent: scripts/kaniko-build.sh deletes a finished Job of the same name
+# before submitting (and refuses to touch one that is still running).
+#
+# Consequence worth stating rather than discovering: the kaniko route no longer produces `:dev`.
+# `make image` (buildx) still does, and every manifest pins a digest, so nothing resolves an image
+# by that tag — but a reader looking for `:dev` as the dogfood tag will not find it here.
+TAG         ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 NODE        ?= $(shell kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}')
 # NODE derived, not named (F77): the kaniko pod must attach the RWO context PVC, which only
 # attaches where cmux-dev-0 runs — a hardcoded name goes stale on every reschedule. `?=` keeps it
@@ -106,7 +136,34 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 # default render produced the tag form and render-check failed on it. WP25 had to pass the
 # digest on the command line to prove its own render, which is the same class of defect as
 # the LB IP below — a golden file whose inputs the Makefile does not carry.
-CMXW_IMAGE_DIGEST ?= 8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807
+#
+# The rule this value obeys is the LB IP's, stated there: **the default is whatever makes a
+# bare `make render` reproduce the committed manifests.** It had drifted from that rule. The
+# 2026-12-26 dogfood roll (007577f) moved deploy/plain-yaml/30-deployment.yaml to the
+# 607007e3… image and left this line on the v0.1.6 release digest, 8c7a9a61… — so a bare
+# render rewrote the Deployment back to the release image, `render-check` then failed on its
+# own overwrite, and CI's `manifests` job (which runs bare `make render-check`) was red on a
+# tree whose other gates were all green. That is F129's first trap in its live form: the
+# default was not the tree's identity, so the default *reverted* the tree.
+#
+# Two details about the value, both load-bearing for byte-equality:
+#
+#   The `sha256:` prefix is kept because the golden was rendered with it. 30-deployment.yaml's
+#   template substitutes `__IMAGE_DIGEST__` into a *comment* as well as into the image ref, and
+#   render-manifests.py normalizes the ref (prefix stripped) but substitutes the comment slot
+#   raw. The roll passed the digest the way `make push-local` prints it — with the prefix — so
+#   the committed comment reads `sha256:607007e3…`, and a bare-hex default reproduces every line
+#   except that one. The prefix is therefore not cosmetic here. (The wart underneath is the
+#   template's: a comment slot that renders a value means the golden depends on the *spelling*
+#   of an input. Fixing it means editing deploy/templates/**, which is a re-render-everything
+#   change and out of scope here — filed rather than forced.)
+#
+#   The v0.1.6 release digest is not lost by moving this: it stays where a release record
+#   belongs — docs/plan.md's v0.1.6 row, docs/deploy-log.md, and the `v0.1.6` tag. What this
+#   line is for is reproducing the golden files, and a pin that disagrees with the files it is
+#   supposed to reproduce is not a pin, it is a trap. Note docs/plan.md's v0.1.6 row still says
+#   `Makefile:103` pins this digest; that sentence is now stale and plan.md is not mine to edit.
+CMXW_IMAGE_DIGEST ?= sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
@@ -174,8 +231,17 @@ image:
 # event that names the cause sat on the pod unreachable from the recipe. The event dump rides on
 # `|| { …; exit 1; }` — the braces are load-bearing because the recipe runs under set -eu: a bare
 # `;` after a failing wait exits the shell before anything else in the line runs.
+#
+# `pipefail` because of F127's third complaint: a build that pushed nothing must not read as a
+# build that did. The 2026-12-26 roll reported `exit 0` on a failed build because the target was
+# piped through `tail`, and a pipeline's status is its last stage's. This recipe cannot stop an
+# operator piping *it*, so it does the half it owns: the digest parse inside is a three-stage
+# pipeline, and under plain `set -e` a failing `kubectl logs` is masked by `sed` and `tail`
+# exiting 0. The `test ${#DIGEST}` guard catches that case, but `pipefail` makes the recipe state
+# the rule rather than rely on a downstream length check. Run the target unpiped, or with
+# `set -o pipefail` in your own shell.
 push-local: kaniko-job
-	@set -eu; \
+	@set -euo pipefail; \
 	echo "waiting for job/$(KANIKO_JOB) ..."; \
 	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s \
 	    || { kubectl -n ade-sandbox get events --sort-by=.lastTimestamp | tail -20; exit 1; }; \
@@ -183,7 +249,11 @@ push-local: kaniko-job
 	          | sed -n 's/.*[[:space:]@]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
 	test $${#DIGEST} -eq 71 || { echo "FAIL: no digest parsed from job/$(KANIKO_JOB) logs"; exit 1; }; \
 	echo "$$DIGEST"; \
-	echo "next: make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST && git add -A && git commit"
+	echo "next, in this order — render-check grades against COMMITTED state, so it runs last:"; \
+	echo "  make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
+	echo "  git add -A && git commit"; \
+	echo "  make render-check CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
+	echo "  make deploy && make verify"
 
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
 kaniko-job:
@@ -520,14 +590,69 @@ render:
 	CMXW_FREEIDP_CA_FILE=$(CMXW_FREEIDP_CA_FILE) \
 		python3 scripts/render-manifests.py
 
-## render-check: the golden test — render, then the committed manifests must be unchanged.
+## render-check: the golden test — a fresh render must reproduce the committed manifests.
 # Catches a template edit committed without re-rendering: a Deployment pinned to last
 # release's digest while CHANGELOG.md claims a new one.
-render-check: render
-	@test -n "$$(git status --porcelain -- deploy/plain-yaml)" && { \
+#
+# **The order is render → commit → render-check**, not render → render-check → commit (F129
+# trap 2). The comparison below is `git status`, which grades the render against *committed*
+# state, so an uncommitted render reads as staleness. docs/deploy-log.md §10 item 3 records it
+# from the roll; this is where the Makefile says it, and §11.1's runbook now says it too.
+#
+# The other half is why this target renders at all, and the trap that rendering used to cause
+# (F129 trap 1). It used to be `render-check: render`, so a bare `make render-check` re-rendered
+# with CMXW_IMAGE_DIGEST's *default*. When the working tree held a render made with different
+# inputs — a roll's, mid-flight — that re-render silently overwrote it with the default's,
+# `git status` came back clean, the target printed "ok", and the following `git add -A && git
+# commit` staged nothing. A false pass, which is worse than a failure: the gate pronounced the
+# tree consistent a moment after deleting the work it was grading.
+#
+# So the render is only allowed to overwrite a tree that agrees with it. If deploy/plain-yaml is
+# dirty on entry, snapshot it, render, and put the snapshot back — failing and naming the inputs
+# — if the render *rewrote* anything. Two details that keep the guard from crying wolf:
+#
+#   only content differences count. `diff -rq` also reports "Only in …" for a file the snapshot
+#   has and the render does not, and an untracked stray in deploy/plain-yaml is not something a
+#   render destroyed; it is something the committed-state check below reports as untracked.
+#   Filtering to "Files … differ" means the guard fires on a rewrite and on nothing else.
+#
+#   a clean tree needs no snapshot. There the committed-state check is the whole grading, and it
+#   is the one that catches a genuinely stale manifest — a template edited without re-rendering.
+render-check:
+	@set -eu; \
+	dirty=$$(git status --porcelain -- deploy/plain-yaml); \
+	snap=""; \
+	if [ -n "$$dirty" ]; then \
+		snap=$$(mktemp -d "$${TMPDIR:-/tmp}/cmxweb-render-check.XXXXXX"); \
+		cp -a deploy/plain-yaml "$$snap/plain-yaml"; \
+	fi; \
+	$(MAKE) --no-print-directory render; \
+	rewritten=0; \
+	if [ -n "$$snap" ]; then \
+		rewritten=$$(diff -rq "$$snap/plain-yaml" deploy/plain-yaml 2>&1 \
+		              | grep -c '^Files .* differ$$' || true); \
+	fi; \
+	if [ "$$rewritten" -gt 0 ]; then \
+		cp -a "$$snap/plain-yaml/." deploy/plain-yaml/; \
+		echo "FAIL: this render does not reproduce what is in deploy/plain-yaml — $$rewritten"; \
+		echo "      file(s) would have been overwritten. The working tree has been restored."; \
+		echo "      Two ways to be here: the tree holds render output made with *different*"; \
+		echo "      inputs (a roll's, mid-flight), or a hand edit that 'make render' overwrites."; \
+		echo "      Either way, do not let this target decide for you — pass the inputs to both"; \
+		echo "      targets, or commit first. This invocation would render:"; \
+		echo "        CMXW_VERSION=$(CMXW_VERSION) CMXW_IMAGE=$(CMXW_IMAGE)"; \
+		echo "        CMXW_IMAGE_DIGEST=$(CMXW_IMAGE_DIGEST) CMXW_LB_IP=$(CMXW_LB_IP)"; \
+		echo "        uncommitted on entry: $$(echo "$$dirty" | head -3 | tr '\n' ' ')"; \
+		rm -rf "$$snap"; \
+		exit 1; \
+	fi; \
+	[ -z "$$snap" ] || rm -rf "$$snap"; \
+	if [ -n "$$(git status --porcelain -- deploy/plain-yaml)" ]; then \
 		echo "FAIL: deploy/plain-yaml is stale or untracked — run 'make render' and commit"; \
-		git status --porcelain -- deploy/plain-yaml | head -20; exit 1; } || \
-		echo "ok: deploy/plain-yaml matches the templates"
+		echo "      (the order is render → commit → render-check; this target grades against HEAD)"; \
+		git status --porcelain -- deploy/plain-yaml | head -20; exit 1; \
+	fi; \
+	echo "ok: deploy/plain-yaml matches the templates"
 
 ## rules-check: promtool check rules over the rendered PrometheusRule.
 # The CRD envelope is not what promtool parses, so spec.groups is extracted first.
@@ -554,19 +679,102 @@ kustomize:
 	@test -d deploy/kustomize || { echo "FAIL: deploy/kustomize missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone > /dev/null
 
-## deploy: apply the overlay into ade-sandbox
+## deploy: apply deploy/plain-yaml/*.yaml into ade-sandbox, one file at a time, in §10's order
 #
-# Not `kubectl apply -k deploy/kustomize`. The base lists `../plain-yaml/*.yaml`, and kubectl
-# (v1.37.1 / kustomize v5.8.1) refuses to load a resource above the kustomization root:
-# "security; file '…/deploy/plain-yaml/00-rbac.yaml' is not in or below
-# '…/deploy/kustomize'". That restriction is lifted by `--load-restrictor=LoadRestrictionsNone`,
-# which `kubectl kustomize` accepts and `kubectl apply` does not — so the two-step form below is
-# the same build `make kustomize` and the CI job already validate, piped into apply. The command
-# as written here had never succeeded: WP25's deploy-log records applying the plain-yaml files one
-# by one with `-f`, and `make deploy` was never the route that deployed it.
+# What it does: `kubectl apply -f` each rendered manifest in filename order — the files are
+# numbered, so shell order *is* §10's apply order — waits for
+# `certificate/cmux-manager-web-tls` to be Ready before the workload (§10's #7, the one hard
+# dependency in that table), prints a per-file summary of what landed and what did not, and
+# exits non-zero if any step failed.
+#
+# Why the files are applied individually and the kustomize build is not (F128, shape 1). The
+# piped form — `kubectl kustomize … | kubectl apply -f -` — had never succeeded, and the three
+# things wrong with it are the three this fixes:
+#
+#   - Its errors name `STDIN`. The object that failed is real (`rolebinding.rbac.authorization
+#     .k8s.io "cmux-manager-web"`) but the *file* is not, so an operator cannot grep for it or
+#     re-apply it on its own. Per file, kubectl says `error when creating
+#     "deploy/plain-yaml/00-rbac.yaml"` and the failure is locatable.
+#   - One pipe cannot express §10 at all. The table requires the Certificate to be Ready before
+#     the Deployment is applied; a single `apply -f -` submits every object at once, so the
+#     constraint is not merely unexpressed, it is unexpressible. The wait below is what makes
+#     the per-file order mean something.
+#   - Its exit code cannot say which half landed. The 2026-12-26 roll's Deployment moved because
+#     apply happens to work in order and RBAC happens to sort last — luck, not design. A change
+#     touching RBAC and nothing else would have applied nothing and reported failure.
+#
+# The object set is the same, and that is measured rather than assumed: the base kustomization's
+# only transform is `namespace: ade-sandbox`, which every object in deploy/plain-yaml already
+# carries, and `kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone`
+# yields the same 17 (kind, name, namespace) tuples as the six files. `make kustomize` still
+# validates that build; this target no longer routes through it.
+#
+# Two things this deliberately does NOT do, because both would change live permissions silently:
+#
+#   - It does not `replace` a RoleBinding whose `roleRef` has drifted (F128's shape 2).
+#     `roleRef` is immutable, so no apply can migrate it and the API rejects the object; this
+#     target reports that and leaves the migration to a person. On the 2026-12-26 cluster the
+#     live binding points at `Role/cmux-manager-web` while the manifest points at
+#     `ClusterRole/cmux-manager-web-namespaced` — and auto-replacing would have pointed the
+#     running app at a ClusterRole that does not exist in the cluster and that the credentials
+#     in use cannot create. It would have bought a green exit code by taking the deployment's
+#     permissions away.
+#   - It does not barrel through the Certificate wait. §10 calls #7 a hard dependency — a
+#     Deployment whose `tls` volume cannot mount produces a Pending pod — so that one step
+#     stops the sequence. Every *other* file's failure is reported and the loop continues,
+#     because a RoleBinding that cannot be replaced does not stop the Deployment from being
+#     applied, and an operator needs to know which half landed either way.
+#
+# DEPLOY_DRY_RUN=1 adds `--dry-run=server` to every apply. That is how this target is verified
+# without touching the cluster: it exercises the loop, the wait and the summary, and writes
+# nothing.
+#
+# What this target cannot fix, stated so it is not mistaken for a bug in the target: applying
+# 00-rbac.yaml's cluster-scoped half (three ClusterRoles, two ClusterRoleBindings) needs
+# credentials that may grant them. The kubeconfig in use on the build host authenticates as
+# `system:serviceaccount:ade-sandbox:cmux-dev`, which the API rejects with "attempting to grant
+# RBAC permissions not currently held" — and the ClusterRoleBinding errors that follow are a
+# cascade of that, not independent failures: a binding whose roleRef names a ClusterRole that
+# was never created reports `NotFound`. Until an operator with cluster-admin applies that file,
+# `make deploy` reports it failed and exits non-zero. That is the honest answer.
+DEPLOY_DRY_RUN ?= 0
 deploy:
-	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone \
-		| kubectl apply -n ade-sandbox -f -
+	@test -d deploy/plain-yaml || { echo "FAIL: deploy/plain-yaml missing — run 'make render'"; exit 1; }
+	@set -uo pipefail; \
+	flags=""; \
+	if [ "$(DEPLOY_DRY_RUN)" = "1" ]; then flags="--dry-run=server"; fi; \
+	landed=""; failed=""; stopped=""; \
+	for f in deploy/plain-yaml/*.yaml; do \
+		echo "==> kubectl apply -n ade-sandbox $$flags -f $$f"; \
+		if kubectl apply -n ade-sandbox $$flags -f "$$f"; then \
+			landed="$$landed $$f"; \
+		else \
+			failed="$$failed $$f"; \
+			echo "FAIL: $$f did not apply — kubectl's output above names the object"; \
+		fi; \
+		case "$$f" in \
+			*20-service.yaml) \
+				echo "==> waiting for certificate/cmux-manager-web-tls Ready (deployment.md §10's #7)"; \
+				if ! kubectl -n ade-sandbox wait --for=condition=Ready \
+				        certificate/cmux-manager-web-tls --timeout=120s; then \
+					echo "FAIL: certificate/cmux-manager-web-tls is not Ready within 120s."; \
+					echo "      §10's #7 is a hard dependency — the Deployment's tls volume cannot"; \
+					echo "      mount until it is — so the sequence stops before the workload."; \
+					stopped="yes"; break; \
+				fi;; \
+		esac; \
+	done; \
+	echo "---"; \
+	echo "applied:$${landed:- none}"; \
+	echo "failed: $${failed:- none}"; \
+	if [ -n "$$stopped" ]; then \
+		echo "FAIL: stopped at the Certificate wait — the manifests after it were not applied"; exit 1; \
+	fi; \
+	if [ -n "$$failed" ]; then \
+		echo "FAIL: the cluster is not converged — fix the files above and re-run 'make deploy'"; \
+		exit 1; \
+	fi; \
+	echo "ok: every manifest applied"
 
 ## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
 ## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
@@ -586,6 +794,21 @@ deploy:
 #   18080" before it binds anything. Under `set -eu` that aborts the recipe, so this half never
 #   ran either. It now forwards `18080:8080` on the metrics Service, whose 8080 target is the
 #   plain-HTTP listener the curl on the next line expects.
+#
+# The version comparison accepts a `git describe` suffix (F129 trap 3). A binary is stamped with
+# `VERSION ?= $(shell git describe --tags --always --dirty)`, so on a tree past the tag it reads
+# `v0.1.6-158-gd5f3f91`, while the manifest's `app.kubernetes.io/version` carries the *release*
+# version, `v0.1.6` — deliberately, because rendering the describe into the manifests trades this
+# gate for `doc-copies-check`, whose hand-maintained copies in docs/deployment.md document the
+# release, and the describe moves on every commit anyway so it is always one commit stale. For a
+# release the two coincide, because the tag is cut from the tree; for a dogfood roll they cannot.
+#
+# So the rule is: **`vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`.** That keeps
+# releases strict — an exact match is still required — and makes a roll verify clean without
+# rendering a moving string into a golden file. It is a tolerance for *describe's shape*, not for
+# version drift: a different version, a `-dirty` build, or a suffix that is not `<commits>-g<hex>`
+# all still fail, and the failure message says so rather than leaving the operator to guess which
+# of the two strings is wrong.
 verify:
 	@test -d deploy || { echo "FAIL: deploy/ missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	@python3 scripts/check-dashboards.py
@@ -600,9 +823,29 @@ verify:
 	curl -fsS http://127.0.0.1:18080/metrics | grep -m1 '^cmxweb_build_info' | tee /tmp/cmxweb-bi.txt; \
 	kill $$pid 2>/dev/null || true; \
 	got=$$(sed -n 's/.*version="\([^"]*\)".*/\1/p' /tmp/cmxweb-bi.txt); \
-	if [ "$$got" != "$$ver" ]; then \
-		echo "FAIL: cmxweb_build_info reports version=$$got, manifest says $$ver"; exit 1; fi; \
-	echo "ok: cmxweb_build_info version $$got == $$dep's app.kubernetes.io/version"
+	match=none; \
+	if [ "$$got" = "$$ver" ]; then match=exact; \
+	elif [ "$${got#$${ver}-}" != "$$got" ] && \
+	     printf '%s' "$${got#$${ver}-}" | grep -Eq '^[0-9]+-g[0-9a-f]{7,}$$'; then \
+		match=suffix; \
+	fi; \
+	case "$$match" in \
+		exact) \
+			echo "ok: cmxweb_build_info version $$got == $$dep's app.kubernetes.io/version";; \
+		suffix) \
+			echo "ok: cmxweb_build_info version $$got is $$ver plus a -<commits>-g<sha> suffix"; \
+			echo "    ($${got#$${ver}-} past the tag): a dogfood roll's binary carries git describe"; \
+			echo "    while the manifest carries the release version, and both name the same tree.";; \
+		*) \
+			echo "FAIL: cmxweb_build_info reports version=$$got, manifest says $$ver"; \
+			echo "      the only difference this tolerates is git describe's suffix: a binary"; \
+			echo "      stamped \"$$ver-<commits>-g<sha>\" satisfies a manifest reading \"$$ver\""; \
+			echo "      (\"$$ver-158-gd5f3f91\" matches \"$$ver\"). Everything else fails here —"; \
+			echo "      a different version, a '-dirty' build, or a suffix that is not"; \
+			echo "      <commits>-g<hex> — because a release must match exactly, and a roll's"; \
+			echo "      binary must still be a commit the tag counts from. See F129 trap 3."; \
+			exit 1;; \
+	esac
 
 # ---- clean -----------------------------------------------------------------------
 
