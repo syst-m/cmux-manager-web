@@ -3993,6 +3993,135 @@ resolved.
 
 ---
 
+### F127 — a second `make push-local` with the same TAG always fails, and the error dumps the whole pod spec
+
+`KANIKO_JOB := cmxweb-kaniko-$(TAG)` and `TAG ?= dev`, so the Job name is fixed unless the caller
+overrides it. A Kubernetes Job's `spec.template` is **immutable**, so submitting a second Job under the
+same name with different `--build-arg` values is rejected:
+
+```
+The Job "cmxweb-kaniko-dev" is invalid: spec.template: Invalid value: {...entire pod spec...}: field is immutable
+make: *** [Makefile:191: kaniko-job] Error 1
+```
+
+Hit during the 2026-12-26 dogfood roll: the first build went at `a2823c3`, PR 14 landed, and the
+rebuild from `d5f3f91` could not reuse the name because its `VERSION`/`COMMIT` build args — and
+therefore its pod template — differ.
+
+Three things make this worse than a one-line inconvenience:
+
+1. **The error is enormous and names nothing.** It serialises the entire pod spec to report that one
+   field is immutable, and never mentions the Job that is already there. The actionable line is the last
+   four words of a several-thousand-character message.
+2. **Nothing in the repo anticipates it.** `scripts/kaniko-build.sh` does not delete a stale Job, and
+   neither `docs/deployment.md` nor `docs/deploy-log.md` records the constraint — the v0.1.0 run used
+   `TAG=v0.1.0`, so it never collided, and the `dev` default has only ever been used once.
+3. **It is easy to misread as success.** Piping the target through `tail` masks the exit code: the
+   failing run reported `exit 0` because the pipeline's status was `tail`'s. A build that pushed
+   nothing looked like a build that did.
+
+> **Pointed at by** the dogfood roll itself, which needed a second build when a PR landed mid-flight.
+> *Minor* — a workaround exists (`TAG=$(git rev-parse --short HEAD)`) and is what the roll used — but it
+> is a workaround nobody documented, found by being blocked.
+
+**Status: Open** — two shapes, and the second is the one that actually prevents this:
+
+1. Have `kaniko-build.sh` delete a Job of the same name before submitting it (`kubectl delete job
+   --ignore-not-found`), so re-running with the same TAG is idempotent.
+2. Make the default TAG carry the commit — `TAG ?= $(shell git rev-parse --short HEAD)` — so the name
+   changes with the tree and a stale Job can never collide. This also makes the Job name identify what
+   it built, which the `dev` default never did.
+
+Either way the runbook in `docs/deployment.md` should state the constraint, and `make push-local`'s
+recipe should not be piped in a way that can mask its exit code. Note the interaction with the ledger:
+a Job name that encodes the commit is also the name an operator will see when asking "what built this".
+
+---
+
+### F128 — `make deploy` cannot apply RBAC: `roleRef` is immutable, and the target's own comment says it never worked
+
+The deploy target pipes the kustomize build into `kubectl apply`:
+
+```
+kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone | kubectl apply -n ade-sandbox -f -
+```
+
+On the 2026-12-26 dogfood roll it failed on two RBAC resources:
+
+```
+RoleBinding.rbac.authorization.k8s.io "cmux-manager-web" is invalid: roleRef: Invalid value:
+  {"APIGroup":"rbac.authorization.k8s.io","Kind":"ClusterRole","Name":"cmux-manager-web-namespaced"}:
+  field is immutable
+Error from server (NotFound): error when creating "STDIN": clusterrolebindings.rbac.authorization.k8s.io
+  "cmux-manager-web" not found
+```
+
+A `RoleBinding`'s `roleRef` cannot change once created, so any `apply` that carries it fails — and
+because the input is `STDIN`, the resource name in the error is the manifest's, not something an
+operator can grep for. The Makefile's own comment above the target concedes the history: *"The command
+as written here had never succeeded: WP25's deploy-log records applying the plain-yaml files one by one
+with `-f`, and `make deploy` was never the route that deployed it."* So this is a known-broken target
+that is still the documented one.
+
+The roll worked anyway — `kubectl apply` applies resources in order and the Deployment landed before
+RBAC was reached, so the image moved and the pod rolled. **That is luck, not design**: a change that
+touched RBAC and nothing else would have applied nothing and reported a failure, and an operator could
+not tell from the exit code which half landed.
+
+> **Pointed at by** the dogfood roll, which used `make deploy` as documented. *Important* — the
+> documented deploy route does not deploy, and its failure mode hides what did.
+
+**Status: Open** — either make the target apply the files individually (the route the deploy-log
+actually records), or split RBAC into a step that tolerates an unchanged `roleRef` (compare, then
+`replace` only when the subject set differs). Whichever it becomes, the target's comment should stop
+documenting its own failure as history and start describing what it does.
+
+---
+
+### F129 — the render → render-check → verify sequence has three traps, and each one silently reverts or fails for a reason the error does not name
+
+The dogfood roll hit all three in one pass. They are separate defects with one shape: **the sequence
+that looks like "render, check, deploy" is not that sequence.**
+
+**1. `render-check` depends on `render`, so running it without the same env vars silently reverts the
+change.** `render-check: render` re-renders with `CMXW_IMAGE_DIGEST`'s *default* — the v0.1.6 digest —
+so a `make render` with a new digest followed by a bare `make render-check` overwrites the new render
+with the old one. The following commit then finds nothing to stage and reports "no changes added". I hit
+this and the commit silently did nothing. Both targets must be given the same
+`CMXW_IMAGE`/`CMXW_IMAGE_DIGEST`/`CMXW_LB_IP`.
+
+**2. `render-check` compares against *committed* state, so it must run after the commit.** Its check is
+`test -n "$(git status --porcelain -- deploy/plain-yaml)"` — it fails if the render is uncommitted. So
+the order is render → **commit** → render-check, which is the opposite of what the names suggest.
+
+**3. `make verify` compares the binary's `git describe` against the manifest's `RELEASE_VERSION`, and a
+dogfood roll can never satisfy both.** The binary carries `VERSION ?= $(shell git describe --tags
+--always)`, which on this tree is `v0.1.6-158-gd5f3f91`; `CMXW_VERSION` defaults to `RELEASE_VERSION`,
+`v0.1.6`. For a release the two coincide because the tag is cut from the tree. For a dogfood roll they
+do not, and `verify` fails with `cmxweb_build_info reports version=v0.1.6-158-gd5f3f91, manifest says
+v0.1.6`. Rendering `CMXW_VERSION` as the *current* `git describe` does not fix it either — the describe
+moves every time you commit the render, so it is always one commit stale. The manifest must be rendered
+with the version the **binary** carries, read back from the running pod.
+
+> **Pointed at by** the dogfood roll, which hit all three in sequence. *Important* — trap 1 loses work
+> silently and trap 3 makes the final gate fail for a reason that reads like a versioning mistake.
+
+**Status: Open** — the fixes are small and mostly documentary:
+
+1. Make `render-check` pass its inputs through, or have it fail loudly when `CMXW_IMAGE_DIGEST` is at
+   its default while a render was just made with a different one.
+2. State the render → commit → render-check order in the target's comment and in `docs/deployment.md`
+   §11's runbook. The deploy-log already records it; the Makefile does not.
+3. Give the dogfood roll an explicit route: render `CMXW_VERSION` from the running binary, or let
+   `verify` accept a `-158-g<sha>` suffix as matching the bare tag. Option 2 is the smaller change and
+   keeps releases strict.
+
+Note the interaction with F127: a dogfood roll currently needs a commit-scoped kaniko TAG, a
+hand-read version for the manifest, and a per-file apply because `make deploy` cannot do RBAC. Three
+manual steps, none documented as required.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the

@@ -414,3 +414,49 @@ that is a one-line change in WP23's Makefile (§9).
 8. **The cert-manager leaf has an empty Subject/Issuer** (§5), so nothing in the repo can verify it.
    Either ship the cert-manager CA alongside `deploy/freeidp-ca.pem` or document that the front-door
    certificate is unverifiable with the repo's material.
+
+---
+
+## 10. The 2026-12-26 dogfood roll — `d5f3f91`, and the four steps the runbook does not name
+
+The cluster had been deliberately behind the tree since v0.1.6; the hold was
+"until the milestone closes", and the milestone closed. Wave 41 merged, the register's
+majors were fixed, and every gate was green, so the roll went.
+
+**What shipped.** Built in-cluster by kaniko as Job `cmxweb-kaniko-d5f3f91` from
+`d5f3f91` — `main` with PR 14 (the exec bridge's PTY TERM) included. Digest
+`sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80`.
+The running binary reports `v0.1.6-158-gd5f3f91 (d5f3f91f5c3fc185df1206e4065b06af186c6c4d)`,
+`make verify` passes, and the front door answers `/healthz` 200, `/readyz` 200,
+`/api/v1/version` 401 and `/` 401. The version label stays a `git describe` rather
+than the bare tag because this is a dogfood roll, not a release; `Makefile:103` still
+pins the v0.1.6 digest, which is what pinning it is for.
+
+**Four things the runbook does not name, each of which cost a step.** All four are
+filed — F127, F128, F129 — and the sequence is recorded here because the next roll
+will hit them in the same order.
+
+1. **A second kaniko build cannot reuse a Job name.** `KANIKO_JOB` is
+   `cmxweb-kaniko-$(TAG)` and `TAG` defaults to `dev`, so rebuilding after a PR
+   landed mid-flight was rejected: a Job's `spec.template` is immutable, and the
+   differing `--build-arg` values make it differ. The error serialises the entire pod
+   spec to report that one field, and never names the Job that is already there.
+   **Workaround used:** `TAG=$(git rev-parse --short HEAD)`.
+2. **`make render-check` reverted the render.** It depends on `render`, so running it
+   without the same `CMXW_IMAGE`/`CMXW_IMAGE_DIGEST` re-renders with the *default*
+   digest and silently overwrites the new one; the following commit then found nothing
+   to stage. **Workaround used:** pass the same env vars to both targets.
+3. **`render-check` compares against committed state**, so the order is render →
+   commit → render-check, the opposite of what the names suggest. Running it before
+   the commit fails with "deploy/plain-yaml is stale or untracked".
+4. **`make deploy` cannot apply RBAC.** A `RoleBinding`'s `roleRef` is immutable, so
+   the kustomize build piped into `apply` fails on it — and the target's own comment
+   already says the command "had never succeeded". The Deployment landed anyway
+   because `apply` works in order and RBAC comes last, which is luck rather than
+   design. **Workaround used:** apply the five non-RBAC files individually.
+
+The version half is subtler than it looks: `verify` compares the binary's
+`git describe` against the manifest's `app.kubernetes.io/version`, and rendering
+`CMXW_VERSION` as the *current* describe does not fix it, because the describe moves
+every time you commit the render. The manifest has to carry the version the **binary**
+reports, read back from the running pod.
