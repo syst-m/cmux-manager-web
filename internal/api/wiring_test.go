@@ -348,7 +348,16 @@ func newWiringRouter(t *testing.T, extra ...runtime.Object) (*Router, string) {
 // list tests use it directly so their pod set is exactly the one they declare.
 func newRouterFixture(t *testing.T, objects ...runtime.Object) (*Router, string) {
 	t.Helper()
-	return buildFixture(t, store.NewMemory(), objects...)
+	router, token, _ := buildFixtureWithLeases(t, store.NewMemory(), objects...)
+	return router, token
+}
+
+// newRouterFixtureWithLeases is newRouterFixture plus the issuer's lease repository — for the test
+// that must seed a row the current API can no longer write (F131: a pre-F120 row stored under the
+// StatefulSet's name), into the very repository the handler's Issuer reads.
+func newRouterFixtureWithLeases(t *testing.T, objects ...runtime.Object) (*Router, string, lease.Repository) {
+	t.Helper()
+	return buildFixtureWithLeases(t, store.NewMemory(), objects...)
 }
 
 // wp20NoStoreSession is the session the nil-Store configuration (finding 3's test) targets. Its
@@ -371,13 +380,21 @@ func newNoStoreRouter(t *testing.T) (*Router, string) {
 	return buildFixture(t, nil, pod)
 }
 
-// buildFixture is the shared body of the two fixtures: the token-authenticated router over the
-// objects the caller declares. st is the router's Store dep — the memory Store in the write-path
-// fixtures, nil in the nil-Store configuration. The lease issuer always runs over its own memory
-// repository, so the lease routes are real in both configurations. With a Store, the fixture also
-// carries M8's wiring — the per-request Grants closure and the tester's own user row and
-// cmux-u-tester grant — so the users reads answer from the table the way production's do.
+// buildFixture is the shared body of the fixtures: the token-authenticated router over the objects
+// the caller declares, discarding the issuer repository buildFixtureWithLeases hands back.
 func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Router, string) {
+	t.Helper()
+	router, token, _ := buildFixtureWithLeases(t, st, objects...)
+	return router, token
+}
+
+// buildFixtureWithLeases is buildFixture's body, with the issuer's own lease repository returned
+// as the third value. st is the router's Store dep — the memory Store in the write-path fixtures,
+// nil in the nil-Store configuration. The lease issuer always runs over its own memory repository,
+// so the lease routes are real in both configurations. With a Store, the fixture also carries M8's
+// wiring — the per-request Grants closure and the tester's own user row and cmux-u-tester grant —
+// so the users reads answer from the table the way production's do.
+func buildFixtureWithLeases(t *testing.T, st store.Store, objects ...runtime.Object) (*Router, string, lease.Repository) {
 	t.Helper()
 
 	tokens := auth.NewMemoryTokenStore()
@@ -457,7 +474,7 @@ func buildFixture(t *testing.T, st store.Store, objects ...runtime.Object) (*Rou
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
-	return router, raw
+	return router, raw, issuerRepo.Leases()
 }
 
 // doBody runs one authenticated request with a JSON body through the full chain the way http.Server
