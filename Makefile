@@ -59,8 +59,24 @@ BUILDER    ?=
 BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
 
 # kaniko path (§9.1): the cluster's own build, from inside the sandbox pod.
-# `make push-local TAG=v0.1.1` is the runbook form; the job name follows the tag.
-TAG         ?= dev
+#
+# TAG defaults to the current commit, not `dev` (F127). A Job's `spec.template` is **immutable**
+# and the Job is named `cmxweb-kaniko-$(TAG)`, so a fixed default name collides the moment a
+# second build needs different `--build-arg` values: the API rejects it by serialising the entire
+# pod spec to report that one field (`field is immutable`, several thousand characters) and never
+# names the Job that is already there. `dev` collided on every rebuild — the 2026-12-26 roll had
+# to work around it with `TAG=$(git rev-parse --short HEAD)`. Making that the default means the
+# name changes with the tree, so a stale Job can never collide, and the Job name now says what it
+# built, which `dev` never did.
+#
+# `make push-local TAG=v0.1.1` is still the runbook form for a release, and a *deliberate* re-run
+# under one tag is idempotent: scripts/kaniko-build.sh deletes a finished Job of the same name
+# before submitting (and refuses to touch one that is still running).
+#
+# Consequence worth stating rather than discovering: the kaniko route no longer produces `:dev`.
+# `make image` (buildx) still does, and every manifest pins a digest, so nothing resolves an image
+# by that tag — but a reader looking for `:dev` as the dogfood tag will not find it here.
+TAG         ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 NODE        ?= $(shell kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}')
 # NODE derived, not named (F77): the kaniko pod must attach the RWO context PVC, which only
 # attaches where cmux-dev-0 runs — a hardcoded name goes stale on every reschedule. `?=` keeps it
@@ -174,8 +190,17 @@ image:
 # event that names the cause sat on the pod unreachable from the recipe. The event dump rides on
 # `|| { …; exit 1; }` — the braces are load-bearing because the recipe runs under set -eu: a bare
 # `;` after a failing wait exits the shell before anything else in the line runs.
+#
+# `pipefail` because of F127's third complaint: a build that pushed nothing must not read as a
+# build that did. The 2026-12-26 roll reported `exit 0` on a failed build because the target was
+# piped through `tail`, and a pipeline's status is its last stage's. This recipe cannot stop an
+# operator piping *it*, so it does the half it owns: the digest parse inside is a three-stage
+# pipeline, and under plain `set -e` a failing `kubectl logs` is masked by `sed` and `tail`
+# exiting 0. The `test ${#DIGEST}` guard catches that case, but `pipefail` makes the recipe state
+# the rule rather than rely on a downstream length check. Run the target unpiped, or with
+# `set -o pipefail` in your own shell.
 push-local: kaniko-job
-	@set -eu; \
+	@set -euo pipefail; \
 	echo "waiting for job/$(KANIKO_JOB) ..."; \
 	kubectl -n ade-sandbox wait --for=condition=complete "job/$(KANIKO_JOB)" --timeout=900s \
 	    || { kubectl -n ade-sandbox get events --sort-by=.lastTimestamp | tail -20; exit 1; }; \
@@ -183,7 +208,11 @@ push-local: kaniko-job
 	          | sed -n 's/.*[[:space:]@]\(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1); \
 	test $${#DIGEST} -eq 71 || { echo "FAIL: no digest parsed from job/$(KANIKO_JOB) logs"; exit 1; }; \
 	echo "$$DIGEST"; \
-	echo "next: make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST && git add -A && git commit"
+	echo "next, in this order — render-check grades against COMMITTED state, so it runs last:"; \
+	echo "  make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
+	echo "  git add -A && git commit"; \
+	echo "  make render-check CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
+	echo "  make deploy && make verify"
 
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
 kaniko-job:

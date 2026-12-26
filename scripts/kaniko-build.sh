@@ -55,7 +55,9 @@ if [ -z "${NODE//[[:space:]]/}" ]; then
 fi
 REGISTRY="${REGISTRY:-10.10.111.134:5000}"
 REPO="${REPO:-ade-sandbox/cmux-manager-web}"
-TAG="${TAG:-dev}"
+# Commit-scoped, not `dev` (F127). The Makefile passes TAG explicitly; this is the same default for
+# a standalone run, so the two routes cannot disagree about what a build is called.
+TAG="${TAG:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 VERSION="${VERSION:-$(git describe --tags --always --dirty)}"
 COMMIT="${COMMIT:-$(git rev-parse HEAD)}"          # full SHA, never --short (sha-check)
 KANIKO_IMAGE="${KANIKO_IMAGE:-gcr.io/kaniko-project/executor:v1.24.0}"
@@ -81,6 +83,42 @@ fi
 
 # `make push-local` parses the digest out of this Job's logs, so the Job name has to be knowable
 # from the tag alone — which is why KANIKO_JOB in the Makefile is cmxweb-kaniko-$(TAG).
+JOB="cmxweb-kaniko-${TAG}"
+
+# Free the name before submitting it (F127). A Job's `spec.template` is **immutable**, so a second
+# Job under a name that is already taken is rejected — and the rejection serialises the entire pod
+# spec to report that one field, never naming the Job that is in the way:
+#
+#   The Job "cmxweb-kaniko-dev" is invalid: spec.template: Invalid value: {...}: field is immutable
+#
+# The Makefile's TAG now defaults to the commit, so the name moves with the tree and the common
+# rebuild cannot collide. This covers the two cases a moving name does not: a deliberate re-run
+# under one release tag (`make push-local TAG=v0.1.6`), and a rebuild of the *same* commit from a
+# dirty tree, where VERSION carries `-dirty`, the build args differ, and the template differs with
+# them.
+#
+# A finished Job is deleted so the name is free. A **running** one is not: deleting it would kill a
+# build in flight and then report success for a build that never finished — the exact misreading
+# F127 records, where a piped target reported exit 0 on a build that pushed nothing. That case
+# fails here instead, naming the Job and the way to wait for it.
+if kubectl -n ade-sandbox get "job/${JOB}" >/dev/null 2>&1; then
+  active="$(kubectl -n ade-sandbox get "job/${JOB}" -o jsonpath='{.status.active}' 2>/dev/null || true)"
+  # A non-numeric or empty status.active means "no active pods" as far as this guard is concerned;
+  # validating it here keeps `[ -gt ]` from printing its own error into the message below.
+  case "${active}" in ''|*[!0-9]*) active="" ;; esac
+  if [ -n "${active}" ] && [ "${active}" -gt 0 ]; then
+    echo "FAIL: job/${JOB} in ade-sandbox is still running (status.active=${active})." >&2
+    echo "      Its spec.template is immutable, so this build cannot reuse the name." >&2
+    echo "      Wait for it — kubectl -n ade-sandbox wait --for=condition=complete job/${JOB}" >&2
+    echo "      — or pass a different TAG. Deleting a running Job would report success for a" >&2
+    echo "      build that never finished." >&2
+    exit 1
+  fi
+  echo "deleting finished job/${JOB}: spec.template is immutable, so the name has to be free"
+  kubectl -n ade-sandbox delete "job/${JOB}" --ignore-not-found --wait=true \
+    || { echo "FAIL: could not delete job/${JOB}; cannot submit a Job under a taken name" >&2; exit 1; }
+fi
+
 cat <<YAML | kubectl apply -f -
 apiVersion: batch/v1
 kind: Job

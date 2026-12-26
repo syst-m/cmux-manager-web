@@ -26,6 +26,12 @@
 #      short-circuit), even though the stub would answer a different one.
 #   6. The stub self-tests: scanning ALL arguments — not just $1 — and teeing its
 #      stdin to the capture file.
+#   7. F127's stale-Job guard, in its three worlds (STUB_JOB_STATE): a *finished* Job
+#      of the same name is deleted before the new one is submitted; a *running* one
+#      makes the script exit 1 naming the Job, with no delete and no apply; and no Job
+#      at all means neither call happens. Case 7b is the one that matters — it is the
+#      mutation target for the guard, and it is what stops a re-run from killing a build
+#      in flight and then reporting success for it.
 #
 # Why case 6 is load-bearing. The real invocations are `kubectl -n ade-sandbox get
 # pod …` and `kubectl apply -f -`, so $1 is `-n` or `apply`. An earlier harness's
@@ -101,6 +107,11 @@ case "$verb" in
     # has the submitted manifest to assert against.
     tee "$STUB_CAPTURE" > /dev/null
     ;;
+  delete)
+    # F127's stale-Job delete. Exiting 0 is the whole contract; the generic
+    # calllog line above is what the assertions read.
+    exit 0
+    ;;
   wait)
     # The F79 diagnostic path: the Makefile's push-local runs this under set -eu
     # and dumps events when it fails. Driven end-to-end ad hoc against `make
@@ -111,6 +122,24 @@ case "$verb" in
     case "$sub" in
       pod)    printf '%s' "${STUB_NODE:-}" ;;
       events) printf '%s\n' "${STUB_EVENTS:-}" ;;
+      job|job/*)
+        # F127's guard asks the same question twice: `get job/<name>` for
+        # existence, and the same call with -o jsonpath={.status.active} for
+        # "is a build in flight". The `job/*` arm is not decoration — the script
+        # quotes the resource as one argument, so $sub arrives as the whole
+        # `job/cmxweb-kaniko-x` string, and a `job)`-only arm falls through to
+        # "unhandled" and exits 0, which reads as "the Job exists" in every world.
+        # STUB_JOB_STATE picks the world:
+        #   missing — no Job by that name (the default; exit 1 is "not found")
+        #   stale   — a finished Job: exists, status.active empty
+        #   running — status.active=1, so the script must refuse
+        case "${STUB_JOB_STATE:-missing}" in
+          missing) exit 1 ;;
+          stale)   printf '%s' "" ;;
+          running) printf '%s' "1" ;;
+          *)       printf 'stub: unknown STUB_JOB_STATE=%s\n' "$STUB_JOB_STATE" >&2; exit 1 ;;
+        esac
+        ;;
       *)      printf 'stub: unhandled get %s\n' "$sub" >&2 ;;
     esac
     ;;
@@ -144,11 +173,16 @@ run_kaniko() {
     env -i
     PATH="$STUB_DIR:/usr/bin:/bin"
     CONTEXT=/workspace/src
+    # TAG pinned so the Job name is a known string for the F127 cases to assert
+    # against; without it the script's own commit-scoped default would run git in
+    # whatever directory the harness was started from.
+    TAG=v98-test
     VERSION=v98.0.0-test
     COMMIT="$(printf '%040d' 998)"
     STUB_CAPTURE="$MANIFEST"
     STUB_CALLLOG="$CALLLOG"
     STUB_NODE="$stub_node"
+    STUB_JOB_STATE="${STUB_JOB_STATE:-missing}"
   )
   [ "$node" = "__unset__" ] || envs+=(NODE="$node")
   RC=0
@@ -251,6 +285,53 @@ else
       "wait rc=$RC, events output: $(head -n 1 "$TMP/events-out") — the F79 harness \
        (and make push-local's diagnostic path) cannot be staged against this stub"
 fi
+
+# ---- 7. F127's stale-Job guard --------------------------------------------------------------
+
+# The Job name is fixed by the TAG run_kaniko pins, so every assertion below can name it.
+JOB_NAME="cmxweb-kaniko-v98-test"
+
+# 7a. a *finished* Job of the same name is deleted, and the new one is submitted anyway.
+STUB_JOB_STATE=stale
+run_kaniko "k8s-ctrl" "k8s-ctrl"
+if [ "$RC" -eq 0 ] \
+   && grep -q "^      nodeName: k8s-ctrl\$" "$MANIFEST" \
+   && grep -q "delete job/${JOB_NAME}" "$CALLLOG" \
+   && grep -q "get job/${JOB_NAME}" "$CALLLOG"; then
+  ok "stale Job: deleted before submit, manifest still applied"
+else
+  bad "stale Job: deleted before submit, manifest still applied" \
+      "rc=$RC; manifest nodeName lines=$(grep -c 'nodeName:' "$MANIFEST"); \
+       calllog=$(tr '\n' '|' < "$CALLLOG")"
+fi
+
+# 7b. a *running* Job is refused: exit 1, the Job named on stderr, and neither a delete
+#     nor an apply. This is the mutation target — drop the guard and this case fails,
+#     because the script would delete a build in flight and report success for it.
+STUB_JOB_STATE=running
+run_kaniko "k8s-ctrl" "k8s-ctrl"
+if [ "$RC" -eq 1 ] \
+   && grep -q "^FAIL: job/${JOB_NAME} .* still running" "$TMP/err" \
+   && ! grep -q "delete job" "$CALLLOG" \
+   && ! grep -q "apply" "$CALLLOG"; then
+  ok "running Job: exit 1 naming it, no delete, no apply"
+else
+  bad "running Job: exit 1 naming it, no delete, no apply" \
+      "rc=$RC; stderr=$(tail -n 1 "$TMP/err"); calllog=$(tr '\n' '|' < "$CALLLOG")"
+fi
+
+# 7c. no Job at all: the name is consulted and nothing is deleted.
+STUB_JOB_STATE=missing
+run_kaniko "k8s-ctrl" "k8s-ctrl"
+if [ "$RC" -eq 0 ] \
+   && grep -q "get job/${JOB_NAME}" "$CALLLOG" \
+   && ! grep -q "delete job" "$CALLLOG"; then
+  ok "absent Job: consulted, nothing deleted, manifest applied"
+else
+  bad "absent Job: consulted, nothing deleted, manifest applied" \
+      "rc=$RC; calllog=$(tr '\n' '|' < "$CALLLOG")"
+fi
+unset STUB_JOB_STATE
 
 # ---- summary ------------------------------------------------------------------------------
 
