@@ -460,3 +460,82 @@ The version half is subtler than it looks: `verify` compares the binary's
 `CMXW_VERSION` as the *current* describe does not fix it, because the describe moves
 every time you commit the render. The manifest has to carry the version the **binary**
 reports, read back from the running pod.
+
+### 10.1 Closed on `wp-deploy-gates`, 2026-12-26 — and one correction to the above
+
+All four items are fixed. The closing paragraph above is also wrong in a way worth
+correcting before the next roll reads it.
+
+**The correction.** "The manifest has to carry the version the **binary** reports, read
+back from the running pod" was the route this log recommended, and `007577f` took it: it
+rendered `CMXW_VERSION` from the running binary and `verify` passed. It cost more than it
+bought. `doc-copies-check` compares `docs/deployment.md`'s hand-maintained embedded
+manifest copies against the rendered files, and those copies document v0.1.6 — the
+release — so a `git describe` string in the manifests failed that gate on ten resources
+(`007577f`'s message). Hand-editing the doc to a describe string is the wrong direction:
+that file documents the release, and a describe that moves on every commit does not belong
+in it. So `007577f` put the label back to `v0.1.6`, let the digest carry the dogfood
+identity, and accepted that `verify` would fail. What it should have done in the same
+breath is the other half — teach `verify` the *shape* of `git describe`. That is what
+shipped here.
+
+The rule now is that `vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`.
+Releases stay strict, because an exact match is still required; a dogfood roll verifies
+clean without putting a moving string into a golden file. A `-dirty` build fails, and so
+does any suffix that is not `<commits>-g<hex>` — including `v0.1.60-1-gabcdef0`, a longer
+tag that merely starts with the manifest's string. The failure message states the rule
+rather than leaving an operator to guess which of the two strings is wrong.
+
+The four items, and where each landed:
+
+1. **A second build cannot reuse a Job name.** `TAG ?= $(shell git describe --tags --always
+   --dirty)` — the same string the binary is stamped with, not the entry's
+   `git rev-parse --short HEAD` — so the default name moves with the tree and the common
+   rebuild cannot collide. The describe form carries the release version as well as the
+   commit, so the Job name answers "what built this" rather than only "when"; and
+   `make sha-check` greps `scripts/*.sh` for `rev-parse --short`, so
+   `scripts/kaniko-build.sh` derives its own default from `VERSION` instead of computing a
+   second short SHA — one derivation, no gate to route around, and the Job name and the
+   `--build-arg VERSION=` cannot disagree. The script additionally deletes a *finished* Job
+   of the same name before submitting, for the deliberate re-run under one release tag, and
+   refuses a *running* one, naming it: deleting a build in flight and then reporting success
+   for it is the misreading this item recorded. `make -n push-local` resolves to
+   `job/cmxweb-kaniko-v0.1.6-167-g05fcb76`.
+2. **`render-check` reverted the render.** It now snapshots `deploy/plain-yaml` when that
+   tree is dirty, and if the render *rewrote* anything it puts the snapshot back and fails
+   naming the inputs it would have used. The false pass is not available any more; only
+   content differences count, so an untracked stray reaches the committed-state check
+   instead.
+3. **The order is render → commit → render-check.** Now stated in `render-check`'s comment,
+   in its failure message, in `make push-local`'s closing hint, and in
+   `docs/deployment.md` §11.1 — not only here.
+4. **`make deploy` cannot apply RBAC.** The piped kustomize form is gone. The target
+   applies the six files one at a time in §10's order, waits for the Certificate before the
+   workload, and prints which landed and which did not. It does not auto-migrate a drifted
+   `roleRef`, and on this cluster that restraint is the difference between a deploy and a
+   permissions outage: the live binding points at `Role/cmux-manager-web` while the
+   manifest points at `ClusterRole/cmux-manager-web-namespaced` — a ClusterRole that does
+   not exist in the cluster and that the credentials on the build host
+   (`system:serviceaccount:ade-sandbox:cmux-dev`) cannot create. An auto-`replace` would
+   have pointed the running app at nothing and exited 0.
+
+Two facts about this cluster that the fixes surface rather than cause, recorded because the
+next roll meets them:
+
+- The cluster-scoped half of `00-rbac.yaml` (three ClusterRoles, two ClusterRoleBindings) is
+  **absent** and cannot be applied with the build host's credentials, which the API rejects
+  with "attempting to grant RBAC permissions not currently held". The
+  `clusterrolebindings … not found` errors in item 4's quotation above are a cascade of
+  that, not independent failures: a binding whose `roleRef` names a ClusterRole that was
+  never created reports NotFound. So `make deploy` reports that one file failed and exits
+  non-zero while the other five apply. That is the honest answer, and it is what the target
+  now says out loud.
+- `Makefile`'s `CMXW_IMAGE_DIGEST` default had been left on the v0.1.6 release digest after
+  this roll moved `deploy/plain-yaml/30-deployment.yaml` past it, so a bare `make render`
+  rewrote the Deployment back to the release image and `render-check` — and CI's
+  `manifests` job, which runs it bare — was red on a tree whose other gates were green. The
+  default now carries the rolled digest, `sha256:` prefix included, because the template
+  substitutes `__IMAGE_DIGEST__` into a comment as well as the image ref and only the ref is
+  normalized. The v0.1.6 release digest is not lost: it stays in `docs/plan.md`'s v0.1.6
+  row, here, and on the `v0.1.6` tag. Note that plan.md's v0.1.6 row still says
+  `Makefile:103` pins that digest; the sentence is now stale and was left alone.
