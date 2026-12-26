@@ -112,10 +112,42 @@ func (r *Router) handleLeaseList(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	sessionID := pathParam(req, "id")
-	docs, err := r.deps.Issuer.List(req.Context(), sessionID)
-	if err != nil {
+	// F125: list under the identity the *issue* path stores the row under. F120 taught
+	// handleLeaseIssue to resolve the set's name to its pod and store the lease under
+	// pod.Name, so a lease issued as `cmux-wp108-1` lives under `cmux-wp108-1-0` — and a
+	// list that reads by whatever string the caller typed finds nothing from the spelling
+	// the wizard handed the machine. resolvePod is the same helper both lease routes now
+	// walk, and it reads both spellings the API accepts (the pod name resolves as itself).
+	//
+	// Not sessionPod: this route never had a by-id scope check, and adding one here is a
+	// behaviour change this finding is not about — the same argument the issue handler's
+	// miss branch makes.
+	//
+	// The absent machine answers an *empty list*, not a 404, and that is the decision the
+	// finding asked to make deliberately. A 404 would turn the list into an existence
+	// check: it conflates "no leases" with "no such machine", and it would be a regression
+	// for every caller that lists a stale or just-deleted id and gets an empty collection
+	// today. A lease row can only exist for a machine that resolved when the lease was
+	// issued, and a machine that resolves to no pod now answers an empty collection —
+	// so the list skips the issuer entirely rather than ask a repository keyed on a
+	// machine that resolved to nothing. A non-not-found error from the resolution (a
+	// cache that is down, not a name that is absent) is still the caller's to hear
+	// about, through the same envelope the issue path writes.
+	var docs []lease.Lease
+	pod, err := r.resolvePod(sessionID)
+	if err != nil && !kube.IsNotFound(err) {
 		writeLeaseError(w, req, sessionID, err)
 		return
+	}
+	if err == nil {
+		// The machine resolved: the rows live under the pod, whichever spelling the
+		// caller typed. An absent machine (the IsNotFound arm above) leaves docs nil —
+		// an empty collection, which is a list's honest answer and not a verdict on
+		// the id.
+		if docs, err = r.deps.Issuer.List(req.Context(), pod.Name); err != nil {
+			writeLeaseError(w, req, sessionID, err)
+			return
+		}
 	}
 	body := dto.LeaseListResponse{TotalCount: int64(len(docs))}
 	for _, doc := range docs {

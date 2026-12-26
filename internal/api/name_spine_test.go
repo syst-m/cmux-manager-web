@@ -60,6 +60,48 @@ func TestLeaseIssueResolvesTheSetSpelling(t *testing.T) {
 	}
 }
 
+// TestLeaseListResolvesTheSetSpelling is F125: the lease *list* reads under the same resolved
+// identity the issue path stores the row under. F120 stored the row under the pod, so a lease
+// issued as `cmux-wp108-1` lives under `cmux-wp108-1-0` — reverting the list to the caller's
+// typed string makes this test fail on the set spelling's list: the row is there, stored, and
+// unreachable from the name the wizard handed the machine.
+func TestLeaseListResolvesTheSetSpelling(t *testing.T) {
+	router, token := newRouterFixture(t, wsPod(nameSpinePod))
+
+	rec := doRequestJSON(router, http.MethodPost, "/api/v1/sessions/"+nameSpineSet+"/leases",
+		`{"ttl": "12h"}`, token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST a lease against the set's name = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The set's own spelling now finds the row the pod holds. Both directions, because
+	// the finding was the two lease routes disagreeing about what a session id names.
+	rec = doRequestJSON(router, http.MethodGet, "/api/v1/sessions/"+nameSpineSet+"/leases", "", token)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"totalCount":1`) ||
+		!strings.Contains(rec.Body.String(), nameSpinePod) {
+		t.Errorf("GET the lease list by the set's name = %d %s, want the one lease stored under the pod %q",
+			rec.Code, truncate(rec.Body.String()), nameSpinePod)
+	}
+}
+
+// TestLeaseListAbsentMachineIsAnEmptyList pins the semantics F125 chose: the list stays a list.
+// A machine that resolves to no pod answers 200 with an empty collection — a list endpoint that
+// 404s for an absent machine conflates "no leases" with "no such machine", and would be a
+// regression for every caller listing a stale id. Reverting the handler to a 404 on the miss
+// branch makes this test fail.
+func TestLeaseListAbsentMachineIsAnEmptyList(t *testing.T) {
+	router, token := newRouterFixture(t, wsPod(nameSpinePod))
+
+	rec := doRequestJSON(router, http.MethodGet, "/api/v1/sessions/cmux-nowhere/leases", "", token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET the lease list of an absent machine = %d, want 200 — the list stays a list: %s",
+			rec.Code, truncate(rec.Body.String()))
+	}
+	if !strings.Contains(rec.Body.String(), `"totalCount":0`) {
+		t.Errorf("lease list = %s, want an empty collection", truncate(rec.Body.String()))
+	}
+}
+
 // TestLeaseIssueUnknownMachineNamesTheAskedForName keeps the miss branch honest: a name that is
 // neither the pod nor the set owning one is still one 404, and it names what was asked for rather
 // than the `<name>-0` the fallback probed for.
