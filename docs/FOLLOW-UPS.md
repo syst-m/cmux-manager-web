@@ -3963,7 +3963,7 @@ name resolution, and the caller cannot tell "no leases" from "no such machine".
 > scoped it out. *Minor* — the UI lists leases through the pod spelling — but the two lease routes now
 > disagree about what a session id names, which is the asymmetry F120 existed to remove.
 
-**Status: Closed** — the `fix(api)` commit on `wp-lease-list-join`, and the semantics decision is
+**Status: Closed** — `e0b9603` on `wp-lease-list-join`, and the semantics decision is
 **option 1: resolve, and answer an empty list when the machine is absent**. `handleLeaseList` now walks
 the same `resolvePod` the issue path walks and lists under the resolved pod, whichever spelling the
 caller typed — the two lease routes agree again about what a session id names. The absent machine gets
