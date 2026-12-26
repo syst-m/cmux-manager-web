@@ -3715,8 +3715,9 @@ wrong in two ways worth recording before the fix is read.
 are handlers. `handleWSLive` never called `GetPod` at all — it streams from the informer cache and
 takes no machine name — so the entry's "the four WS handlers" is `handleWSExec`, `handleWSLogs`, and
 two helpers behind the logs handler: `serveWSLogs`'s per-pass re-read and `wsLogEndReason`'s UID
-comparison. The line numbers had also drifted (353/569/617/744 → 353/613/661/788 after the exec-reaper
-and exec-order merges).
+comparison. The line numbers had also drifted under the exec-reaper and exec-order merges, so the four are
+named by function rather than by line: `handleWSExec`, `handleWSLogs`, `serveWSLogs` and
+`wsLogEndReason`.
 
 *The shape.* `resolvePod` (`internal/api/sessions.go`, beside `sessionPod`) is the resolution
 extracted, and it is the "one helper they all call" the entry asked for rather than a third copy:

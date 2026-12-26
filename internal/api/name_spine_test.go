@@ -129,15 +129,16 @@ func TestWSExecResolvesTheSetSpelling(t *testing.T) {
 		t.Fatalf("first frame = %+v, want the exec frame — the set's name resolved to no pod", attached)
 	}
 
+	// The hub's own ts_ row is the assertion, not only the absence of a bad one: wsExecResolve keys
+	// the session on sub+pod.Name and records pod.Name, so a resolve that had passed the set's name
+	// through would leave a row no exec against the machine could ever reach.
 	rows, _, err := fixture.store.TerminalSessions().List(context.Background(), "", 0, "")
 	if err != nil {
 		t.Fatalf("list terminal rows: %v", err)
 	}
-	for _, row := range rows {
-		if row.Machine == nameSpineSet {
-			t.Errorf("the hub registered the exec session under the set's name %q, want the pod %q",
-				row.Machine, nameSpinePod)
-		}
+	if len(rows) != 1 || rows[0].Machine != nameSpinePod {
+		t.Fatalf("the hub registered %d row(s) %v, want exactly one on the pod %q",
+			len(rows), rows, nameSpinePod)
 	}
 	fixture.releaseScript()
 	wsAwaitHubEmpty(t)
