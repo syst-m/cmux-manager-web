@@ -467,6 +467,32 @@ func TestPostgresListBySessionTiebreak(t *testing.T) {
 	}
 }
 
+// TestSchemaDeclaresLeasesSessionIndex is F132's serverless assertion. The recording driver pins
+// what the repository *sends*; the index lives in the DDL the driver never sees, so this is the
+// const-level form of the same contract (TestSchemaTimeoutOutlivesPingTimeout's shape): the two
+// halves that must stay paired — ListBySession filters on session_id, and Schema declares the
+// index on the column that filter uses. Either half alone is the scan F132 filed: a WHERE with no
+// index, or an index no query uses. The real-database proof (pg_indexes probe + EXPLAIN) is
+// TestLeasesSessionIDIndex in postgres_integration_test.go, skipped without $CMXW_TEST_DSN.
+func TestSchemaDeclaresLeasesSessionIndex(t *testing.T) {
+	if !strings.Contains(Schema, "CREATE INDEX IF NOT EXISTS leases_session_id_idx ON leases (session_id);") {
+		t.Errorf("Schema lacks the leases_session_id_idx CREATE INDEX line (F132) — ListBySession's " +
+			"WHERE session_id = $1 plans as a sequential scan again")
+	}
+	// And the query the index exists for still filters on the indexed column, so the DDL line
+	// above stays a pair rather than an orphan index.
+	rec := &recorder{}
+	db := openRecordingDB(t, rec)
+	l := &PostgresLeases{cfg: Config{Now: func() time.Time { return t0 }}, db: db}
+	if _, err := l.ListBySession(context.Background(), "session-1"); err != nil {
+		t.Fatalf("ListBySession: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 1 || !strings.Contains(calls[0].query, "WHERE session_id = $1") {
+		t.Fatalf("ListBySession sent %v, want the one WHERE session_id = $1 read the index serves", calls)
+	}
+}
+
 // TestRedactDSNAndTheBadDSNMessage is F6's assertion pair: the redactor's own shapes, and the
 // guarantee that matters at the log — a manifest secret that failed to parse names the DSN in the
 // error without printing the password.

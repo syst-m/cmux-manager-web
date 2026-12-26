@@ -110,6 +110,19 @@ CREATE TABLE IF NOT EXISTS leases (
 CREATE INDEX IF NOT EXISTS leases_token_hash_idx ON leases (token_hash);
 CREATE INDEX IF NOT EXISTS leases_previous_token_hash_idx ON leases (previous_token_hash);
 
+-- F132: ListBySession runs WHERE session_id = $1 ORDER BY issued_at DESC, seq DESC — one read per
+-- lease-list request per spelling F131 added — and with no index on session_id the planner took a
+-- sequential scan on a table that only grows (the sweep flips state; nothing calls Delete). Same
+-- idempotent-statement shape as namespace_grants_sub_idx above: no schema_migrations row, the
+-- statement is the ledger entry.
+--
+-- Plain (session_id), not a composite (session_id, issued_at DESC, seq DESC): the equality
+-- predicate is what selects the rows, and one session's rows are few — a machine's renewals and
+-- rotations, not the whole table — so Postgres top-N sorts the handful the index returns for
+-- nothing the composite would buy, while the composite's extra width is paid on the write side by
+-- every issue, rotate and sweep that rewrites a lease row.
+CREATE INDEX IF NOT EXISTS leases_session_id_idx ON leases (session_id);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     seq         BIGSERIAL PRIMARY KEY,
     id          TEXT NOT NULL UNIQUE,
