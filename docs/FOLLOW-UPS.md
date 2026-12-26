@@ -4171,14 +4171,37 @@ Go tree identical to `a2823c3`. So it is not F124's doing and not the F125/F126 
 > finding. *Important* — a gate that is green sometimes and red other times is worse than no gate: it
 > teaches you to re-run until green, which is how a real regression gets waved through.
 
-**Status: Open** — the test needs to wait for the state it asserts rather than for a fixed settle.
-`awaitCache` releasing is not the same as the informer generation reaching the projection ETag, and
-under `-race` the window widens enough to expose it. Two shapes:
+**Status: Closed** — `fe6cfee` on `wp-pollfix`, and it needed no production change.
 
-1. Poll until the expected frame appears, with a bounded deadline — the idiom the rest of this package
-   already uses for stream frames.
-2. Make the assertion read the projection's own generation rather than comparing ETags across two
-   reads that can straddle an update.
+The entry's second shape, with one correction the first shape forces. Waiting for the *frame* cannot
+close this test on its own: the delta set a poll produces is identical whether the last informer
+increment is still queued or already applied — an update delta appears the moment the generation moves
+past the baseline, and nothing in the frames says whether another increment is pending — so the second
+poll's "owes nothing" assertion would still race. What distinguishes the two states is the counter
+itself, so the test waits on it: `awaitGeneration(t, fixture.router, 2)` after `awaitCache`, the same
+bounded-poll shape `awaitCache` and `awaitAudit` already use. The `2` is the scenario's own arithmetic
+— one increment per informer delta: the fixture's initial list adds sess-one, the test's create adds
+sess-two, every other informer lists empty — and the comment at the call site carries it, so a future
+fixture change has to move both numbers together. Every assertion is unchanged: add, update, seq order,
+ring replay, empty second poll.
+
+Measured, because a green run of an intermittent flake proves nothing:
+
+| when | command | failing iterations |
+|---|---|---|
+| baseline, unfixed tree | `-run TestWSLivePollDiff -count=30 -race`, 12 invocations (10 failed) | 14 / 360 |
+| fixed | same, 12 invocations | 0 / 360 |
+| mutation — barrier commented back out | same, 4 invocations | 8 / 120 |
+
+The mutation row is the load-bearing one: removing the barrier restores the failure at a measurable
+rate, so the barrier is what closes the race and the test still measures the drift-detection contract.
+The mechanism, for the record: `processDeltas` puts the object in the indexer — what `awaitCache`
+polls — and only then hands the delta to the event handler on the listener goroutine, which is what
+bumps the generation the projected ETag carries (api.md §1.5). `awaitCache` releasing means the delta
+was *stored*, not *delivered*; under `-race` the gap widens enough that the first poll projects
+sess-one with the generation the snapshot baselined, the update is missing, and the late increment
+makes the second poll non-empty — the signature this entry recorded, plus a ring-count failure the
+recorded signature did not name.
 
 Note the interaction with F124: that entry's claim is that the package is `-count`-safe, which is true
 of the *registry isolation* it fixed and not of the package as a whole. The two are different defects
