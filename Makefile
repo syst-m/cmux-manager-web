@@ -60,14 +60,28 @@ BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
 
 # kaniko path (§9.1): the cluster's own build, from inside the sandbox pod.
 #
-# TAG defaults to the current commit, not `dev` (F127). A Job's `spec.template` is **immutable**
+# TAG defaults to what the tree *is*, not `dev` (F127). A Job's `spec.template` is **immutable**
 # and the Job is named `cmxweb-kaniko-$(TAG)`, so a fixed default name collides the moment a
 # second build needs different `--build-arg` values: the API rejects it by serialising the entire
 # pod spec to report that one field (`field is immutable`, several thousand characters) and never
 # names the Job that is already there. `dev` collided on every rebuild — the 2026-12-26 roll had
-# to work around it with `TAG=$(git rev-parse --short HEAD)`. Making that the default means the
-# name changes with the tree, so a stale Job can never collide, and the Job name now says what it
-# built, which `dev` never did.
+# to work around it with a commit-scoped TAG. Making that the default means the name changes with
+# the tree, so a stale Job can never collide, and the Job name now says what it built, which `dev`
+# never did.
+#
+# The form is `git describe`, the same command VERSION above uses, and not
+# `git rev-parse --short HEAD` as the entry suggested. Two reasons, and the second is the one that
+# decided it:
+#
+#   it carries the release version as well as the commit — `v0.1.6-167-g05fcb76` answers "what
+#   built this" from the Job name alone, where a bare short SHA answers only "when";
+#   `make sha-check` greps scripts/*.sh for `rev-parse --short` and fails on it, because a short
+#   SHA is not a valid *version stamp*. That is right about a stamp and blunt about a name, but
+#   the honest answer is not to route around a grep: scripts/kaniko-build.sh now derives its own
+#   default from VERSION rather than computing a second short SHA, so there is nothing left for
+#   the gate to object to and the Job name and the build args cannot disagree about what the build
+#   is. `--dirty` is kept for the same reason it is in VERSION: a build off a dirty tree gets a
+#   name of its own instead of colliding with the clean one.
 #
 # `make push-local TAG=v0.1.1` is still the runbook form for a release, and a *deliberate* re-run
 # under one tag is idempotent: scripts/kaniko-build.sh deletes a finished Job of the same name
@@ -76,7 +90,7 @@ BUILDKIT   := $(if $(BUILDER),--builder $(BUILDER),)
 # Consequence worth stating rather than discovering: the kaniko route no longer produces `:dev`.
 # `make image` (buildx) still does, and every manifest pins a digest, so nothing resolves an image
 # by that tag — but a reader looking for `:dev` as the dogfood tag will not find it here.
-TAG         ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
+TAG         ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 NODE        ?= $(shell kubectl -n ade-sandbox get pod cmux-dev-0 -o jsonpath='{.spec.nodeName}')
 # NODE derived, not named (F77): the kaniko pod must attach the RWO context PVC, which only
 # attaches where cmux-dev-0 runs — a hardcoded name goes stale on every reschedule. `?=` keeps it

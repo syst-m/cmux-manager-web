@@ -55,10 +55,17 @@ if [ -z "${NODE//[[:space:]]/}" ]; then
 fi
 REGISTRY="${REGISTRY:-10.10.111.134:5000}"
 REPO="${REPO:-ade-sandbox/cmux-manager-web}"
-# Commit-scoped, not `dev` (F127). The Makefile passes TAG explicitly; this is the same default for
-# a standalone run, so the two routes cannot disagree about what a build is called.
-TAG="${TAG:-$(git rev-parse --short HEAD 2>/dev/null || echo dev)}"
 VERSION="${VERSION:-$(git describe --tags --always --dirty)}"
+# Not `dev` (F127): the Job is named after the build, so a second build under a stale name cannot
+# collide with it. VERSION is computed first and TAG derives from it, on purpose — the Job name and
+# the `--build-arg VERSION=` below then cannot disagree about what this build is, and there is no
+# second short-SHA derivation in this script for `make sha-check` to object to. (F127's entry
+# suggested a separate short-SHA command for the name; sha-check greps this directory for that
+# command, and its reasoning — a short SHA is not a valid version stamp — is sound even where the
+# grep is blunt about a *name*. Deriving the name from VERSION answers the gate instead of evading
+# it, and leaves one derivation of one fact.) The Makefile passes TAG explicitly, so this default
+# is for a standalone run and matches what `make` would have sent.
+TAG="${TAG:-${VERSION}}"
 COMMIT="${COMMIT:-$(git rev-parse HEAD)}"          # full SHA, never --short (sha-check)
 KANIKO_IMAGE="${KANIKO_IMAGE:-gcr.io/kaniko-project/executor:v1.24.0}"
 
