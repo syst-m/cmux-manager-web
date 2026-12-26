@@ -4186,6 +4186,31 @@ with the same symptom, and F124's fix should not be read as closing this one.
 
 ---
 
+### F131 — lease rows written before F120 are unreachable from the list, which now resolves to the pod only
+
+F120 made `handleLeaseIssue` store its row under the **resolved pod** name, and F125 made
+`handleLeaseList` list under the pod only. A lease row written *before* either change — stored under
+the StatefulSet's name, because that is what the caller typed — is therefore invisible to the list.
+
+The F125 package found this and judged it out of scope, correctly: reaching those rows means
+double-listing under both spellings and merging the result, which is more than a name-resolution fix.
+It is a small population (only leases issued before the change) but the failure is silent — the lease
+exists in the store and the list does not show it.
+
+> **Pointed at by** the F125/F126 package, as a consequence of its own fix. *Minor* — a bounded set of
+> pre-change rows on a cluster that has not been dogfooding long.
+
+**Status: Open** — three shapes, and the first is probably right:
+1. List under both spellings and merge, deduplicating on the lease id.
+2. A one-off migration that renames legacy rows to the pod spelling.
+3. Accept it and record it, on the grounds that the rows age out.
+
+Whichever it is, note the interaction with F119: whatever the list returns, those rows carry a schema
+the daemon cannot read, so a migration that "fixes" the key would still be fixing a key on an
+unreadable document.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
