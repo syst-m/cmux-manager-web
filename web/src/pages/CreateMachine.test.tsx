@@ -12,7 +12,10 @@
  *    `Idempotency-Key`, and the confirmed replay rides the §1.7 pair if the
  *    answer comes back as the plan arm;
  *  - success lands on the machine's detail page;
- *  - a blank image is caught client-side and the field promises no default (F110).
+ *  - a blank image is caught client-side and the field promises no default (F110);
+ *  - the submit button holds its gate in flight — disabled and labelled
+ *    `Provisioning…` while the POST is pending, and a click on it cannot fire a
+ *    second submit (the in-flight half of G12).
  *
  * MachineDetail is mounted alongside so the success navigation is asserted as a
  * real route change, not a toast and a prayer.
@@ -228,6 +231,71 @@ describe('CreateMachine', () => {
     const link = m.container.querySelector('.error-panel + p a[href]') as HTMLAnchorElement;
     expect(link?.getAttribute('href')).toBe(`/machines/${NEW}`);
     expect(link?.textContent).toContain('detail');
+  });
+
+  // G12's in-flight half: every other leg of this file lets the harness answer
+  // the create synchronously, so `busy` is only ever seen in its cleared form
+  // (the rejected-create test below). This one holds the POST's answer on a
+  // gate and grades the button while it waits — the state no other layer could
+  // reach: a journey's fixture answers the create before the browser can paint.
+  it('the submit button holds its gate in flight while the create is pending', async () => {
+    const m = mount(
+      '/machines/new',
+      page,
+      tableWith({
+        [`POST /api/v1/sessions/${NEW}`]: res(fx.sessionActionResult, { status: 201 }),
+        [`GET /api/v1/sessions/${NEW}`]: res({ ...fx.sessionDetail, id: NEW }),
+      }),
+    );
+    await m.load();
+    fill(m.container, NEW);
+    setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
+
+    // Wrap the harness stub so the POST is recorded as usual but its answer is
+    // held until this test releases it — a slow provisioning API.
+    const harness = globalThis.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    globalThis.fetch = async (input, init) => {
+      const answer = await harness(input, init);
+      if ((init?.method ?? 'GET') === 'POST') await gate;
+      return answer;
+    };
+
+    try {
+      submit(m.container.querySelector('form') as HTMLFormElement);
+      await m.load();
+
+      const btn = m.container.querySelector('button[type="submit"]') as HTMLButtonElement;
+      // The disabled gate, held for the whole POST — the button the form
+      // submits through is not clickable while the write is in flight.
+      expect(btn.disabled, 'the submit gate holds while the POST is pending').toBe(true);
+
+      // The in-flight label the component actually renders — not "Submit…",
+      // not "Loading…": `Provisioning…`, the word the product says out loud.
+      expect(btn.textContent).toBe('Provisioning…');
+
+
+      // A second submit cannot fire while the first is pending. The disabled
+      // button is the gate — it is the form's default button, so a browser
+      // drops both paths to a second submit (a click, and Enter's implicit
+      // submission, which skips a disabled default button) — so the user's
+      // attempt lands on a dead button and the ledger stays at one POST.
+      click(btn);
+      expect(
+        m.calls.filter((c) => c.method === 'POST' && c.url.startsWith(`/api/v1/sessions/${NEW}`)),
+        'the held submit is not double-fired',
+      ).toHaveLength(1);
+    } finally {
+      globalThis.fetch = harness;
+      release();
+    }
+
+    // In flight is a state, not a deadlock: once the answer lands, the flow
+    // finishes the way the success leg above grades it.
+    await m.load();
+    await m.load();
+    expect(m.container.querySelector('form.wizard')).toBeNull();
   });
 
   it('a rejected create surfaces the server\'s error, not a blank screen', async () => {
