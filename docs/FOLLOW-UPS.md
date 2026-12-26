@@ -3735,8 +3735,15 @@ per-subject counters. Three process-level maps, not one.
 > **Pointed at by** the M11 spec walk. *Minor* — a planning claim, not a code defect — but it is the
 > stated reason M11 would re-expand, and the reason is wrong.
 
-**Status: Open** — correct the row, and if the two-replica question matters, the honest statement is
-that the failure is silent and the fix is sticky routing or external state, not a manifest change.
+**Status: Closed** — the row is corrected in `docs/plan.md`, in the M11 row and in D4's, both inline
+with the correction attributed rather than silently rewritten. The M11 row now states that
+`wsValidResumeToken` is a prefix *shape* check, replica-independent, that 4402 fires only on malformed
+tokens, and that the real two-replica failure is a **silently lost terminal** — a worse tripwire than
+the loud close the row described. D4's Deployment→StatefulSet claim is corrected in the same pass: M10
+persisted a registry *row* in Postgres, not a recording on a manager volume, and the app still owns no
+volume, so the premise was stale as well as a category error. The honest statement the entry asked for
+is now on the page: the failure is silent, and the fix is sticky routing or external state, not a
+manifest change.
 
 ---
 
