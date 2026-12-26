@@ -308,9 +308,22 @@ quietly lies during a Prometheus outage.
                                    authenticates inbound WS PTY clients against it
 ```
 
-The interesting part is what it *changes*: access acquires an expiry, so a key can be revoked
-without a pod restart, and N machines stop needing N LoadBalancer IPs. The schema is observed
-from binary strings rather than documented upstream — see
+> **Contract status (M11 spec walk, [F119](FOLLOW-UPS.md)):** the diagram is the design, not an
+> observed integration. The write path has never run — `internal/lease`'s `MarshalFile` and
+> `PathInPod` have zero callers — and the schema that package marshals shares **zero fields**
+> with the struct the deployed binary reads (`{protocol, version, relay_id, nonce}`, observed
+> from its strings). The daemon does not validate the lease at startup and its auth is a
+> **nonce challenge in the first WebSocket frame**, not a token read from the file — so
+> "authenticates inbound WS PTY clients against it" is intent, not behaviour. The observed
+> vocabulary carries **no revocation state** either (`revoked` is absent; `lease expired`,
+> `superseded` and `/admin/leases` are present). The observed-vs-chosen labels live in
+> [api.md §8.1](api.md#81-lease-schema) and the divergence record in
+> [plan §5.2](plan.md#52-the-lease-contract-v11); the reconciliation is contract first,
+> milestone deferred.
+
+The interesting part is what it *changes* — in the design: access acquires an expiry, so a key
+can be revoked without a pod restart, and N machines stop needing N LoadBalancer IPs. The schema
+is observed from binary strings rather than documented upstream — see
 [plan §5.2](plan.md#52-the-lease-contract-v11) for the honesty note that has to ship with it.
 
 ---
