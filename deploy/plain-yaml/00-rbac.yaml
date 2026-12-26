@@ -40,7 +40,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 ---
@@ -95,7 +95,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 rules:
@@ -190,7 +190,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 roleRef:
@@ -231,7 +231,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 rules:
@@ -251,7 +251,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 roleRef:
@@ -304,7 +304,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 rules:
@@ -321,7 +321,7 @@ metadata:
     app: cmux-manager-web
     app.kubernetes.io/name: cmux-manager-web
     app.kubernetes.io/instance: cmux-manager-web
-    app.kubernetes.io/version: "v0.1.6"
+    app.kubernetes.io/version: "v0.1.6-158-gd5f3f91"
     app.kubernetes.io/part-of: ade-sandbox
     app.kubernetes.io/component: rbac
 roleRef:
