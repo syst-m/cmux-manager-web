@@ -780,6 +780,21 @@ deploy:
 #   18080" before it binds anything. Under `set -eu` that aborts the recipe, so this half never
 #   ran either. It now forwards `18080:8080` on the metrics Service, whose 8080 target is the
 #   plain-HTTP listener the curl on the next line expects.
+#
+# The version comparison accepts a `git describe` suffix (F129 trap 3). A binary is stamped with
+# `VERSION ?= $(shell git describe --tags --always --dirty)`, so on a tree past the tag it reads
+# `v0.1.6-158-gd5f3f91`, while the manifest's `app.kubernetes.io/version` carries the *release*
+# version, `v0.1.6` — deliberately, because rendering the describe into the manifests trades this
+# gate for `doc-copies-check`, whose hand-maintained copies in docs/deployment.md document the
+# release, and the describe moves on every commit anyway so it is always one commit stale. For a
+# release the two coincide, because the tag is cut from the tree; for a dogfood roll they cannot.
+#
+# So the rule is: **`vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`.** That keeps
+# releases strict — an exact match is still required — and makes a roll verify clean without
+# rendering a moving string into a golden file. It is a tolerance for *describe's shape*, not for
+# version drift: a different version, a `-dirty` build, or a suffix that is not `<commits>-g<hex>`
+# all still fail, and the failure message says so rather than leaving the operator to guess which
+# of the two strings is wrong.
 verify:
 	@test -d deploy || { echo "FAIL: deploy/ missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	@python3 scripts/check-dashboards.py
@@ -794,9 +809,29 @@ verify:
 	curl -fsS http://127.0.0.1:18080/metrics | grep -m1 '^cmxweb_build_info' | tee /tmp/cmxweb-bi.txt; \
 	kill $$pid 2>/dev/null || true; \
 	got=$$(sed -n 's/.*version="\([^"]*\)".*/\1/p' /tmp/cmxweb-bi.txt); \
-	if [ "$$got" != "$$ver" ]; then \
-		echo "FAIL: cmxweb_build_info reports version=$$got, manifest says $$ver"; exit 1; fi; \
-	echo "ok: cmxweb_build_info version $$got == $$dep's app.kubernetes.io/version"
+	match=none; \
+	if [ "$$got" = "$$ver" ]; then match=exact; \
+	elif [ "$${got#$${ver}-}" != "$$got" ] && \
+	     printf '%s' "$${got#$${ver}-}" | grep -Eq '^[0-9]+-g[0-9a-f]{7,}$$'; then \
+		match=suffix; \
+	fi; \
+	case "$$match" in \
+		exact) \
+			echo "ok: cmxweb_build_info version $$got == $$dep's app.kubernetes.io/version";; \
+		suffix) \
+			echo "ok: cmxweb_build_info version $$got is $$ver plus a -<commits>-g<sha> suffix"; \
+			echo "    ($${got#$${ver}-} past the tag): a dogfood roll's binary carries git describe"; \
+			echo "    while the manifest carries the release version, and both name the same tree.";; \
+		*) \
+			echo "FAIL: cmxweb_build_info reports version=$$got, manifest says $$ver"; \
+			echo "      the only difference this tolerates is git describe's suffix: a binary"; \
+			echo "      stamped \"$$ver-<commits>-g<sha>\" satisfies a manifest reading \"$$ver\""; \
+			echo "      (\"$$ver-158-gd5f3f91\" matches \"$$ver\"). Everything else fails here —"; \
+			echo "      a different version, a '-dirty' build, or a suffix that is not"; \
+			echo "      <commits>-g<hex> — because a release must match exactly, and a roll's"; \
+			echo "      binary must still be a commit the tag counts from. See F129 trap 3."; \
+			exit 1;; \
+	esac
 
 # ---- clean -----------------------------------------------------------------------
 
