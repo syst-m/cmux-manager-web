@@ -703,9 +703,37 @@ weekend — and disappears after Monday's restart with no error anywhere. Hence:
 
 The missing `CMUX_WS_LEASE_FILE` contract: `cmuxd-remote serve --ws --auth-lease-file <path>`
 exists and works, the reference repo says the file is "backend-written" and stops. **This API is
-the backend**; `internal/lease` owns the schema.
+the backend** — but read this section with the divergence in mind: the schema `internal/lease`
+writes is **this repo's choice**, and it shares **zero fields** with the struct the deployed
+daemon actually reads (`{protocol, version, relay_id, nonce}` — observed from the binary's
+strings, recorded in [plan §5.2](plan.md#52-the-lease-contract-v11)). The declaration the plan
+asked for lives in §8.1 below; the evidence is the deliberately-red probe test
+`internal/lease/observed_test.go` on the held branch `wp-lease-probe`; and the reconciliation —
+which schema ships — is a pending design decision ([F119](FOLLOW-UPS.md)): **contract first,
+milestone deferred.**
 
 ### 8.1 Lease schema
+
+**Observed first.** The struct the deployed `cmuxd-remote` binary carries — read from its strings,
+not from any public spec — is:
+
+```json
+{"protocol": "…", "version": 0, "relay_id": "…", "nonce": "…"}
+```
+
+Two runtime facts the M11 probe settled against the live binary, recorded in
+[F119](FOLLOW-UPS.md): the daemon does **not** validate the lease at startup — it boots fine with
+the file missing and answers `1008 invalid auth` on the first WebSocket frame when no auth is
+presented, so write-after-boot is viable — and its auth is a **nonce challenge in that first
+frame**, not a file read and not an HTTP header. The grammar of the exchange is not recoverable
+from strings and is undocumented.
+
+**Then the choice this repo has made.** `internal/lease` implements a *different* schema — the one
+below — with **zero field overlap** with the observed struct. Every field in this block is
+**chosen by this repo**; none is observed in the binary's lease vocabulary. The probe test
+`TestMarshalFileMatchesObservedConsumerStruct` (held branch `wp-lease-probe`) asserts the
+marshalled document carries exactly the observed fields, and fails loudly until the schema
+decision lands.
 
 ```json
 {"v": 1, "leaseId": "lease_8f31c2d4", "sessionId": "cmux-dev-0",
@@ -716,18 +744,26 @@ the backend**; `internal/lease` owns the schema.
 ```
 
 - `token` is 24 bytes base64url; `tokenHash` its sha256. The **DB stores the hash**; the file
-  written into the pod carries the token so `cmuxd-remote` verifies locally. The hash lets the
-  server audit token use without being able to steal tokens from its own database.
+  carries the token for this repo's own audit design. **The daemon is not known to consume it:**
+  the observed file struct has no token field, and the binary's auth is the first-frame nonce
+  challenge above — so the earlier reading of this file as a credential the daemon verifies
+  locally is withdrawn (F119). The hash still lets the server audit token use without being able
+  to steal tokens from its own database.
 - `sessionUid` binds the lease to the **pod identity**, not the name: on replacement the UID
   changes and the lease goes `orphaned` — name-binding would make a recycled UID look valid
-  and a renamed pod look revoked for no reason.
-- `port` (WS-PTY, `7777`) makes the file self-describing: the session runs
+  and a renamed pod look revoked for no reason. Chosen: the observed struct carries no session
+  identity at all.
+- `port` (WS-PTY, `7777`) makes the file self-describing **for this repo's issuer**: the session
+  runs
 
 ```bash
 cmuxd-remote serve --ws --auth-lease-file ~/.cmux/lease.json
 ```
 
-  with no arguments saying which port or token to use.
+  with no arguments saying which port or token to use. The port is a choice, not an observation:
+  the observed struct has no port field, and the binary's own default (`-listen`,
+  `127.0.0.1:7777`) is a flag, not something read from the file
+  ([plan §5.2](plan.md#52-the-lease-contract-v11)).
 
 ### 8.2 Endpoints
 
@@ -738,21 +774,41 @@ cmuxd-remote serve --ws --auth-lease-file ~/.cmux/lease.json
 | `POST /api/v1/leases/{leaseId}:revoke` | `{"reason": "pod replaced"}` | lease with `state: "revoked"` |
 | `POST /api/v1/leases/{leaseId}:rotate` | `{"ttl": "24h"}` | new lease, cleartext token |
 
+The four routes exist in the tree today (`internal/api/leases.go`, wired at
+`cmd/cmxweb/main.go`); what they manage is this repo's lease records. The file document they
+would write is the divergent schema of §8.1, and nothing writes it yet.
+
 **Issue and rotate return the cleartext token exactly once** — the one-shot pattern of an API
-token (§2.4); every later read shows the hash. The token's only consumer is the process inside
-the pod reading the file; a UI that could re-read it in cleartext is a token-export machine.
+token (§2.4); every later read shows the hash. A UI that could re-read it in cleartext is a
+token-export machine. **Who consumes the token is undetermined:** the schema above carries it,
+but the observed daemon struct carries no token and its auth is the first-frame nonce challenge
+(§8.1), so no in-pod process is known to read it — and the write path below has never run, so
+today no consumer exists at all.
 
-**Write path:** the file lands at `~/.cmux/lease.json` inside the pod — the only durable,
-app-writable path by construction (§4.2) — written over the same `pods/exec` bridge the terminal
-uses (`sh -c 'cat > …'`). Under `~/workspace` it **survives pod replacement**: a woken session
-comes back with its lease intact until natural expiry. (Assumed feasible; a hostPath or sidecar
-writer fails the "no new cluster plumbing" constraint.)
+**Write path — design only, unbuilt** (F119: `MarshalFile` and `PathInPod` have zero callers
+outside `internal/lease`). The design: the file lands at `~/.cmux/lease.json` inside the pod —
+the only durable, app-writable path by construction (§4.2) — written over the same `pods/exec`
+bridge the terminal uses (`sh -c 'cat > …'`). Under `~/workspace` it **survives pod replacement**:
+a woken session comes back with its lease intact until natural expiry. (Assumed feasible; a
+hostPath or sidecar writer fails the "no new cluster plumbing" constraint. F122 is the hazard
+waiting for it: the e2e fake spawns every exec on the host, so when the writer lands it must be
+captured by the fake, not executed.)
 
-**TTL semantics:** default `12h`, max `7d`, no auto-renewal in v1.1 — renewal is a new issue.
-On rotation the previous token stays valid until `previousExpiresAt` = rotation +
-`--lease-rotation-grace` (default 15m), so a session mid-`serve` picks up the rotated file
-without a hard 401 window. Expiry sets `state: "expired"`; the WS-PTY handshake re-validates
-server-side, so a dead token fails the connect, never the handshake parse.
+**TTL semantics — this repo's state machine, not an observed daemon behaviour:** default `12h`,
+max `7d`, no auto-renewal in v1.1 — renewal is a new issue. On rotation the previous token stays
+valid until `previousExpiresAt` = rotation + `--lease-rotation-grace` (default 15m) **in this
+repo's records**; whether a mid-`serve` daemon picks up the rotated file is not observed and
+cannot be assumed — the daemon does not validate the lease at startup and its auth is a per-frame
+nonce challenge (§8.1), so "a session mid-`serve` picks up the rotated file without a hard 401
+window" describes an integration neither schema currently has. Expiry sets `state: "expired"` in
+this repo's rows; the binary's lease vocabulary does carry `lease expired` (observed), but it
+carries **no revocation state**: `revoked` appears nowhere in it — the states present are
+`lease expired`, `attach lease missing`, `superseded`, plus the `/admin/leases` admin endpoint
+(M11 spec walk). So the `:revoke` endpoint's `state: "revoked"` is a manager-side notion until
+the schema decision answers whether the file contract can carry revocation at all — the observed
+struct has no state field for it to ride on. The earlier draft's claim that the WS-PTY handshake
+re-validates the token server-side is withdrawn for the same reason: the observed auth is the
+first-frame nonce challenge, and the daemon does not validate the lease at startup.
 
 ---
 
