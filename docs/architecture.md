@@ -238,25 +238,46 @@ runs) and `cmuxd-remote serve --ws` on `:7777`, the latter enabled by setting
 `CMUX_WS_LEASE_FILE` to a **backend-written** lease file. That file has **no writer and no
 schema anywhere in the repo** — the cloud-image path was designed and left without a backend.
 
-`cmxweb` is that backend. Its `internal/lease` package issues leases; a provisioned machine
-mounts its lease and starts `cmuxd-remote serve --ws --auth-lease-file <path>`; the daemon then
-authenticates inbound WebSocket PTY clients against it. Consequences:
+`cmxweb` is that backend — but the integration this section describes is a **design, not an
+observed behaviour**, and the M11 spec walk found the two sides do not currently share a schema.
+The observed facts, attributed: the deployed binary's lease-file struct is
+`{protocol, version, relay_id, nonce}` — **observed from its strings, not published in docs** —
+and two runtime facts the probe settled against the live binary
+([F119](FOLLOW-UPS.md)): the daemon does **not** validate the lease at startup, and its auth is
+a **nonce challenge in the first WebSocket frame**, not a token read from the file.
+`internal/lease` issues leases under a **different schema this repo chose** — zero field
+overlap; the observed-vs-chosen labels live in [api.md §8.1](api.md#81-lease-schema), the
+reconciliation is filed under [F119](FOLLOW-UPS.md) (contract first, milestone deferred), and
+nothing writes a lease file today in any case. A provisioned machine would mount its lease and
+start `cmuxd-remote serve --ws --auth-lease-file <path>`; what the daemon does with a file this
+repo writes is undetermined until that decision lands. Consequences, read as intent:
 
 - **N machines, one endpoint.** WS-PTY multiplexes per-session over one listener, so scaling
   out stops costing one LoadBalancer IP and one hand-edited pairing address per machine. That is
   the current hard ceiling on multi-machine growth, and the reference repo's
   `ORCA_PAIRING_ADDRESS: "10.10.111.138"` literal is the same wart on the Orca side.
 - **Credentials get a lifetime.** Today an authorized key is permanent and rotation means
-  `kubectl create secret` plus a pod restart. A lease has an expiry, so access becomes revocable.
+  `kubectl create secret` plus a pod restart. A lease has an expiry — the binary's own lease
+  vocabulary carries `lease expired` (observed) — and this repo's issuer adds revocation and
+  rotation on top. **The qualification the spec walk forced:** the observed file struct carries
+  no state field at all, and the binary's vocabulary carries **no `revoked`** (the states
+  present are `lease expired`, `attach lease missing`, `superseded`, plus the `/admin/leases`
+  admin endpoint) — so "access becomes revocable" is a property of this repo's lease records,
+  not a behaviour the file contract is observed to carry to the daemon. Whether revocation
+  reaches the daemon at all is a question the schema decision (F119) has to answer, not a fact.
 - **The web terminal stops being a k8s curiosity.** At v2 the terminal speaks cmux's own frame
   protocol (`pty.input`, `pty.resize`, `pty.session.token`, `session_attached`) instead of
   proxying `pods/exec` SPDY — the same transport the macOS app uses.
 
-The schema is specified in [plan §5.2](plan.md#52-the-lease-contract-v11): the field set
+The observed schema is recorded in [plan §5.2](plan.md#52-the-lease-contract-v11): the field set
 (`{protocol, version, relay_id, nonce}`, plus `/admin/leases` and the
 `-admin-ed25519-public-key` / `-admin-token-sha256` signed-install path) is **observed from the
 binary's strings, not published in docs** — so v1.1 ships an RFC that says so out loud rather
-than presenting a guess as a spec.
+than presenting a guess as a spec. The RFC's job is now half done and half pending: api.md
+§8.1 labels every field observed or chosen and declares the divergence, while the choice itself
+— which schema ships, and what the authority for `protocol`/`version` is — is the pending
+design decision (F119), with the deliberately-red probe test on the held branch `wp-lease-probe`
+as the checkable evidence.
 
 ## 8. Exposure
 
