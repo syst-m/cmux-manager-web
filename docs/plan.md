@@ -241,6 +241,38 @@ the binary's strings rather than from a spec, and (c) pins the authority for `pr
 `version`. This is the one place where the design *must* be allowed to disagree with an
 undocumented upstream detail, and say so in the open.
 
+**The M11 spec walk found this condition unkept, and this section now records the reconciliation.**
+The divergence, with each side attributed:
+
+- **Observed** (the binary's strings, plus a live probe — [F119](FOLLOW-UPS.md)): the struct
+  above, and two runtime facts — the daemon does **not** validate the lease at startup (it boots
+  fine with the file missing and answers `1008 invalid auth` on the first WebSocket frame when
+  none is presented, so write-after-boot is viable), and its auth is a **nonce challenge in that
+  first frame**, not a file read and not an HTTP header; the exchange's grammar is not
+  recoverable from strings and is undocumented. The same walk found **no revocation notion
+  anywhere in the binary's lease vocabulary**: `lease expired`, `attach lease missing`,
+  `superseded` and the `/admin/leases` admin endpoint are present; `revoked` is not.
+- **Chosen** (this repo): `internal/lease` implements a *different* schema — the one
+  [api.md §8.1](api.md#81-lease-schema) specifies: `{v, leaseId, sessionId, sessionUid, token,
+  tokenHash, port, issuedAt, expiresAt, previousTokenHash, previousExpiresAt, state}` — with
+  **zero field overlap** with `{protocol, version, relay_id, nonce}`. The divergence went
+  undeclared: api.md §8.1 presented the chosen schema as *the* contract and asserted a consumer
+  behaviour — the daemon verifying a token from the file — that the observed struct cannot
+  support. "The design may disagree with an undocumented upstream detail, in the open" is not
+  satisfied by a disagreement nobody noticed.
+
+The declaration this section asked for is now made in the open, in three places at once:
+[api.md §8.1](api.md#81-lease-schema) labels every field **observed** or **chosen** and withdraws
+the token-verification claim; [architecture §7](architecture.md) qualifies the lease service's
+revocation claim to what the file contract can actually carry; and the evidence is checkable
+rather than editorial — the deliberately-red probe test
+`TestMarshalFileMatchesObservedConsumerStruct` (`internal/lease/observed_test.go`, held branch
+`wp-lease-probe`) asserts the document this package marshals carries exactly the observed fields,
+and fails loudly against the real binary until the schema decision lands. **The direction is
+contract first, milestone deferred** (F119): which schema ships, and what pins the authority for
+`protocol` and `version`, is a pending design decision — not a documentation one — and until it
+is made, no document here may read as though the daemon agrees with the chosen schema.
+
 Its terminal frame vocabulary — `pty.input`, `pty.resize`, `pty.session.token`,
 `session_attached`, `proxy.stream.*`, `scrollback_bytes` — is what 3.7 speaks.
 
