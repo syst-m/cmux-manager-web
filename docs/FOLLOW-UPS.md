@@ -4379,11 +4379,22 @@ wrong** and should not be left standing: there is no such index.
 > memory and the table is small — but it is a latent cost on the one driver where the fix has any
 > effect, and it grows without bound.
 
-**Status: Open** — `CREATE INDEX leases_session_id_idx ON leases (session_id)` alongside the query,
-which also fixes F125's pre-existing scan and is the larger win. Either that, or correct the two
-sentences in F131's entry to say "one extra scan; the `session_id` index is missing and tracked
-here". The index is the better fix, because it makes the tradeoff F131's entry claims to have made
-actually true.
+**Status: Closed** (branch `wp-lease-index`, fa66c8b) — the index shipped, which makes the
+tradeoff F131's entry claims to have made actually true. `CREATE INDEX IF NOT EXISTS
+leases_session_id_idx ON leases (session_id)` joins the other two leases indexes in `Schema`, in
+the same idempotent-statement shape as `namespace_grants_sub_idx` (no migration row; there is no
+migration story in this repo — the DDL is a Go const re-applied on every start, which is why a new
+index needs no ledger entry). Plain `(session_id)`, not composite `(session_id, issued_at DESC,
+seq DESC)`: the equality predicate is the selector and one session's rows are few, so the
+composite's ordering win is noise the write side pays for on every issue/rotate/sweep. Pinned
+twice: the untagged `TestSchemaDeclaresLeasesSessionIndex` (DDL line + the query's `WHERE
+session_id = $1`; deleting the line fails it — mutated) and `TestLeasesSessionIDIndex` in
+`postgres_integration_test.go` (drop + re-apply + `pg_indexes` probe + EXPLAIN under
+`enable_seqscan=off`, mirroring the grants test) — the latter is **skipped without
+`$CMXW_TEST_DSN`**, so the real-database half is written but not yet proven against a live
+cluster. The memory path is deliberately unchanged: the deployed driver's O(n) scan is over an
+in-process map of a handful of leases, and a by-session index structure would be the same
+unbounded-growth fix for a cost the review graded Minor.
 
 ---
 
@@ -4416,9 +4427,28 @@ failure is on a key the server invented, not one the caller asked about.
 
 > **Pointed at by** the F131 post-merge review, findings 2, 3 and 4. *Minor*.
 
-**Status: Open** — all three are small and belong together: the sort test, the dedup test, and a
-decision on whether the second read's failure should degrade rather than fail. Note the third
-interacts with F132: once the index exists, the deadline argument for degrading weakens.
+**Status: Closed** (branch `wp-lease-index`, 30aada3) — all three, in the shapes the
+entry itself recommended:
+
+1. `TestMergeLeaseSpellingsSortsAcrossTheTwoInputs` in `name_spine_test.go` constructs the one
+   input shape the handler tests cannot — a legacy row with a *later* `IssuedAt` than the pod row —
+   and asserts it lands first. Mutated: inverting the merge's comparator to ascending fails it.
+   (Deleting `sort.SliceStable` outright cannot be the mutation here: the `sort` import goes unused
+   and the package stops compiling — a broken build, not a test result.)
+2. The dedup guard is **kept, with the claim made true**: `TestMergeLeaseSpellingsDeduplicatesOnID-
+   WithThePodRowWinning` feeds the merge one id in both lists directly and asserts one row survives
+   with the pod spelling and its payload. Mutated: removing the guard (and its now-unused `seen`
+   declaration, or the build breaks) fails it. The allocation stays — one small map per lease-list
+   request on a route that already does two issuer reads — and the function's comment now points at
+   the test instead of resting on prose.
+3. The decision on the second read's failure is **keep failing, with the reason recorded in the
+   handler** — the opposite of degrading, and the index is why: pre-F132 the plausible failure was
+   a deadline on a sequential scan, and with `leases_session_id_idx` both reads are indexed probes,
+   so a failure now means real infrastructure trouble that usually dooms more than this read.
+   Degrading would also need a signal the response cannot carry — the DTO and openapi.yaml have no
+   "partial" field — so a 200 would silently hide the legacy rows, reintroducing F131's exact
+   defect by our own hand. The 500 is not silent: `WriteAuthError`'s F-10 sink keeps the full error
+   under the request id, and the caller can retry.
 
 ---
 
