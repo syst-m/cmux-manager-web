@@ -4138,6 +4138,54 @@ manual steps, none documented as required.
 
 ---
 
+### F130 — `TestWSLivePollDiff` is an intermittent `-race` flake, and it makes `-count=20 -race` unusable as a gate
+
+F124 made `internal/api` `-count`-safe: the three process-level registries are snapshotted and restored
+per test, and `go test ./internal/api -count=20 -race` went from **19 failures in 20** to **0**. That
+was measured and it held — but the command is still not a reliable gate, because a *second* flake lives
+in the package.
+
+`TestWSLivePollDiff` fails intermittently under `-race`. Two independent measurements disagree about
+how often:
+
+| who | runs | result |
+|---|---|---|
+| the F125/F126 package | 5 | 3 FAIL, 2 ok |
+| the post-merge verification | 1 | 0 failures |
+| F124's own verification | 2 | 0 failures both |
+
+So the rate is somewhere between 0 and 60% and depends on machine load — which is worse than a fixed
+rate, because a green run proves nothing.
+
+**The signature** (from the agent that chased it): the first poll reports `drift add sess-one` where
+`sessions update sess-one` is expected, and the update arrives late on the second poll. That is the
+informer generation not having propagated to the projection's ETag by the time `awaitCache` releases —
+the same *shape* as F123's ordering race, in the logs path rather than the exec path.
+
+**It is pre-existing.** The agent verified it by stashing its own changes and running the base tree:
+`go test ./internal/api -run TestWSLivePollDiff -count=10 -race` failed about 2 runs in 4 with the
+Go tree identical to `a2823c3`. So it is not F124's doing and not the F125/F126 package's.
+
+> **Pointed at by** the F125/F126 package, which reported it rather than papering over it, and
+> confirmed by the post-merge verification's clean run — the disagreement between the two is itself the
+> finding. *Important* — a gate that is green sometimes and red other times is worse than no gate: it
+> teaches you to re-run until green, which is how a real regression gets waved through.
+
+**Status: Open** — the test needs to wait for the state it asserts rather than for a fixed settle.
+`awaitCache` releasing is not the same as the informer generation reaching the projection ETag, and
+under `-race` the window widens enough to expose it. Two shapes:
+
+1. Poll until the expected frame appears, with a bounded deadline — the idiom the rest of this package
+   already uses for stream frames.
+2. Make the assertion read the projection's own generation rather than comparing ETags across two
+   reads that can straddle an update.
+
+Note the interaction with F124: that entry's claim is that the package is `-count`-safe, which is true
+of the *registry isolation* it fixed and not of the package as a whole. The two are different defects
+with the same symptom, and F124's fix should not be read as closing this one.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
