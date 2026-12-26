@@ -3963,9 +3963,20 @@ name resolution, and the caller cannot tell "no leases" from "no such machine".
 > scoped it out. *Minor* — the UI lists leases through the pod spelling — but the two lease routes now
 > disagree about what a session id names, which is the asymmetry F120 existed to remove.
 
-**Status: Open** — decide the semantics first (an empty list, or a 404 that distinguishes the two
-cases), then implement. Note it interacts with F119: whatever the lease list returns, the rows it
-returns carry a schema the daemon cannot read.
+**Status: Closed** — `e0b9603` on `wp-lease-list-join`, and the semantics decision is
+**option 1: resolve, and answer an empty list when the machine is absent**. `handleLeaseList` now walks
+the same `resolvePod` the issue path walks and lists under the resolved pod, whichever spelling the
+caller typed — the two lease routes agree again about what a session id names. The absent machine gets
+200 with an empty collection, not a 404: a list that 404s for an absent collection conflates "no
+leases" with "no such machine", and 404ing would also regress every caller that lists a stale id
+against today's empty answer. Not `sessionPod` — this route never had a by-id scope check, and the
+issue handler's own comment already argues why adding one here is a behaviour change beyond the
+finding. A non-not-found error from the resolution still reaches the caller through the same envelope.
+The F119 note stands: the rows the list returns still carry a schema the daemon cannot read — that is
+F119's to close, unchanged by this. Mutated twice at its own site: listing by the caller's typed
+string fails `TestLeaseListResolvesTheSetSpelling` (the stored row goes unreachable from the set's
+name), and turning the miss into an error fails `TestLeaseListAbsentMachineIsAnEmptyList` (500 where
+the list must stay a list).
 
 ---
 
@@ -3985,11 +3996,16 @@ name, which is exactly what F109 made possible.
 > **Pointed at by** the F120 package as an interaction it could not own. *Minor* today, *important* the
 > moment a set-name link exists — the failure is a silently missing terminal, not an error.
 
-**Status: Open** — resolve the name once on the client, or have the page read the pod name off the
-resolved machine rather than off the route. The cheaper fix is the second: `MachineDetail` already has
-the resolved pod, so anything downstream of it should carry that and not the route's string. Note this
-is the same shape as F98 — the page acting on an identity it was given rather than one the server
-resolved.
+**Status: Closed** — `53f87f5` on `wp-lease-list-join`, and the entry's cheaper fix is the one that
+shipped: the page reads the resolved identity off the machine, not off the route. The join is now on
+`connect`'s `sessionId` — the server's own projection of the resolved pod, so a set-name URL and its
+pod's rows meet — and the walk re-runs once that answer lands. The connect state is keyed on the
+machine it was asked for, so an in-place navigation between two machines can never join on the machine
+just left (the stale-conn trap the entry's F98 framing implies). The dial and the sessionStorage key
+keep the route's string: `/ws/exec` resolves both spellings server-side (F120), and the storage key is
+purely local — consistency matters more than spelling. Mutated twice at its own site: joining back on
+`t.machine === name` fails the new F126 test, and dropping `machine` from the resolve effect's deps
+fails the same test (the walk never re-runs after the resolved identity lands).
 
 ---
 
