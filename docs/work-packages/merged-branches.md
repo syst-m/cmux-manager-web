@@ -111,6 +111,7 @@ survives the reflog expiry and nobody re-discovers the branch as unmerged work.
 | `wp-m11-contract` | `6c88358` | `4fb1424` |
 | `wp-pollfix` | `59a7a87` | `978da9b` |
 | `wp-deploy-gates` | `d667e48` | `11eb83e` |
+| `wp-lease-legacy` | `9de9073` | `f5dbb9f` |
 
 `wp27-pen-remediation` carries three commits, and the second and third are the orchestrator's,
 not the package's. `3091529` regenerates `docs/licenses/go-dependencies.txt`, which the brief's
