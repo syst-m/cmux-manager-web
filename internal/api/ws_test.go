@@ -1354,7 +1354,15 @@ func TestWSLiveRejectsMalformedResume(t *testing.T) {
 
 // TestWSLiveResumeRules pins the resume half that is not visible in a frame: which token is reused, when
 // a snapshot has to be flagged resynced, and which resources a role may subscribe to.
+//
+// isolateWSRegistries is F124's half. The second lookup below registers the hard-coded token in the
+// package-global wsLiveRegistry — that is the behaviour under test, not a side effect to apologise
+// for — and the registry outlives the test, so on the second `-count` iteration the token is no
+// longer unknown and the resynced assertion fails with a message about resume semantics. The helper
+// hands the registry back the way it was found; see isolation_test.go for why restoring the
+// pre-test state, rather than clearing it, is the shape that also leaves earlier tests' state alone.
 func TestWSLiveResumeRules(t *testing.T) {
+	isolateWSRegistries(t)
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
 
 	fresh, resynced := wsLiveResume(admin, "")

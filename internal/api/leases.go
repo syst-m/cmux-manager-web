@@ -35,8 +35,12 @@ func (r *Router) handleLeaseIssue(w http.ResponseWriter, req *http.Request) {
 	}
 	sessionID := pathParam(req, "id")
 	// The issuer issues against a session it can see, and the pod's UID is what a later validation
-	// compares against (§8.1's lease is bound to a pod, not to a name).
-	pod, err := r.deps.Kube.GetPod(sessionID)
+	// compares against (§8.1's lease is bound to a pod, not to a name). resolvePod reads either of
+	// the two spellings the API accepts, so the lease can be issued against the name the wizard gave
+	// the machine and not only against the ordinal the controller materialised (F120). The miss
+	// branch is untouched and still names the caller's own {id}; this is deliberately not sessionPod,
+	// which would add a by-id scope check this route never had.
+	pod, err := r.resolvePod(sessionID)
 	if err != nil {
 		if kube.IsNotFound(err) {
 			notFound(w, req, "session", sessionID)
@@ -71,7 +75,13 @@ func (r *Router) handleLeaseIssue(w http.ResponseWriter, req *http.Request) {
 	}
 	actor, mode := actorFrom(req)
 	doc, err := r.deps.Issuer.Issue(req.Context(), lease.IssueRequest{
-		SessionID:  sessionID,
+		// pod.Name, not the {id} the caller typed. internal/lease's own comment pins the field:
+		// "SessionID is the pod name the lease was issued for", and ListBySession is keyed on it —
+		// so a lease issued under the set's name would be stored under a name no read of the pod
+		// spelling ever looks up, and the token would be unreachable from the machine it binds to.
+		// The lease is bound to a pod (§8.1); the {id} is how the caller found it. The dry-run plan
+		// above still shows the caller's own name, which is the name they will look the row up under.
+		SessionID:  pod.Name,
 		SessionUID: string(pod.UID),
 		TTL:        ttl,
 		Actor:      actor,
