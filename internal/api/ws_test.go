@@ -1435,6 +1435,15 @@ func TestWSLivePollDiff(t *testing.T) {
 		t.Fatalf("create sess-two: %v", err)
 	}
 	awaitCache(t, fixture.router, 2)
+	// awaitCache releases when the store reports the second pod, and the store is the first half of
+	// a delta's journey only (F130): the handler that bumps the generation counter every projected
+	// ETag carries (api.md §1.5) runs on the informer's listener goroutine, behind the store write.
+	// A poll in that gap projects sess-one with the generation the snapshot baselined — the update
+	// this test asserts is missing — and an increment landing before the second poll makes that
+	// poll non-empty too. This scenario produces exactly two increments (the fixture's initial list
+	// adds sess-one, the create above adds sess-two; every other informer lists empty), so the
+	// counter reaching two is the delivered delta the assertion diffs against, not a fixed settle.
+	awaitGeneration(t, fixture.router, 2)
 
 	deltas, err := fixture.router.wsLivePoll(context.Background(), state)
 	if err != nil {
@@ -1699,6 +1708,28 @@ func awaitCache(t *testing.T, router *Router, want int) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("the cache reports %d pods, want %d", len(pods), want)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// awaitGeneration waits for the informer's delta counter to reach want. The counter is bumped on
+// the informer's listener goroutine, after the store already holds the delta — so a test that waits
+// on the store alone (awaitCache) can still poll a projection whose ETag carries the pre-delta
+// generation, the race TestWSLivePollDiff's flake lived in (F130). The want is the scenario's own
+// arithmetic: one increment per informer delta, one per pod the fixture listed and one per pod it
+// created. The deadline makes a handler that never runs a reported bug rather than a hang, the
+// shape awaitCache and awaitAudit already use.
+func awaitGeneration(t *testing.T, router *Router, want uint64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := router.deps.Kube.Generation()
+		if got >= want {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the informer generation is %d, want %d — a delta reached the store but never the handlers", got, want)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
