@@ -166,6 +166,22 @@ func (r *Router) handleLeaseList(w http.ResponseWriter, req *http.Request) {
 		if legacyName := ownerStatefulSet(pod); legacyName != "" && legacyName != pod.Name {
 			legacy, lerr := r.deps.Issuer.List(req.Context(), legacyName)
 			if lerr != nil {
+				// F133 item 3: this failure is on a key the server derived, not one the
+				// caller asked about, and the pod rows are already in hand — the review
+				// asked whether to log and serve them. The decision is to keep failing,
+				// for three reasons, the first of which the index changed:
+				//   1. Pre-F132 the plausible failure was a context deadline on the
+				//      second of two sequential scans. With leases_session_id_idx in
+				//      place both reads are indexed probes; a failure now means real
+				//      infrastructure trouble (a dropped connection, an exhausted
+				//      request budget), which usually dooms more than this one read.
+				//   2. Degrading needs a signal the response cannot carry: the DTO and
+				//      openapi.yaml have no "partial" field, so a 200 would silently
+				//      hide the legacy rows — F131's exact defect (rows a list cannot
+				//      see) reintroduced, this time by our own hand.
+				//   3. The failure is not lost: writeLeaseError's 500 branch keeps the
+				//      full error in the F-10 sink under the request id the envelope
+				//      quotes, and the caller can retry.
 				writeLeaseError(w, req, sessionID, lerr)
 				return
 			}
@@ -192,9 +208,14 @@ func (r *Router) handleLeaseList(w http.ResponseWriter, req *http.Request) {
 // for the same machine under the two spellings are two *different* leases — a legacy one and a
 // current one, each with its own token — which the merged list must show both of, not choose
 // between. Each DTO carries its stored sessionId, so the response says which spelling each row is
-// under. The rule is still stated: if an id ever did arrive from both lists (a future in-place
-// rekey — the migration F131's entry rules out), the pod-spelling row wins, because it is the
-// spelling every current write uses and the one a caller acting on the id would land on.
+// under. The rule is still stated, and F133 made it executed: TestMergeLeaseSpellings-
+// DeduplicatesOnIDWithThePodRowWinning feeds the merge one id in both lists directly — the input
+// no store can produce — and asserts the pod row is the one that survives, so the tiebreak below
+// runs on every test run instead of resting on this paragraph.
+//
+// The re-sort below is pinned the same way: TestMergeLeaseSpellingsSortsAcrossTheTwoInputs gives
+// the merge a legacy row newer than the pod row, the one input shape the handler tests cannot
+// construct, so removing the sort fails a test rather than passing silently.
 func mergeLeaseSpellings(pod, legacy []lease.Lease) []lease.Lease {
 	seen := make(map[string]bool, len(pod)+len(legacy))
 	out := make([]lease.Lease, 0, len(pod)+len(legacy))

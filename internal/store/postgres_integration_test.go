@@ -674,3 +674,81 @@ func TestNamespaceGrantsSubIndex(t *testing.T) {
 		t.Errorf("ListForSub's plan does not use the index:\n%s", plan)
 	}
 }
+
+// TestLeasesSessionIDIndex is F132's Postgres half, in the same shape as TestNamespaceGrantsSubIndex:
+// ListBySession's WHERE session_id = $1 had no index to use and planned as a sequential scan on a
+// table that only grows, and F131's dual-spelling read took the scan twice per lease-list request.
+//
+// The drop-and-reapply half is what makes the index falsifiable on a reused dev server: an index
+// survives a deleted schema line unnoticed, while Re-applying Schema is exactly what OpenPostgres
+// does on every start — if the CREATE INDEX line is gone, the index does not come back.
+//
+// The EXPLAIN half pins the same transaction-rolled-back shape as the grants test. At 5000 rows
+// across 500 sessions the session-index path (ten rows plus a tiny sort) dominates the only
+// ordering alternative there is — a full leases_pkey scan to satisfy ORDER BY without one — so
+// with enable_seqscan off the planner's choice *is* the contract being asserted.
+func TestLeasesSessionIDIndex(t *testing.T) {
+	p := openTestPostgres(t)
+	ctx := context.Background()
+
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.ExecContext(ctx, `DROP INDEX IF EXISTS leases_session_id_idx`); err != nil {
+		t.Fatalf("DROP INDEX: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, Schema); err != nil {
+		t.Fatalf("re-apply Schema: %v", err)
+	}
+	var name string
+	err = conn.QueryRowContext(ctx,
+		`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'leases' AND indexname = 'leases_session_id_idx'`).
+		Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("leases_session_id_idx did not come back after DROP + re-apply of Schema — the CREATE INDEX line is missing from schema.go")
+	} else if err != nil {
+		t.Fatalf("pg_indexes probe: %v", err)
+	}
+
+	// Seed for the planner: 5000 leases across 500 sessions — exactly ten per session.
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO leases (id, v, session_id, token_hash, issued_at, expires_at, state)
+		 SELECT 'lease-' || g, 1, 'session-' || (g % 500), 'hash-' || g, now(), now() + interval '12 hours', 'active'
+		 FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed leases: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ANALYZE leases`); err != nil {
+		t.Fatalf("ANALYZE: %v", err)
+	}
+
+	// The data half first, through the repository itself: the index must not change the answer.
+	docs, err := p.Leases().ListBySession(ctx, "session-7")
+	if err != nil {
+		t.Fatalf("ListBySession: %v", err)
+	}
+	if len(docs) != 10 {
+		t.Errorf("ListBySession(session-7) = %d leases, want exactly 10 of the 5000 seeded", len(docs))
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("SET LOCAL enable_seqscan: %v", err)
+	}
+	var plan string
+	err = conn.QueryRowContext(ctx,
+		`EXPLAIN SELECT `+leaseCols+` FROM leases WHERE session_id = $1 ORDER BY issued_at DESC, seq DESC`,
+		"session-7").Scan(&plan)
+	if err != nil {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	if !strings.Contains(plan, "leases_session_id_idx") {
+		t.Errorf("ListBySession's plan does not use the index:\n%s", plan)
+	}
+}

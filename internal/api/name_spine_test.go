@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
@@ -185,6 +186,51 @@ func TestLeaseListWithBothSpellingsShowsBothLeasesOnce(t *testing.T) {
 		if !strings.Contains(body, `"sessionId":"`+nameSpineSet+`"`) || !strings.Contains(body, `"sessionId":"`+nameSpinePod+`"`) {
 			t.Errorf("GET by %q: %s, want both rows to carry their stored sessionId", spelling, truncate(body))
 		}
+	}
+}
+
+// TestMergeLeaseSpellingsSortsAcrossTheTwoInputs is F133 item 1: the re-sort inside
+// mergeLeaseSpellings was the function's only contribution beyond concatenation, and no handler-
+// level test could reach it — seedLegacyLease stamps IssuedAt at seed time and the POST issues
+// after, so every scenario above arrives descending and deleting the sort failed nothing. This is
+// the direct unit test: a legacy row carrying a *later* IssuedAt than the pod row (the one input
+// shape the handler tests cannot construct) must land first. Removing
+// sort.SliceStable from mergeLeaseSpellings fails this test.
+func TestMergeLeaseSpellingsSortsAcrossTheTwoInputs(t *testing.T) {
+	older := time.Now().Add(-time.Hour)
+	newer := time.Now()
+	podRow := lease.Lease{ID: "pod-row", SessionID: nameSpinePod, IssuedAt: older}
+	legacyRow := lease.Lease{ID: "legacy-row", SessionID: nameSpineSet, IssuedAt: newer}
+
+	merged := mergeLeaseSpellings([]lease.Lease{podRow}, []lease.Lease{legacyRow})
+	if len(merged) != 2 {
+		t.Fatalf("merge of one pod row and one legacy row = %d rows, want 2", len(merged))
+	}
+	if merged[0].ID != legacyRow.ID || merged[1].ID != podRow.ID {
+		t.Errorf("merged order = [%s, %s], want the newer legacy row %s first regardless of which list it arrived in",
+			merged[0].ID, merged[1].ID, legacyRow.ID)
+	}
+}
+
+// TestMergeLeaseSpellingsDeduplicatesOnIDWithThePodRowWinning is F133 item 2: the dedup guard is
+// unreachable through either store (the id is a random per-lease handle and both key rows on it
+// alone, so the two lists are provably disjoint), and an unreachable rule described in a comment
+// is a rule no one can trust. This pins the rule the comment states — if an id ever did arrive
+// from both lists, the pod-spelling row wins — directly on the merge function, so the tiebreak
+// is executed on every test run instead of argued in prose. Duplicating the id in both inputs
+// while removing the seen guard fails this test (two rows out, or the legacy row's payload).
+func TestMergeLeaseSpellingsDeduplicatesOnIDWithThePodRowWinning(t *testing.T) {
+	at := time.Now()
+	podRow := lease.Lease{ID: "same-id", SessionID: nameSpinePod, IssuedAt: at, TokenHash: "hash-pod"}
+	legacyRow := lease.Lease{ID: "same-id", SessionID: nameSpineSet, IssuedAt: at, TokenHash: "hash-legacy"}
+
+	merged := mergeLeaseSpellings([]lease.Lease{podRow}, []lease.Lease{legacyRow})
+	if len(merged) != 1 {
+		t.Fatalf("merge with one id in both lists = %d rows, want the one row the tiebreak promises", len(merged))
+	}
+	if merged[0].SessionID != nameSpinePod || merged[0].TokenHash != "hash-pod" {
+		t.Errorf("surviving row = %+v, want the pod-spelling row (SessionID %q, the hash every current write uses)",
+			merged[0], nameSpinePod)
 	}
 }
 
