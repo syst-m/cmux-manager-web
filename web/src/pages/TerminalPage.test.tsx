@@ -128,6 +128,27 @@ describe('TerminalPage', () => {
     expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
   });
 
+  it('joins the terminal list on the machine the server resolved, not the route string (F126)', async () => {
+    // The set-name route: `/machines/cmux-dev` is the name F109's read spine
+    // resolves to the pod `cmux-dev-0`, and the ts_ row records the resolved
+    // pod (F120). Joining on the URL's string misses that row — a silently
+    // missing terminal. The connect read answers with the resolved identity
+    // (`sessionId` is the pod), and that is what the join must read.
+    const m = mount(
+      '/machines/cmux-dev/terminal',
+      page,
+      tableWith({
+        'GET /api/v1/terminals': fx.terminalSessionList,
+        'GET /api/v1/sessions/cmux-dev/connect': fx.connectInfo,
+      }),
+    );
+    await settleLazy(m);
+    // The row exists, the machine exists — the token still resolves. Restore
+    // the join to `t.machine === name` and this is what fails: the seed never
+    // lands, and the page renders without the cross-tab token.
+    expect(sessionStorage.getItem(`cmxweb.terminal.cmux-dev`)).toBe(fx.terminalSession.id);
+  });
+
   it('never mints a row — the hub is the sole minter, and the page persists the exec frame’s pid (F98)', async () => {
     const m = mount(
       `/machines/${fx.SESSION}/terminal`,

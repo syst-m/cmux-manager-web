@@ -56,16 +56,32 @@ export function TerminalPage() {
   // keystrokes regardless (OQ-1, ws.go) — but handing the phone a keyboard
   // that silently cannot type is the confusion the gate exists to prevent.
   const me = useStore(sessionStore).me;
-  const [conn, setConn] = useState<ConnectInfo | null>(null);
+  // F126: the connect answer is stored keyed on the machine it was asked for,
+  // and read only while that key still matches the route — an in-place
+  // navigation between two machines must never use the machine just left's
+  // resolved identity.
+  const [connFor, setConnFor] = useState<{ name: string; info: ConnectInfo } | null>(null);
+  const conn = connFor?.name === name ? connFor.info : null;
   // The persisted id is the state's seed: a reload starts attached to the same
   // session without waiting for a single request to answer.
   const [token, setToken] = useState<string | null>(() => readStoredToken(name));
+  // F126: what the terminal list joins on is the machine the *server* resolved,
+  // not the string the URL carried. `connect`'s sessionId is the pod — F109
+  // resolves `/machines/cmux-dev` to `cmux-dev-0`, and F120 records the ts_ row
+  // under the resolved pod — so joining on the route's string misses the row a
+  // set-name URL's machine owns: a silently missing terminal. While the connect
+  // read is in flight or failed, the route string stands in; it is the same
+  // string the dial carries and the server resolves on its side (F120), so the
+  // dial itself always wants the route's `name`, never this. The sessionStorage
+  // key stays the route's `name` too — it is a purely local key, and consistency
+  // matters more than spelling.
+  const machine = conn?.sessionId ?? name;
 
   useEffect(() => {
     api
       .sessionConnect(name)
-      .then(setConn)
-      .catch(() => setConn(null));
+      .then((info) => setConnFor({ name, info }))
+      .catch(() => setConnFor(null));
   }, [name]);
 
   // In-place navigation between two machines' terminals does not remount the
@@ -90,7 +106,8 @@ export function TerminalPage() {
         let cursor: string | null | undefined;
         for (let page = 0; page < MAX_RESOLVE_PAGES; page++) {
           const list = await api.listTerminals(cursor ? { cursor } : {});
-          const row: TerminalSession | null | undefined = list.items?.find((t) => t.machine === name);
+          // F126: the join is on the resolved machine, not the route's string.
+          const row: TerminalSession | null | undefined = list.items?.find((t) => t.machine === machine);
           if (row) {
             if (!live) return;
             setToken(row.id);
@@ -112,7 +129,10 @@ export function TerminalPage() {
     return () => {
       live = false;
     };
-  }, [name]);
+    // F126: `machine` joins with the connect read in deps, so the walk runs
+    // again once the server's resolved identity lands — the first pass joined
+    // on the route's string and a set-name URL misses the pod-spelled row.
+  }, [name, machine]);
 
   /**
    * F102: keyed on the machine so its identity is stable across renders —
