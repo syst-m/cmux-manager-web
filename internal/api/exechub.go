@@ -93,11 +93,11 @@ type execSession struct {
 	release   func() // the §14 slot this session took at creation; called at end
 
 	// dropRow removes this session's ts_ row from the store; wsExecResolve sets it when the row's
-	// Put succeeds, and abort calls it (F4). A creation whose dial failed holds neither a slot, nor
-	// a registry entry, nor a row — a session that never opened is not a terminal anyone can name a
-	// delete with. It never fires for a LIVE session's row: the reaper's and the shell's end path
-	// deliberately leave the row (markTerminalSeen's ruling — it is DELETE's only handle to kill
-	// the tmux session with).
+	// Put succeeds, and abort calls it (F4). A creation whose dial failed
+	// holds neither a slot, nor a registry entry, nor a row — a session that never opened is not a
+	// terminal anyone can name a delete with. It never fires for a LIVE session's row: the reaper's
+	// and the shell's end path deliberately leave the row (markTerminalSeen's ruling — it is
+	// DELETE's only handle to kill the tmux session with).
 	dropRow func()
 
 	// The two halves of F116's lifetime. ctx/cancel are the hub's own context: the stream is dialed
@@ -638,12 +638,14 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	// (ErrNotFound) rather than a missing call on the success path.
 	if r.deps.Store != nil {
 		_ = r.deps.Store.TerminalSessions().Put(ctx, sess.row)
-		sess.dropRow = func() {
-			// The delete runs on a context of its own, not the request's: abort can fire after
-			// the handler that caused it has returned, and an orphan row is exactly what this
-			// closure exists to prevent. The error is ignored — the session is being unwound
-			// either way, and the reaper's row-retention ruling is about LIVE sessions, which
-			// this is not.
+		// The delete runs on a context of its own, not the request's: abort can fire after the
+		// handler that caused it has returned, and an orphan row is exactly what this closure
+		// exists to prevent. The nolint is the fix, not a way around the linter — contextcheck
+		// wants the context propagated, and there is no request to propagate: the session's
+		// unwind outlives every request that could have started it. The error is ignored — the
+		// session is being unwound either way, and the reaper's row-retention ruling is about
+		// LIVE sessions, which this is not.
+		sess.dropRow = func() { //nolint:contextcheck // the hub's own cleanup context, by design — see above
 			_ = r.deps.Store.TerminalSessions().Delete(context.Background(), sess.row.ID)
 		}
 	}
