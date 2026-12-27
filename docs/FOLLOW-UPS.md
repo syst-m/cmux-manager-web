@@ -4452,6 +4452,58 @@ entry itself recommended:
 
 ---
 
+### F134 — the entire Postgres layer is verified by tests that never run, and the cluster-integration home is a placeholder that advertises tests nobody wrote
+
+The "text-only guarantee" pattern recurred three times this session — F111 (postgres ordering pinned
+by nothing), the `COVERAGE.md` misroute, and a commented-out `CREATE INDEX` passing a `strings.Contains`
+pin. This is the systematic sweep for the rest, and it found two things worth naming.
+
+**1. Nine Postgres round-trip tests exist and CI runs none of them.**
+`internal/store/postgres_integration_test.go` carries `//go:build integration` and skips without
+`$CMXW_TEST_DSN`:
+
+```
+TestPostgresLeasesRoundTrip      TestPostgresUsersRoundTrip
+TestPostgresNamespaceGrants…     TestPostgresTerminalSessionsRoundTrip
+TestPostgresAuditRoundTrip       TestPostgresAuditQueryWindows
+TestPostgresConfigHistory…       TestNamespaceGrantsSubIndex
+TestLeasesSessionIDIndex
+```
+
+`.github/workflows/` contains **no** `tags integration` step and no `CMXW_TEST_DSN`. So every one of
+those nine skips on every CI run, on every machine without a DSN, forever. That is the whole
+explanation for the coverage number the matrix reports for `internal/store` — 52%, against a package
+whose *other* driver is well covered. The untagged half pins statement *shape* at the driver seam;
+the behavioural half — that a row written comes back, that the index exists, that ordering holds — is
+written and never executed.
+
+**2. `test/integration_test.go` is a placeholder that names tests nobody wrote.**
+Two tests, both skipping without a kubeconfig (`TestRouterAgainstACluster`, `TestSessionListAgainstACluster`).
+Its own docblock says: *"M3 has one place to add the tests that only make sense against real objects —
+informer sync against a populated namespace, a pod delete round-trip, a log stream."* **None of those
+three were ever added.** The file reads as coverage and is a promise.
+
+> **Pointed at by** the systematic sweep the user asked for after the pattern recurred three times.
+> *Important* — not because either file is broken, but because both are the shape this register keeps
+> catching: a guarantee that exists as text, guarded by a condition that is never true in the run that
+> matters.
+
+**Status: Open** — the two halves have different costs and the second is the cheaper:
+
+1. **Give CI a Postgres.** A `services:` block with a postgres container and `CMXW_TEST_DSN` set makes
+   all nine run on every push. This is the one that closes a real coverage hole — the store's postgres
+   driver has never been behaviourally tested anywhere automated. It also retroactively strengthens
+   F111's and F132's pins, which currently rest on text because their behavioural counterparts skip.
+2. **Either write the three named tests or delete the promise.** `test/integration_test.go`'s docblock
+   advertises informer sync, a pod delete round-trip and a log stream against a real cluster. Either
+   they get written (they need a cluster, so likely a kind or an envtest in CI, or they stay manual and
+   the docblock says so plainly) or the docblock stops implying they exist.
+
+Note the interaction with F132's and F111's entries: both record that a postgres guarantee is pinned
+only by text "until a cluster runs it". This entry is the reason no cluster ever will.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
