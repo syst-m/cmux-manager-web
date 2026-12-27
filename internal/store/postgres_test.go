@@ -493,6 +493,71 @@ func TestSchemaDeclaresLeasesSessionIndex(t *testing.T) {
 	}
 }
 
+// schemaDeclaresUncommented is the stronger form of TestSchemaDeclaresLeasesSessionIndex's DDL
+// half. strings.Contains passes on a `-- CREATE INDEX …` line — the statement survives in the
+// const as prose while Postgres never sees it, which is precisely the falsifiability hole a pin
+// is supposed to close. This checks instead that Schema contains the statement as a *live* DDL
+// line: trimmed, not prefixed by a SQL comment, and equal to the statement modulo the trailing
+// semicolon. What it still cannot prove is what only a cluster can: that Postgres accepts the
+// statement, that the index exists in the catalog after apply, and that the planner chooses it —
+// those are the drop + re-apply + pg_indexes + EXPLAIN probes in postgres_integration_test.go,
+// which skip without $CMXW_TEST_DSN. No const-level check without a server proves those.
+func schemaDeclaresUncommented(t *testing.T, stmt string) {
+	t.Helper()
+	stmt = strings.TrimSuffix(strings.TrimSpace(stmt), ";")
+	for _, line := range strings.Split(Schema, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "--") {
+			continue
+		}
+		if strings.TrimSuffix(trimmed, ";") == stmt {
+			return
+		}
+	}
+	t.Errorf("Schema has no uncommented DDL line %q — the index it declares would not be created "+
+		"(a commented-out CREATE INDEX passes strings.Contains but nothing else)", stmt)
+}
+
+// TestSchemaDeclaresConfigRevisionsTargetIndex pins the config-history index pair: ListRevisions
+// filters WHERE target = $1 (twice — COUNT then page) and Schema declares the index that filter
+// can use. The DDL half uses schemaDeclaresUncommented, not the strings.Contains form F132's pin
+// uses, so commenting the line out fails it.
+func TestSchemaDeclaresConfigRevisionsTargetIndex(t *testing.T) {
+	schemaDeclaresUncommented(t, "CREATE INDEX IF NOT EXISTS config_revisions_target_seq_idx ON config_revisions (target, seq)")
+	rec := &recorder{}
+	db := openRecordingDB(t, rec)
+	h := &PostgresConfigHistory{db: db}
+	// The recording driver's canned answer is a single "id" column; resolvedID "0" lets the
+	// COUNT(*) read scan one zero row so ListRevisions takes its offset >= total early return
+	// after one recorded statement — the text of that statement is the contract here.
+	rec.resolvedID = "0"
+	if _, _, err := h.ListRevisions(context.Background(), "target-1", 50, ""); err != nil {
+		t.Fatalf("ListRevisions: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 1 || !strings.Contains(calls[0].query, "FROM config_revisions WHERE target = $1") {
+		t.Fatalf("ListRevisions sent %v, want the one WHERE target = $1 read the index serves", calls)
+	}
+}
+
+// TestSchemaDeclaresTerminalSessionsNamespaceIndex pins the session-list index pair:
+// PostgresTerminalSessions.List filters WHERE namespace = $1 (COUNT then page) and Schema
+// declares the index that filter can use. Same uncommented-line form as above.
+func TestSchemaDeclaresTerminalSessionsNamespaceIndex(t *testing.T) {
+	schemaDeclaresUncommented(t, "CREATE INDEX IF NOT EXISTS terminal_sessions_namespace_seq_idx ON terminal_sessions (namespace, seq)")
+	rec := &recorder{}
+	db := openRecordingDB(t, rec)
+	s := &PostgresTerminalSessions{db: db}
+	rec.resolvedID = "0" // one zero row answers the COUNT(*), same as above
+	if _, _, err := s.List(context.Background(), "ns-1", 50, ""); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	calls := rec.calls()
+	if len(calls) != 1 || !strings.Contains(calls[0].query, "FROM terminal_sessions WHERE namespace = $1") {
+		t.Fatalf("List sent %v, want the one WHERE namespace = $1 read the index serves", calls)
+	}
+}
+
 // TestRedactDSNAndTheBadDSNMessage is F6's assertion pair: the redactor's own shapes, and the
 // guarantee that matters at the log — a manifest secret that failed to parse names the DSN in the
 // error without printing the password.
