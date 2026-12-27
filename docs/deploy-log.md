@@ -751,3 +751,26 @@ Verified on this box and against the stub, 2026-12-27:
 `make deploy-rbac` is deliberately unchanged and not detection-driven: its job is to *be* the
 principal and fail loudly when the identity cannot, and a target that quietly excludes its own
 reason for existing would prove nothing.
+
+Two things this section's own verification turned up, both recorded because both are instances of a
+rule the repo already states and both cost a step to notice.
+
+**F129 trap 1, a third time, from a stale brief rather than a stale tree.** This branch's task note
+said to run `make render-check` with `CMXW_IMAGE_DIGEST=sha256:012dfa2d…` — the digest the previous
+roll pinned. `main` had moved to `85f5d84f…` in the meantime (§10.3), so passing the brief's value
+re-rendered `30-deployment.yaml` *backwards* and the target failed with `deploy/plain-yaml is stale
+or untracked`, leaving the manifest dirty and `doc-copies-check` red on the next `make lint` —
+because the doc's §6.4 copy still carried `85f5d84f…` while the working manifest had just been
+rewritten to `012dfa2d…`. The guard worked exactly as designed; the inputs were stale. `git checkout
+-- deploy/plain-yaml/30-deployment.yaml` restored it and both targets went green. The rule is
+§10.2's and §10.3's: **pass the values the committed tree carries, or none at all** — here the bare
+`make render-check` is the right invocation, and it is green.
+
+**The kubectl error must name the file the way an operator would type it.** The script's first pass
+passed an absolute `DEPLOY_DIR`, so the Forbidden line read `error when creating
+"/home/cmux/workspace/git/…/deploy/plain-yaml/00-rbac.yaml"` — greppable, but not a path anyone can
+copy into a re-apply, and not what §10 has always printed. The Makefile now passes
+`DEPLOY_DIR=deploy/plain-yaml`, so the line reads
+`error when creating "deploy/plain-yaml/00-rbac.yaml"` again. F128's first complaint about the piped
+form was that kubectl named `STDIN`; this is the same contract from the other side, and it is the
+kind of regression a summary line would not have shown.

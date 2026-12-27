@@ -807,7 +807,15 @@ deploy:
 	@DEPLOY_DRY_RUN="$(DEPLOY_DRY_RUN)" \
 	 DEPLOY_RBAC_REQUIRED="$(DEPLOY_RBAC_REQUIRED)" \
 	 DEPLOY_CLUSTER_SCOPED="$(DEPLOY_CLUSTER_SCOPED)" \
+	 DEPLOY_DIR=deploy/plain-yaml \
 	 bash scripts/deploy.sh
+	@# DEPLOY_DIR is passed RELATIVE on purpose. F128's first complaint about the piped form was
+	@# that kubectl's errors named `STDIN` instead of the file, and the fix bought errors that read
+	@# `error when creating "deploy/plain-yaml/00-rbac.yaml"` — greppable, and a path an operator can
+	@# copy into a re-apply. The script defaults DEPLOY_DIR to an absolute path so a standalone
+	@# `bash scripts/deploy.sh` works from any cwd, and an absolute path here would have put
+	@# /home/cmux/workspace/git/… back into every Forbidden line. make runs recipes from the repo
+	@# root, so the relative form resolves, and the summary keeps reading the same as it always did.
 
 ## deploy-rbac: apply deploy/plain-yaml/00-rbac.yaml in full — the OPERATOR step, cluster-admin only.
 ## Not run by `make deploy`, and fails loudly here when the identity cannot.
