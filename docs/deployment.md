@@ -1996,8 +1996,8 @@ kubectl -n ade-sandbox get svc cmux-manager-web \
 kubectl apply -f deploy/plain-yaml/30-deployment.yaml
 ```
 
-**`make deploy` is the workload half of this sequence, automated** — one `kubectl apply -f` per
-file in the order the table numbers them, the Certificate wait between the Services and the
+**`make deploy` automates this sequence for whatever the identity in use may apply** — one
+`kubectl apply -f` per file in the order the table numbers them, the Certificate wait between the Services and the
 workload, and a summary of which files landed and which did not (`DEPLOY_DRY_RUN=1` runs it
 against `--dry-run=server`). The block above is the manual route and is still the right one for a
 single file. Two differences from it are deliberate: the Certificate is applied *inside*

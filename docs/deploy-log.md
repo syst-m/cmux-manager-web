@@ -741,7 +741,7 @@ Verified on this box and against the stub, 2026-12-27:
 | stub: a canary workload file is denied | that file excluded, the other six including `00-rbac.yaml` applied, exit **0** |
 | stub: the real apply fails on a validation error | exit **1**, listed under `failed:`, no `ok:` line printed |
 | stub: `DEPLOY_DRY_RUN=1` | seven detections, **zero** real applies, exit **0** |
-| `bash scripts/test_deploy.sh` | 18 passed, 0 failed |
+| `bash scripts/test_deploy.sh` | 19 passed, 0 failed |
 | mutation: detection forced to "always allowed" (the `can-i` world) | 4 cases fail |
 | mutation: the `Forbidden` classification inverted | 5 cases fail |
 | mutation: every detection failure excluded | 1 case fails — the immutable-`roleRef` one, exactly the case that owns it |
@@ -774,3 +774,21 @@ copy into a re-apply, and not what §10 has always printed. The Makefile now pas
 `error when creating "deploy/plain-yaml/00-rbac.yaml"` again. F128's first complaint about the piped
 form was that kubectl named `STDIN`; this is the same contract from the other side, and it is the
 kind of regression a summary line would not have shown.
+**One stale guarantee this change created, caught on review and pinned.** `push-local`'s closing
+hint ended *"a workload-only deploy exits 0; `00-rbac.yaml` is never applied here"*. That was true
+the day it was written and false the day detection landed: a context whose dry-run succeeds **does**
+get `00-rbac.yaml` applied for real, which is the whole point of the redesign and case 2 of the
+suite. It is the same defect class as a spec row claiming a scope ruling the hub never had, or a
+digest pin claiming to reproduce files it did not — a guarantee in prose that nothing enforces, and
+that the next reader trusts. Two more instances of the same framing went with it: `scripts/deploy.sh`'s
+header called itself "the WORKLOAD half", and §10's opening called `make deploy` "the workload half
+of this sequence". All three now state what is true: the workload half always applies, exit 0 means
+workload converged, and whether the RBAC file lands depends on what the authorizer says for the
+identity in use.
+
+The phrase is pinned by suite case 19 — a **text** gate, labelled as one, grading nothing about
+behaviour and claiming no more than that. Its first version was itself the "red on a clean tree"
+failure this suite exists to catch in others: it grepped `scripts/` for the phrase and matched its
+own assertion, so it failed on an unmutated tree. It now excludes the harness, with the reason
+written next to the exclusion, and it was verified by re-planting the claim in a copy of the tree —
+`18 passed, 1 failed`, the one failure being the pin.

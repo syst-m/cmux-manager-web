@@ -35,7 +35,9 @@
 #   7. A real apply that fails for a non-permission reason (validation) exits 1 and is listed
 #      under `failed:` — detection does not swallow a real workload failure.
 #   8. DEPLOY_DRY_RUN=1 -> not one real apply reaches the cluster, exit 0, detection still reported.
-#   9. The stub self-tests (case 6 of the kaniko suite, and for the same reason): it finds the
+#   9. Case 12: no file in the repo still claims `00-rbac.yaml` is never applied — the guarantee
+#      that went stale in `push-local`'s hint the moment detection landed. A text gate, named as one.
+#  10. The stub self-tests (case 6 of the kaniko suite, and for the same reason): it finds the
 #      verb by scanning ALL arguments, it distinguishes a detection dry-run from a real apply by
 #      scanning ALL arguments, and it answers `get` for the cluster-scoped probe. A $1-only stub
 #      makes every case above pass by coincidence — $1 is `-n` or `apply` in every real call.
@@ -433,6 +435,26 @@ else
   bad "stub self-test: get reports the cluster-scoped documents absent by default, present on request" \
       "absent rc=$rc_absent, present rc=$rc_present — the WARNING block and the converged path \
        would be the same world"
+fi
+
+# ---- 12. no prose anywhere claims `00-rbac.yaml` is never applied -------------------------
+# A TEXT gate, and labelled as one: it grades nothing about behaviour. It exists because the claim
+# went stale once already. `push-local`'s closing hint read "a workload-only deploy exits 0;
+# 00-rbac.yaml is never applied here" — true when it was written, false the moment detection landed,
+# because a context whose dry-run succeeds DOES get the file applied (case 2 above grades exactly
+# that). A stale guarantee in a comment or an echo is the same defect as a stale guarantee in a
+# spec row: nothing enforces it, and the next reader trusts it. This pins the one phrase so it
+# cannot come back; it is not a general proof that no prose is stale, and it does not pretend to be.
+# --exclude=test_deploy.sh: this file has to name the phrase in order to pin it, so an
+# unfiltered grep matches its own assertion and grades the harness stale. That is the first version
+# of this check, and it failed on a clean tree — recorded here because "the gate is red on a tree
+# that is fine" is the failure mode this whole suite exists to catch in others.
+stale="$(grep -rn --exclude=test_deploy.sh '00-rbac.yaml is never applied' \
+          "$REPO_ROOT/Makefile" "$REPO_ROOT/scripts" "$REPO_ROOT/docs" 2>/dev/null || true)"
+if [ -z "$stale" ]; then
+  ok "no stale '00-rbac.yaml is never applied' guarantee in Makefile/scripts/docs"
+else
+  bad "no stale '00-rbac.yaml is never applied' guarantee in Makefile/scripts/docs" "$stale"
 fi
 
 # ---- summary -----------------------------------------------------------------------------

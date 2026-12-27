@@ -4889,7 +4889,7 @@ box's identity can never take for real.
   joined to the `lint` umbrella and `.PHONY` the way `shell-test:` and `scripts-test:` are, since
   F96's lesson is that a check nobody runs is how this class survives. **Both directions** are
   driven: the stub's "allowed" world makes the target apply `00-rbac.yaml` for real, and its
-  "Forbidden" world makes it exclude and report. 18 cases, all green.
+  "Forbidden" world makes it exclude and report. 19 cases, all green.
 - The exit-code contract is unchanged: exit 0 means *workload converged*. An excluded document is
   not a failure; a real failure is never laundered into an exclusion.
 - The drifted-`roleRef` rule (F128 residual 2) is kept and graded: `field is immutable` classifies

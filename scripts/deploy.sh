@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/deploy.sh — the WORKLOAD half of `make deploy`, with per-document capability detection.
+# scripts/deploy.sh — `make deploy`, with per-document capability detection.
 #
 # Why this is a script and not a Makefile recipe
 # ----------------------------------------------

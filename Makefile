@@ -260,8 +260,10 @@ push-local: kaniko-job
 	echo "  make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
 	echo "  git add -A && git commit"; \
 	echo "  make render-check CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
-	echo "  make deploy && make verify   (RBAC is the operator's step: 'make deploy-rbac', cluster-admin)"; \
-	echo "                                a workload-only deploy exits 0; 00-rbac.yaml is never applied here"
+	echo "  make deploy && make verify   (exit 0 = workload converged)"; \
+	echo "                                whether 00-rbac.yaml also lands depends on what the" \
+	echo "                                authorizer says for the identity in use; where this" \
+	echo "                                identity is refused, 'make deploy-rbac' is the step"
 
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
 kaniko-job:
