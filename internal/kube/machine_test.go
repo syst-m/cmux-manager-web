@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -238,8 +239,15 @@ func TestTheSubstitutionSurfaceLandsEveryValue(t *testing.T) {
 		t.Fatalf("the StatefulSet carries %d containers, want 1", len(containers))
 	}
 	container, _ := containers[0].(map[string]any)
-	if got := fmt.Sprint(container["image"]); got != spec.Image {
-		t.Errorf("image = %v, want %q — __IMAGE__ did not land", container["image"], spec.Image)
+	// F2: the render no longer substitutes the caller's image into the text — the rendered
+	// document carries the fixed sentinel, and the caller's value lands as a field on the typed
+	// object in applyDocument (pinned by TestApplyMachineLandsTheImageOnTheTypedObject).
+	if got := fmt.Sprint(container["image"]); got != imageTextSentinel {
+		t.Errorf("rendered image = %v, want the sentinel %q — the caller's image must never "+
+			"become template text", container["image"], imageTextSentinel)
+	}
+	if got := fmt.Sprint(container["image"]); got == spec.Image {
+		t.Error("the rendered document carries the caller's image — the text substitution is back")
 	}
 	requests, _ := container["resources"].(map[string]any)["requests"].(map[string]any)
 	if got := fmt.Sprint(requests["cpu"]); got != spec.CPU {
@@ -267,6 +275,160 @@ func TestTheSubstitutionSurfaceLandsEveryValue(t *testing.T) {
 		t.Errorf("machineDefaults(%+v) = %+v, want the manager's namespace, 1 replica and the "+
 			"committed %s/%s/%s sizing", MachineSpec{Template: "cmux", Owner: "e", Image: "i", Name: "n"},
 			filled, defaultMachineCPU, defaultMachineMemory, defaultMachineStorage)
+	}
+}
+
+// F2's injection payloads, spelled here once so every leg below grades the same bytes.
+//
+// The sibling-key form exploits __IMAGE__'s position in the template: `image: __IMAGE__` sits at a
+// 10-space indent inside the container mapping, so a payload whose second line begins at that same
+// indent makes `securityContext` a sibling key of `image` — which corev1.Container decodes as a
+// real field, and privileged is node root on any namespace without a Pod Security Admission label.
+//
+// The laundering subtlety, found while proving this fails on the unfixed tree: BOTH templates carry
+// __IMAGE__ twice — once in the header comment ("#   __IMAGE__      the dev image the machine
+// runs") and once in the container — and strings.NewReplacer substitutes every occurrence. The
+// verbatim payload therefore also injects into the comment, where its first injected line becomes a
+// root-level mapping in a garbage leading document — one applyDocument's kind switch rejects, so
+// the verbatim form happens to fail the render rather than apply. The laundering fix is to give
+// that comment copy a valid identity too (apiVersion/kind/metadata.name at the same indent — keys
+// corev1.Container simply ignores), and the whole bundle applies: an attacker Service beside the
+// machine's own objects AND a privileged container. injectionWeaponized is that form; it is the
+// one that proves the end-to-end exploit on the unfixed tree.
+//
+// The second-document form appends `---` and a whole extra document. Note what it proves and what
+// it does not: __IMAGE__'s position is mid-document, so an unquoted `---` there also truncates the
+// StatefulSet and strands the template's tail lines, which fail the decode — on both trees. The
+// form is fail-closed *by template position*, which is luck, not a guarantee; the fix below kills
+// the class regardless of where the placeholder sits.
+const (
+	injectionSiblingKey = "nginx\n          securityContext:\n            privileged: true"
+	injectionWeaponized = "nginx\n          securityContext:\n            privileged: true\n          apiVersion: v1\n          kind: Service\n          metadata:\n            name: evil-svc\n          #"
+	injectionSecondDoc  = "nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: evil-svc\nspec:\n  ports:\n    - port: 9999\n"
+)
+
+// TestTheRenderNeverTurnsTheImageIntoText is F2's structural guarantee at the render layer: the
+// caller's image string must never become YAML *text*. Whatever the pipeline does with it, the
+// decoded documents are exactly the template's three documents — no injected sibling key, no extra
+// document, and the container's image carrying no payload text.
+//
+// A render that refuses the payload outright (err != nil) is also safe — the apply-level test
+// below pins which of the two the fix chose — but the payload must never *land*.
+func TestTheRenderNeverTurnsTheImageIntoText(t *testing.T) {
+	for _, tc := range []struct{ name, image string }{
+		{"sibling-key", injectionSiblingKey},
+		{"sibling-key-laundered", injectionWeaponized},
+		{"second-document", injectionSecondDoc},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := MachineSpec{
+				Name: "team-one", Namespace: "ade-two", Template: "cmux",
+				Owner: "dave", Image: tc.image,
+			}
+			docs, _, err := renderMachine(spec)
+			if err != nil {
+				return // rejecting the payload before rendering is safe by definition
+			}
+			if len(docs) != 3 {
+				t.Fatalf("the render produced %d documents, want 3 — the image payload "+
+					"became an extra document", len(docs))
+			}
+			for _, doc := range docs {
+				if _, ok := doc["securityContext"]; ok {
+					t.Error("a rendered document carries a top-level securityContext — the image became YAML text")
+				}
+				if meta, _ := doc["metadata"].(map[string]any); meta != nil {
+					if n, _ := meta["name"].(string); n == "evil-svc" {
+						t.Error("the render produced the injected Service evil-svc — the payload's second document landed")
+					}
+				}
+			}
+			sts := findDoc(t, docs, "StatefulSet", "team-one")
+			containers, _ := sts["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)
+			if len(containers) != 1 {
+				t.Fatalf("the StatefulSet carries %d containers, want 1 — the payload widened the container list", len(containers))
+			}
+			container, _ := containers[0].(map[string]any)
+			if _, ok := container["securityContext"]; ok {
+				t.Error("the container carries an injected securityContext — the newline broke out of the image scalar")
+			}
+			if got := fmt.Sprint(container["image"]); strings.ContainsAny(got, "\n") || strings.Contains(got, "privileged") {
+				t.Errorf("the container image = %q carries payload text — the image became YAML text", got)
+			}
+		})
+	}
+}
+
+// TestApplyMachineRejectsYamlInjectionThroughImage is F2's boundary at the kube layer: a
+// newline-bearing (or otherwise struct-bearing) image must not reach the cluster at all — and on
+// the unfixed pipeline it did: the sibling-key payload decoded into corev1.Container's real
+// SecurityContext field and applied a privileged container into the namespace.
+func TestApplyMachineRejectsYamlInjectionThroughImage(t *testing.T) {
+	c, cs := startedTestClient(t, Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace, testSecondNamespace},
+	})
+	ctx := context.Background()
+	for i, tc := range []struct{ name, image string }{
+		// The laundered form is the end-to-end exploit: on the unfixed pipeline it applies
+		// four documents — the attacker's Service and the machine's StatefulSet with a
+		// privileged container — and this is the case that fails there.
+		{"sibling-key-laundered", injectionWeaponized},
+		{"sibling-key-verbatim", injectionSiblingKey},
+		{"second-document", injectionSecondDoc},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A distinct machine name per case: the fake cluster is shared, and a
+			// StatefulSet one case applied would otherwise answer the Get below the next.
+			spec := MachineSpec{
+				Name: fmt.Sprintf("team-pwn-%d", i), Namespace: testSecondNamespace, Template: "cmux",
+				Owner: "alice", Image: tc.image,
+			}
+			if _, err := c.ApplyMachine(ctx, spec); err == nil {
+				// The unfixed pipeline's observable end state: a privileged container.
+				if sts, getErr := cs.AppsV1().StatefulSets(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{}); getErr == nil {
+					for _, ct := range sts.Spec.Template.Spec.Containers {
+						if ct.SecurityContext != nil && ct.SecurityContext.Privileged != nil && *ct.SecurityContext.Privileged {
+							t.Fatalf("ApplyMachine applied a privileged container decoded from an injected image")
+						}
+					}
+				}
+				t.Fatalf("ApplyMachine accepted an image that is not a bare reference (get err: %v)", tc.image)
+			}
+			if _, err := cs.AppsV1().StatefulSets(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{}); err == nil {
+				t.Error("the injected StatefulSet was applied — a rejected spec must render nothing")
+			}
+		})
+	}
+}
+
+// TestApplyMachineLandsTheImageOnTheTypedObject is F2's positive guarantee, and the happy path
+// the fix must not break: a legitimate reference provisions, and the container the API server
+// would receive carries exactly that image — set as a field on the typed object, never as text
+// spliced into the template.
+func TestApplyMachineLandsTheImageOnTheTypedObject(t *testing.T) {
+	c, cs := startedTestClient(t, Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace, testSecondNamespace},
+	})
+	spec := MachineSpec{
+		Name: "team-ok", Namespace: testSecondNamespace, Template: "cmux",
+		Owner: "alice", Image: "registry.example.com/app:tag",
+	}
+	ctx := context.Background()
+	if _, err := c.ApplyMachine(ctx, spec); err != nil {
+		t.Fatalf("ApplyMachine with a legitimate image reference: %v", err)
+	}
+	sts, err := cs.AppsV1().StatefulSets(spec.Namespace).Get(ctx, spec.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get the applied StatefulSet: %v", err)
+	}
+	if len(sts.Spec.Template.Spec.Containers) != 1 {
+		t.Fatalf("the applied StatefulSet carries %d containers, want 1", len(sts.Spec.Template.Spec.Containers))
+	}
+	if got := sts.Spec.Template.Spec.Containers[0].Image; got != spec.Image {
+		t.Errorf("the applied container image = %q, want %q — the caller's reference must land verbatim",
+			got, spec.Image)
 	}
 }
 
@@ -340,6 +502,12 @@ func TestApplyMachineRejectsWhatItMust(t *testing.T) {
 		{"no owner", MachineSpec{Name: "n", Template: "cmux", Image: "i"}, "Owner is required"},
 		{"no image", MachineSpec{Name: "n", Template: "cmux", Owner: "o"}, "Image is required"},
 		{"unknown template", MachineSpec{Name: "n", Template: "nope", Owner: "o", Image: "i"}, "unknown template"},
+		// F2's backstop at the kube layer: the API boundary is the primary gate, but
+		// validateMachine is the seam's own contract, so every value that lands in the
+		// template text is checked here too — a spec built in Go with structural
+		// characters must not render either.
+		{"image with whitespace", MachineSpec{Name: "n", Namespace: "ade-two", Template: "cmux", Owner: "o", Image: "nginx extra"}, "Image"},
+		{"newline in namespace", MachineSpec{Name: "n", Namespace: "ade-two\n  evil: true", Template: "cmux", Owner: "o", Image: "cmux:fixture"}, "Namespace"},
 	}
 	for _, tc := range cases {
 		_, err := c.ApplyMachine(ctx, tc.spec)
