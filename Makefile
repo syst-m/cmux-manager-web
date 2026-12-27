@@ -197,7 +197,7 @@ FIRST_PAINT_MAX_KB ?= 300
 TOKENS := web/src/styles/tokens.css
 
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
-        licenses licenses-check coverage-check doc-copies-check scripts-test shell-test deploy-test web typecheck dist-check palette-check first-paint-check e2e \
+        licenses licenses-check coverage-check doc-copies-check scripts-test shell-test deploy-test push-local-test web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
         image push-local kaniko-job render render-check rules-check kustomize deploy deploy-rbac verify \
         clean help
@@ -247,6 +247,19 @@ image:
 # exiting 0. The `test ${#DIGEST}` guard catches that case, but `pipefail` makes the recipe state
 # the rule rather than rely on a downstream length check. Run the target unpiped, or with
 # `set -o pipefail` in your own shell.
+#
+# **Every line of this recipe that continues must end `;`, not just `\`.** The continuation is
+# line-folding for the shell, not a statement boundary: `wp-deploy-detect`'s rewrite of the
+# closing hint (cb16cdc, merged 3abf143) left two of the four `echo`s ending in a bare `\`, so
+# make folded them into the *previous* command and `echo` became an argument of it. The hint an
+# operator reads at the end of a build printed two literal `echo` tokens and runs of stray
+# whitespace. `make -s lint` was green on that tree, and both shell suites were green too,
+# because neither of them ever ran this target — the hint is Makefile-internal `echo` prose and
+# the suites stub kubectl around scripts/*.sh. So the output is graded, not the source:
+# `push-local-test:` (scripts/test_push_local_hint.sh) runs the recipe against a stub kubectl and
+# asserts the eight hint lines come out as eight lines with no `echo` token in any of them.
+# A source-text gate would be the weaker version of that — it is what test_deploy.sh's case 12
+# is, and it did not catch this.
 push-local: kaniko-job
 	@set -euo pipefail; \
 	echo "waiting for job/$(KANIKO_JOB) ..."; \
@@ -261,8 +274,8 @@ push-local: kaniko-job
 	echo "  git add -A && git commit"; \
 	echo "  make render-check CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
 	echo "  make deploy && make verify   (exit 0 = workload converged)"; \
-	echo "                                whether 00-rbac.yaml also lands depends on what the" \
-	echo "                                authorizer says for the identity in use; where this" \
+	echo "                                whether 00-rbac.yaml also lands depends on what the"; \
+	echo "                                authorizer says for the identity in use; where this"; \
 	echo "                                identity is refused, 'make deploy-rbac' is the step"
 
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
@@ -281,7 +294,7 @@ vet:
 ## lint: gofmt + go vet + the pinned golangci-lint + the doc/manifest gates
 ## (doc-copies-check joins the list in wave 23: render-check grades templates→manifests,
 ## doc-copies-check grades manifests→docs, and lint now runs both halves)
-lint: fmt vet lint-go openapi-check dto-check sha-check licenses-check coverage-check doc-copies-check scripts-test shell-test deploy-test
+lint: fmt vet lint-go openapi-check dto-check sha-check licenses-check coverage-check doc-copies-check scripts-test shell-test deploy-test push-local-test
 
 fmt:
 	@out=$$(gofmt -s -l . 2>/dev/null); \
@@ -399,6 +412,29 @@ shell-test:
 # same way scripts-test: and shell-test: are — fail, not warn.
 deploy-test:
 	bash scripts/test_deploy.sh
+
+## push-local-test: runs `make push-local`'s recipe against a stub kubectl and grades its OUTPUT.
+## F143. `wp-deploy-detect`'s rewrite of push-local's closing hint (cb16cdc, merged 3abf143) left
+## two of its four `echo`s ending in a bare `\`, so make folded them into the echo above and the
+## hint an operator reads after a build printed two literal `echo` tokens. `make -s lint` was green
+## on that tree: test_deploy.sh and test_kaniko_build.sh both stub kubectl around scripts/*.sh and
+## neither ever ran a Makefile recipe. So this one runs the recipe — stub kubectl on PATH, NODE and
+## CMXW_IMAGE pinned, a fixed digest off the stub's log line — and asserts the eight hint lines
+## come out as eight lines with no `echo` token in any of them.
+#
+# Output, not source text. A grep for `echo "…" \` lines missing their `;` is the weaker gate and
+# this repo already knows it: test_deploy.sh's case 12 is exactly that shape and was green
+# throughout. The defect is not in the text but in what the text evaluates to, and a source gate
+# cannot tell whether the recipe still runs at all. The precedent for grading the artefact rather
+# than its generator's source is coverage-check's docblock — a wrong generator produces a
+# stale-but-self-consistent artefact that passes a diff forever. Joined to the lint umbrella and
+# the .PHONY list the same way scripts-test:, shell-test: and deploy-test: are — fail, not warn.
+#
+# PUSHLOCAL_MAKEFILE=/path runs a copy of the Makefile instead of this one (the mutation knob), and
+# PUSHLOCAL_STUB_OVERRIDE=/path swaps the stub (to prove the harness cannot pass on a stub that
+# answers nothing). Nothing here touches a cluster, a network, or git.
+push-local-test:
+	bash scripts/test_push_local_hint.sh
 
 ## openapi: regenerate api/openapi.yaml from its inputs.
 # No generator exists in wave 1: WP4 authors the document by hand against docs/api.md,
