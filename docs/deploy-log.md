@@ -604,7 +604,43 @@ states — *the default is whatever makes a bare `make render` reproduce the com
 is the same rule; the roll simply did not execute it. A roll that moves the digest must move the
 default in the same commit.
 
-### 10.3 Detection instead of assertion — `wp-deploy-detect`, 2026-12-27 (F137)
+### 10.3 The 2026-12-27 security roll — `5e38118`'s tree, `85f5d84f…`
+
+The roll that carried the 2026-12-27 security review's fixes. The cluster had been running
+`v0.1.6-196-gbb33023` at `012dfa2d…` for seven and a half hours while a **critical** cross-tenant hole
+was in the tree: `sessionScope` appeared zero times in `internal/api/ws.go` and `internal/api/exechub.go`,
+so `GET /api/v1/ws/exec?session=<pod-in-another-namespace>` upgraded to 101 and attached the caller to
+`pods/exec` with `tty=true` — a root shell in another tenant's machine, from a `RoleMember` credential.
+F137 is that finding; F138 is the YAML injection through the machine bundle's `image`; F139 is
+`/terminals` leaking the fleet index and letting any member delete any member's terminal.
+
+**What gated the roll, and why the tree was not rolled first.** Each of the three fix branches was
+verified *independently of its own report* before merging, which is the standing rule after this
+register's history of "the diff trades one broken behaviour for another wearing the same diff":
+
+- **F137** — mutating the scope branch to `false && !scope[...]` failed both `TestWSExecScopeRuling`
+  and `TestWSLogsScopeRuling` with `the cross-namespace dial upgraded (101)`, the build still green,
+  so the failure is a test result and not a broken build. Merged `149372f`.
+- **F138** — three mutations, each grep-confirmed. Merged `e1b77ae`.
+- **F139** — `if scope[row.Namespace]` → `if true` failed
+  `TestTerminalsListMemberSeesOnlyGrantedNamespaces`, naming the leak. Merged `e175ff3`.
+
+The combined tree then passed the whole gate set: `go build`, `go vet`, `go test ./... -count=1`
+(12 packages), `go test ./internal/api -count=20 -race` (338s, exit 0 — F130's flake still fixed),
+`make -s lint`, `make verify`, and `make e2e` at **72 passed**, the baseline. Only then was the image
+built.
+
+**The digest default moved in the same commit as the manifests**, which is §10.2's rule executed
+rather than restated: `CMXW_IMAGE_DIGEST` and `docs/deployment.md`'s two embedded copies moved to
+`85f5d84f…` alongside `30-deployment.yaml`, so a bare `make render-check` is green on the committed
+tree. The previous roll left that red for four commits.
+
+**What this roll does not do.** It does not close the RBAC half. `00-rbac.yaml`'s cluster-scoped
+documents are still absent from the cluster and still need `make deploy-rbac` under cluster-admin,
+which this environment's inherited `system:serviceaccount:ade-sandbox:cmux-dev` principal cannot
+supply — and the reason is sharper than "needs cluster-admin", recorded at F141.
+
+### 10.4 Detection instead of assertion — `wp-deploy-detect`, 2026-12-27 (F141, F142)
 
 §10.2's split works here, and it works by hardcoding. `00-rbac.yaml` was skipped by a filename
 comparison — `[ "$f" = "deploy/plain-yaml/00-rbac.yaml" ]` — and the target's own comment asserted

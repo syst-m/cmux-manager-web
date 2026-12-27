@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -28,8 +29,10 @@ import (
 //
 // Scoping follows the sessions ruling: a member's ?namespace= outside their grant set answers 403
 // on the list and 404 by id — the enumeration-oracle rule, restated for the terminal family —
-// and an admin is unscoped. POST checks the grant set on the target namespace like the create in
-// provision.go does.
+// and an admin is unscoped. On top of the namespace grant, F3 made the by-id routes owner-checked
+// (terminalRow): a terminal names its owner's tmux server, so a member reaches only their own rows
+// within their granted namespaces, while the list is the intersection of the index with the grant
+// set. POST checks the grant set on the target namespace like the create in provision.go does.
 
 // handleTerminalsCreate is POST /api/v1/terminals (index row 46, M10): register a named terminal
 // on a machine. The body carries the machine and — optionally — the tmux session name and the
@@ -142,12 +145,30 @@ func (r *Router) handleTerminalsList(w http.ResponseWriter, req *http.Request) {
 	}
 	ctx := req.Context()
 	nsParam := req.URL.Query().Get("namespace")
-	if scope := r.sessionScope(req); scope != nil && nsParam != "" && !scope[nsParam] {
+	scope := r.sessionScope(req)
+	if scope != nil && nsParam != "" && !scope[nsParam] {
 		WriteErrorf(w, req, http.StatusForbidden, "forbidden",
 			"namespace %q is outside the caller's grant set (§9.2's ?namespace scoping)", nsParam)
 		return
 	}
-	rows, total, err := r.deps.Store.TerminalSessions().List(ctx, nsParam, limit(req), req.URL.Query().Get("cursor"))
+	// F3(a): the grant set binds the ROWS, not only the parameter. TerminalSessions().List has no
+	// grant or owner argument, so the scoped member's unparameterised read is filtered here —
+	// handleSessions' own rule restated for the index: a member's list is the intersection of the
+	// rows with their grant set. Before this, a member asking the index with no query parameters
+	// received every ts_ row in the cluster: machine, namespace, owner username, tmux session
+	// name and socket, across every tenant. ?namespace= inside the set needs no further work —
+	// the store's own filter already isolates the rows to that namespace — so only the
+	// unparameterised scoped read takes the intersection path.
+	var (
+		rows  []store.TerminalSession
+		total int
+		err   error
+	)
+	if scope != nil && nsParam == "" {
+		rows, total, err = r.listTerminalsScoped(ctx, scope, limit(req))
+	} else {
+		rows, total, err = r.deps.Store.TerminalSessions().List(ctx, nsParam, limit(req), req.URL.Query().Get("cursor"))
+	}
 	if err != nil {
 		WriteAuthError(w, req, err)
 		return
@@ -163,9 +184,44 @@ func (r *Router) handleTerminalsList(w http.ResponseWriter, req *http.Request) {
 	_ = writeDTO(w, req, http.StatusOK, body)
 }
 
+// listTerminalsScoped is the scoped member's list read (F3(a)). TerminalSessions().List takes no
+// grant or owner argument, so the intersection happens here: collect the whole index through the
+// store's own cursor, drop the rows outside the caller's grant set, and page what remains in
+// memory — the collect-then-page shape handleSessions runs over the pod cache, for the same
+// reason. Like handleSessions, the in-memory page answers the first `limit` rows and ignores the
+// request's cursor; a member paging beyond the first page gets the first page again, which is
+// the sessions list's existing behaviour restated, not a new one.
+func (r *Router) listTerminalsScoped(ctx context.Context, scope map[string]bool, n int) ([]store.TerminalSession, int, error) {
+	var matching []store.TerminalSession
+	offset := ""
+	for {
+		page, tot, err := r.deps.Store.TerminalSessions().List(ctx, "", maxLimit, offset)
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, row := range page {
+			if scope[row.Namespace] {
+				matching = append(matching, row)
+			}
+		}
+		next := cursor(tot, len(page))
+		if next == nil {
+			break
+		}
+		offset = *next
+	}
+	total := len(matching)
+	if total > n {
+		matching = matching[:n]
+	}
+	return matching, total, nil
+}
+
 // handleTerminalGet is GET /api/v1/terminals/{id} (index row 48, M10): one row by id. The
-// by-id denial is the session spine's rule restated: 404 for a missing row and 404 for a
-// member whose grant set does not name its namespace.
+// by-id denial is the session spine's rule restated, and extended (F3(b)): 404 for a missing
+// row, and 404 for a member whose grant set does not name the row's namespace or who does not
+// own it — one 404 shape for both, so a probe cannot tell "not yours to see" from "does not
+// exist".
 func (r *Router) handleTerminalGet(w http.ResponseWriter, req *http.Request) {
 	row, ok := r.terminalRow(w, req)
 	if !ok {
@@ -226,9 +282,19 @@ func (r *Router) handleTerminalDelete(w http.ResponseWriter, req *http.Request) 
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// terminalRow resolves the {id} a terminal route addresses and answers its two error branches:
-// 404 for a missing row (the store's ErrNotFound) and the same by-id scoping denial the session
-// spine gives — a member may address a row only in a namespace their grant set names.
+// terminalRow resolves the {id} a terminal route addresses and answers its error branches: 404
+// for a missing row (the store's ErrNotFound), and the by-id denial for a member — which is
+// two conditions behind one 404 (F3(b)). The grant set is the tenancy boundary: a member may
+// address a row only in a namespace they hold. Ownership is the object boundary inside it: a row
+// names a tmux server (cmux-<owner>) and the delete execs `kill-session` on it, so the row's
+// capability belongs to its owner alone — a member granted team-a could otherwise read and delete
+// another tenant's terminal in team-a, killing the victim's shell and taking the one handle for
+// naming it in a delete of their own. This settles the exec hub's own contradiction: the exec
+// path isolates per USER (the -L cmux-<appuser> socket keeps Alice and Bob off each other's
+// servers), so a terminal is a per-user object; the namespace grant decides which namespaces a
+// member may address at all, and ownership decides which rows within them. Both 404 as "no such
+// terminal" — the enumeration-oracle rule — and admins bind neither: an admin may read and kill
+// any row, on any socket.
 func (r *Router) terminalRow(w http.ResponseWriter, req *http.Request) (store.TerminalSession, bool) {
 	id := pathParam(req, "id")
 	row, err := r.deps.Store.TerminalSessions().Get(req.Context(), id)
@@ -240,9 +306,12 @@ func (r *Router) terminalRow(w http.ResponseWriter, req *http.Request) (store.Te
 		WriteAuthError(w, req, err)
 		return store.TerminalSession{}, false
 	}
-	if scope := r.sessionScope(req); scope != nil && !scope[row.Namespace] {
-		notFound(w, req, "terminal session", id)
-		return store.TerminalSession{}, false
+	if scope := r.sessionScope(req); scope != nil {
+		sub, _ := auth.SubjectFrom(req)
+		if !scope[row.Namespace] || (sub.Role != auth.RoleAdmin && row.Owner != sub.Username) {
+			notFound(w, req, "terminal session", id)
+			return store.TerminalSession{}, false
+		}
 	}
 	return row, true
 }

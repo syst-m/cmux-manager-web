@@ -379,6 +379,73 @@ func TestProvisionCreateRequiresAnImage(t *testing.T) {
 	}
 }
 
+// TestProvisionCreateRejectsYamlInjectionThroughImage is F2's boundary gate: the image is
+// substituted into the machine template, so a value carrying YAML structure — a newline that
+// widens the scalar into sibling keys (a privileged container), or a `---` that appends a whole
+// second document — must be refused at the door with §1.3's validation_failed, before anything is
+// ensured, applied, or audited. On the unfixed handler both payloads answer 201 and travel into
+// the bundle as raw text.
+//
+// The positive leg pins the fix's cost side: a legitimate registry reference — the shape 18-
+// provisioning's wizard fills — still answers 201 and reaches the applier verbatim.
+func TestProvisionCreateRejectsYamlInjectionThroughImage(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleMember)
+	seedProvisionGrants(t, f.store, "tester", "team-a")
+	applier := stubProvisionApplier(t)
+
+	for _, tc := range []struct{ name, body string }{
+		{"sibling-key", `{"namespace":"team-a","template":"cmux","image":"nginx\n          securityContext:\n            privileged: true"}`},
+		{"second-document", `{"namespace":"team-a","template":"cmux","image":"nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: evil\n"}`},
+		{"quote breakout", `{"namespace":"team-a","template":"cmux","image":"nginx\" # evil"}`},
+	} {
+		rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-pwn-0", tc.body, f.token)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s = %d, want 422: %s", tc.name, rec.Code, truncate(rec.Body.String()))
+			continue
+		}
+		if code, _ := provisionError(t, rec); code != "validation_failed" {
+			t.Errorf("%s: code = %q, want validation_failed", tc.name, code)
+		}
+	}
+	if len(applier.applied) != 0 || len(applier.ensured) != 0 {
+		t.Errorf("applied/ensured = %v/%v, want none — an injective image is refused before the render",
+			applier.applied, applier.ensured)
+	}
+
+	// The happy path the fix must not break: a real-looking reference provisions.
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-ok-0",
+		`{"namespace":"team-a","template":"cmux","image":"registry.example.com/app:tag"}`, f.token)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST provision with a legitimate image = %d, want 201: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if got := applier.applied[len(applier.applied)-1]; got.Image != "registry.example.com/app:tag" {
+		t.Errorf("applied spec image = %q, want the reference the caller sent", got.Image)
+	}
+}
+
+// TestProvisionCreateRejectsYamlInjectionThroughNamespace is F2's sibling hole: __NAMESPACE__ is
+// substituted into every document's metadata the same way __IMAGE__ is, and the grant-set check
+// does not constrain an admin at all (scope == nil admits every namespace), so the body's
+// namespace is the one injection channel that was unvalidated for the role that can write anywhere.
+// A namespace is a DNS-1123 label by construction; the boundary says so and answers 422.
+func TestProvisionCreateRejectsYamlInjectionThroughNamespace(t *testing.T) {
+	f := newProvisionFixture(t, auth.RoleAdmin) // unscoped: no grant set to fail against.
+	applier := stubProvisionApplier(t)
+
+	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-pwn-1",
+		`{"namespace":"ade-sandbox\nmetadata:\n  annotations:\n    x: \"y\"","image":"nginx"}`, f.token)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("POST provision with a structural namespace = %d, want 422: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if code, _ := provisionError(t, rec); code != "validation_failed" {
+		t.Errorf("code = %q, want validation_failed", code)
+	}
+	if len(applier.applied) != 0 || len(applier.ensured) != 0 {
+		t.Errorf("applied/ensured = %v/%v, want none — an injective namespace is refused before the render",
+			applier.applied, applier.ensured)
+	}
+}
+
 // TestProvisionDeleteGateAndTrail: the teardown is OQ-3's flagged half — a bare DELETE
 // answers 428 dry_run_required, the plan rides in details.plan, and only the ?confirm=true
 // replay destroys. The audit assertion is mutation (3)'s target: the executed teardown must

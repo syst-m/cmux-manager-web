@@ -1101,11 +1101,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
           # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
@@ -2007,7 +2007,7 @@ cannot precede the object it waits for. And a file that fails does not stop the 
 because an operator needs to know which half landed; the target still exits non-zero.
 
 **`make deploy` decides per document what it can do, and says so with the API's own words.**
-The logic is `scripts/deploy.sh`, graded by `make deploy-test` (`scripts/test_deploy.sh`, F137).
+The logic is `scripts/deploy.sh`, graded by `make deploy-test` (`scripts/test_deploy.sh`, F142).
 Before applying anything it dry-runs the document against the server, and the answer decides:
 
 | The dry-run says | `make deploy` does |
@@ -2035,7 +2035,7 @@ Error from server (Forbidden): … is attempting to grant RBAC permissions not c
 
 Object-level `create` really is allowed. What rejects the document is the API's
 **privilege-escalation check on its contents** — a role may not grant permissions the caller does
-not itself hold — and `can-i` answers from object-level rules only. A `can-i`-based detection
+not itself hold — and `can-i` answers from object-level rules only (F141). A `can-i`-based detection
 would conclude "this identity can apply the RBAC", proceed, and fail. A server dry-run is the
 real authorization decision, so it is the only honest test; `scripts/test_deploy.sh` grades both
 directions so the next person who reaches for `can-i` meets a red test instead.
@@ -2067,7 +2067,7 @@ ClusterRole it will point at exists.
 
 On **this** cluster the deploy has two halves and two principals, and no single identity here can
 do both (F135). The split is a measurement about this cluster's credentials — `wp-deploy-sa` turned
-it into a target, and `wp-deploy-detect` (F137) turned the assertion into a question the cluster
+it into a target, and `wp-deploy-detect` (F142) turned the assertion into a question the cluster
 answers, so the target no longer *encodes* the split, it *observes* it:
 
 | Half | Files | Who applies them | Identity | Exit code means |
@@ -2113,7 +2113,7 @@ failure is the honest output for a namespace-scoped identity, and for the operat
 migration decision of §10's tail, not a bug to chase. `make deploy` classifies the same failure
 (`field is immutable`) as a **real failure and exits non-zero** rather than as an excluded
 document — an immutable `roleRef` is not a permission question, and no apply can migrate one, so
-silently excluding it would hide a cluster that needs a person (F128 residual 2, F137).
+silently excluding it would hide a cluster that needs a person (F128 residual 2, F142).
 
 ---
 
@@ -2189,7 +2189,7 @@ is recorded in [FOLLOW-UPS](FOLLOW-UPS.md) as F127–F129:
   nothing more. Each document is dry-run against the server first, and the answer decides: allowed
   → applied for real; `Forbidden` → excluded and reported, with the `{APIGroups: … Verbs: …}` lines
   naming the permissions it grants that this caller does not hold; anything else → a real failure
-  (F137). On this box that excludes `00-rbac.yaml` — the build host's identity is rejected with
+  (F142). On this box that excludes `00-rbac.yaml` — the build host's identity is rejected with
   "attempting to grant RBAC permissions not currently held" on every ClusterRole — so the RBAC
   half stays the operator's step, `make deploy-rbac`, run as cluster-admin; on a context that does
   hold it, `make deploy` applies the file itself and there is nothing to run twice. The gap is still

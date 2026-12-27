@@ -399,3 +399,188 @@ func TestTerminalsDeleteScopedKill(t *testing.T) {
 		t.Errorf("kill argv = %v, want %v", commands[0], want)
 	}
 }
+
+// ——— F3: the member's grant set must bind the rows, not only the parameter ———
+//
+// Both halves are the authorization hole the security review filed as F3. F3(a): the unparameterised
+// list ignored the caller's scope entirely, so a member granted one namespace received every ts_ row
+// in the cluster — machine, namespace, owner username, tmux session name and socket, fleet-wide.
+// F3(b): get/delete checked the namespace grant and nothing else, so a member granted team-a could
+// read and DELETE another owner's row in team-a — and the delete execs `tmux -L cmux-<victim>
+// kill-session`, taking the victim's shell and scrollback with it.
+
+// TestTerminalsListMemberSeesOnlyGrantedNamespaces is F3(a)'s guard. The member holds one
+// namespace; the unparameterised list must answer the intersection of the index with the grant
+// set (handleSessions' rule restated for the terminal family), and an admin — the population
+// the scoping rule never binds — still sees every row.
+func TestTerminalsListMemberSeesOnlyGrantedNamespaces(t *testing.T) {
+	ctx := context.Background()
+	seed := func(t *testing.T, f *terminalsFixture) {
+		t.Helper()
+		for _, row := range []store.TerminalSession{
+			{Name: "term-a", Socket: "cmux-tester", Machine: "cmux-dev-0", Namespace: "team-a", Owner: "tester"},
+			{Name: "term-b", Socket: "cmux-bob", Machine: "cmux-dev-0", Namespace: "team-b", Owner: "bob"},
+		} {
+			if err := f.store.TerminalSessions().Put(ctx, row); err != nil {
+				t.Fatalf("seed terminal %q: %v", row.Name, err)
+			}
+		}
+	}
+
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "team-a")
+	seed(t, f)
+
+	type listBody struct {
+		Items      []terminalBody `json:"items"`
+		TotalCount int64          `json:"totalCount"`
+	}
+	// The unparameterised list: only the granted namespace's row answers.
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("member GET /terminals = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body listBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode member list: %v", err)
+	}
+	if body.TotalCount != 1 || len(body.Items) != 1 || body.Items[0].Namespace != "team-a" {
+		t.Errorf("member's unparameterised list = %+v, want only the team-a row — F3(a): the fleet-wide index "+
+			"leaked to a member holding one namespace", body)
+	}
+	for _, item := range body.Items {
+		if item.Owner == "bob" {
+			t.Errorf("the member's list carries another tenant's row %+v", item)
+		}
+	}
+
+	// The admin path is untouched: an admin is unscoped and still sees every row.
+	admin := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	seed(t, admin)
+	rec = doRequestJSON(admin.router, http.MethodGet, "/api/v1/terminals", "", admin.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin GET /terminals = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	body = listBody{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode admin list: %v", err)
+	}
+	if body.TotalCount != 2 || len(body.Items) != 2 {
+		t.Errorf("admin's list = %+v, want both rows — the admin path must never be scoped", body)
+	}
+}
+
+// TestTerminalsForeignOwnerDenied is F3(b)'s guard. The member holds the row's namespace but is
+// not its owner: get answers 404, delete answers 404 without reaching the exec, and the member's
+// own row in the same namespace still reads and deletes. The admin still reads and deletes the
+// foreign row — the ownership rule binds members, not admins.
+func TestTerminalsForeignOwnerDenied(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "team-a")
+	ctx := context.Background()
+	// Bob's row, inside a namespace the member holds — the exact shape the namespace-only check let
+	// through: granted team-a, Bob's terminal lives in team-a.
+	if err := f.store.TerminalSessions().Put(ctx, store.TerminalSession{
+		Name: "term-bobs", Socket: "cmux-bob", Machine: "cmux-dev-0",
+		Namespace: "team-a", Owner: "bob",
+	}); err != nil {
+		t.Fatalf("seed bob's terminal: %v", err)
+	}
+	rows, _, err := f.store.TerminalSessions().List(ctx, "team-a", 0, "")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("list seed: %v (%d rows)", err, len(rows))
+	}
+	bobs := rows[0]
+
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+bobs.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member GETs another owner's row = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	before := len(f.exec.execCommands())
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+bobs.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member DELETEs another owner's row = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if after := len(f.exec.execCommands()); after != before {
+		t.Errorf("exec dialed %d time(s) for a denied delete, want 0 — the kill must not reach another user's socket", after-before)
+	}
+	if _, err := f.store.TerminalSessions().Get(ctx, bobs.ID); err != nil {
+		t.Errorf("bob's row after the denied delete: %v, want it still present", err)
+	}
+
+	// The member's own row in the same namespace: reads and deletes, on the member's own socket.
+	mine := createTerminal(t, f, `{"machine": "cmux-dev-0", "namespace": "team-a"}`)
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+mine.ID, "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Errorf("owner GETs own row = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+mine.ID, "", f.token)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("owner DELETEs own row = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+
+	// The admin path is untouched: an admin reads and deletes any row, owner or not.
+	admin := newTerminalsFixture(t, auth.RoleAdmin, wsPod("cmux-dev-0"))
+	if err := admin.store.TerminalSessions().Put(ctx, store.TerminalSession{
+		Name: "term-bobs", Socket: "cmux-bob", Machine: "cmux-dev-0",
+		Namespace: "team-a", Owner: "bob",
+	}); err != nil {
+		t.Fatalf("seed admin fixture's terminal: %v", err)
+	}
+	admRows, _, err := admin.store.TerminalSessions().List(ctx, "team-a", 0, "")
+	if err != nil || len(admRows) != 1 {
+		t.Fatalf("admin list seed: %v (%d rows)", err, len(admRows))
+	}
+	rec = doRequestJSON(admin.router, http.MethodGet, "/api/v1/terminals/"+admRows[0].ID, "", admin.token)
+	if rec.Code != http.StatusOK {
+		t.Errorf("admin GETs another owner's row = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	rec = doRequestJSON(admin.router, http.MethodDelete, "/api/v1/terminals/"+admRows[0].ID, "", admin.token)
+	if rec.Code != http.StatusNoContent {
+		t.Errorf("admin DELETEs another owner's row = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// TestTerminalsRevokedGrantDeniesOwnedRow pins the namespace half of terminalRow's denial: the
+// grant set resolves per request (C3 — no in-process grant cache), so revoking a member's grant
+// on a namespace they still own a row in must 404 by id at once, and the list must stop answering
+// it. The owner check alone cannot catch this shape — the member IS the owner — which is why
+// terminalRow keeps both conditions: the grant set is the tenancy boundary, ownership the object
+// boundary inside it, and neither subsumes the other.
+func TestTerminalsRevokedGrantDeniesOwnedRow(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "team-a")
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0", "namespace": "team-a"}`)
+
+	// The grant is revoked mid-session; the row is still the member's.
+	if err := f.store.Namespaces().Delete(context.Background(), "tester", "team-a"); err != nil {
+		t.Fatalf("revoke the grant: %v", err)
+	}
+
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member GETs own row after the grant was revoked = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	before := len(f.exec.execCommands())
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member DELETEs own row after the grant was revoked = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if after := len(f.exec.execCommands()); after != before {
+		t.Errorf("exec dialed %d time(s) for the revoked delete, want 0", after-before)
+	}
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /terminals after revocation = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body struct {
+		Items      []terminalBody `json:"items"`
+		TotalCount int64          `json:"totalCount"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if body.TotalCount != 0 || len(body.Items) != 0 {
+		t.Errorf("list after revocation = %+v, want empty — the revoked namespace's rows must not answer", body)
+	}
+}

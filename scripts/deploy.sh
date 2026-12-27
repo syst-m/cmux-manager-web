@@ -54,7 +54,7 @@
 # does not itself hold. `can-i` and `auth can-i --list` both answer from object-level rules only,
 # so a `can-i`-based detection would conclude "this identity can apply the RBAC", proceed, and
 # fail. A server dry-run is the real authorization decision, so it is the only honest test.
-# Do not "simplify" this to `can-i`; scripts/test_deploy.sh grades the difference.
+# Do not "simplify" this to `can-i`; scripts/test_deploy.sh grades the difference (F141).
 #
 # Detection is per document, not per filename
 # --------------------------------------------
