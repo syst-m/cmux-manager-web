@@ -1101,11 +1101,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
           # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
@@ -2162,7 +2162,14 @@ make verify        # the running binary's build_info against the rendered manife
 ```
 
 `make push-local` prints steps 2–4 itself with the digest filled in, which is the short route
-through this sequence. Recovering the digest by hand, if the target's copy is gone: kaniko
+through this sequence. **That hint is graded by running the target, not by reading it** —
+`make push-local-test` (`scripts/test_push_local_hint.sh`, F143) runs `make push-local` against a
+stub `kubectl` and asserts the eight hint lines come out as eight lines with no folded `echo`
+token in any of them. The hint printed literal `echo`es for one roll because every continuation
+line must end `; \` and not `\` alone, and neither shell suite saw it: both stub `kubectl` around
+`scripts/*.sh`, and neither ever ran a Makefile recipe.
+
+Recovering the digest by hand, if the target's copy is gone: kaniko
 writes `Pushed <registry>/<repo>@sha256:<hex>`, so the delimiter between the repository and the
 digest is an `@`, not whitespace — a sed that accepts only whitespace matches nothing and reports
 "no digest parsed" from a build that pushed cleanly.

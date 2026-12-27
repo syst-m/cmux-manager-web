@@ -792,3 +792,96 @@ failure this suite exists to catch in others: it grepped `scripts/` for the phra
 own assertion, so it failed on an unmutated tree. It now excludes the harness, with the reason
 written next to the exclusion, and it was verified by re-planting the claim in a copy of the tree —
 `18 passed, 1 failed`, the one failure being the pin.
+
+### 10.5 The 2026-12-27 hint-fix roll — `wp-roll-fix`, digest `1b4ec2cc…`
+
+A roll whose only functional change is two semicolons, and whose real subject is why nothing caught
+them.
+
+**The defect.** `wp-deploy-detect`'s rewrite of `push-local`'s closing hint (this log's §10.4,
+commit `cb16cdc`, merged `3abf143`) turned the hint's last step into a four-`echo` continuation and
+left the second and third of those `echo`s ending in a bare `\` instead of `; \`. A Makefile
+continuation is **line-folding**, not a statement boundary, so the shell folded those two into the
+`echo` above them and `echo` became an *argument* of it. What an operator read at the end of a
+build was:
+
+```
+  make deploy && make verify   (exit 0 = workload converged)
+                                whether 00-rbac.yaml also lands depends on what the echo                                 authorizer says for the identity in use; where this echo                                 identity is refused, 'make deploy-rbac' is the step
+```
+
+Two literal `echo` tokens and runs of stray whitespace, in the one place the runbook (§11.1's
+short route) tells the operator to read for the next three commands. Cosmetic in content, wrong in
+the place an operator trusts: the hint is the interface between "the build finished" and "here is
+what to run next", and it had stopped being readable.
+
+**Why no gate saw it, which is the finding.** `scripts/test_deploy.sh` (19 cases) and
+`scripts/test_kaniko_build.sh` (15 cases) both stub `kubectl` *around `scripts/*.sh`*. Neither
+ever executed a Makefile recipe, and the hint is Makefile-internal `echo` prose, so both suites
+were green on the broken tree — as was `make -s lint`. §10.4's own case 19 is a **source-text**
+gate — the one that pins F142's stale RBAC guarantee across `Makefile`/`scripts`/`docs`, and that
+this entry deliberately does not quote verbatim, because quoting it trips the pin — and it was green
+too: the text it graded was fine, the *output* was not. The irony is worth stating
+plainly — §10.4 fixed a stale guarantee in that hint and, in the same rewrite, shipped a hint that
+printed garbage.
+
+**What was done, and why the gate grades output and not source.**
+
+| change | what |
+|---|---|
+| `Makefile` | the two missing `;`, and a paragraph in `push-local`'s docblock stating the rule: **every continuing line of a recipe ends `;`, not `\`** |
+| `scripts/test_push_local_hint.sh` (new) | runs the **real** `make push-local` against a stub `kubectl` on PATH and grades the captured stdout |
+| `Makefile` `push-local-test:` | joins the `lint` umbrella and `.PHONY` the way `scripts-test:`, `shell-test:` and `deploy-test:` are — fail, not warn |
+
+The suite exercises the whole target, not a copy of its echo lines: `push-local` depends on
+`kaniko-job`, which runs `scripts/kaniko-build.sh`, so PATH carries a stub `kubectl` that answers
+every call both make — `get pod` (the F77 node derivation), `get job/…` (NotFound, so no delete
+path), `apply -f -` (the Job YAML is captured off stdin), `wait` (success), `logs` (a kaniko push
+line carrying a fixed digest). `VERSION`/`TAG`/`COMMIT`/`NODE`/`CMXW_IMAGE` are pinned on the make
+command line, so the expected output can be written out literally. Nothing touches a cluster, a
+network, or git.
+
+Assertions: the target exits 0; the Job reached `apply` and carries the pinned `nodeName` (so the
+suite cannot "pass" on a make that never ran the recipe — the stub-that-answers-nothing failure the
+other two suites document); the digest is printed on its own line; **the hint is eight separate
+lines, byte for byte, in order**; and no line of the output contains a standalone `echo` token.
+
+**Why not a source-text gate.** A grep for `echo "…" \` lines missing their `;` is the weaker
+version of this check, and this repo has already paid for knowing it: §10.4's case 19 is exactly
+that shape and was green throughout. Two reasons. First, the defect is not in the text but in what
+the text *evaluates to* — `echo "a" \` and `echo "a"; \` are one character apart in source and a
+whole folded line apart in output, so a source gate has to reimplement make's continuation rules to
+say anything, and then it is a second, weaker implementation of the thing being graded. Second, a
+source gate is satisfied by the fix and by nothing else: it cannot tell whether the recipe still
+runs, still parses the digest, or still reaches the hint at all. The precedent for grading the
+artefact rather than its generator's source is `coverage-check`'s docblock — a *wrong generator*
+produces a stale-but-self-consistent artefact that passes a diff forever, which is why the
+generator's own suite runs first. Same lesson in its deploy-target form.
+
+Verified 2026-12-27, mutations grep-confirmed **on the copy** before each run — a `sed` that
+silently failed to match reads identically to a surviving mutation, and this session lost one that
+way:
+
+| check | result |
+|---|---|
+| `bash scripts/test_push_local_hint.sh` (fixed tree) | 6 passed, 0 failed |
+| mutation M1 — the original two bare `\` endings restored (anchor asserted unique, `count == 1`) | 4 passed, **2 failed**: the eight-line diff, and the `echo` token on output line 9 |
+| mutation M2 — the `;` removed from the hint's *first* line instead | 4 passed, **2 failed** — the same two cases, which is why all eight lines are asserted and not only the tail three |
+| mutation M3 — the stub replaced with the historical `$1`-only shape (`PUSHLOCAL_STUB_OVERRIDE`) | 2 passed, **4 failed**; the harness is not exempt from the rule either |
+| `make render-check` (bare, post-commit) | `ok: deploy/plain-yaml matches the templates` |
+| `make doc-copies-check` | green — `docs/deployment.md`'s two copies moved with the manifest |
+
+**The roll itself.** Image built from `af8f80d`'s tree plus this branch, digest
+`sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca`. `CMXW_IMAGE_DIGEST`'s
+default, `docs/deployment.md`'s two embedded copies, and the rendered
+`deploy/plain-yaml/30-deployment.yaml` moved **in the same commit** — §10.2's rule, §10.3's
+execution of it, and the rule the `bbc497d` roll broke for four commits. The `sha256:` prefix is
+kept: the template substitutes the digest into a *comment* slot as well as the image ref, so the
+spelling is load-bearing. Rendered by `make render`, not by hand, and `render-check` runs after the
+commit because it grades against `HEAD` — F129 trap 1, which §10.4 records being hit a third time
+from a stale brief. This time the invocation was the bare one, which is only correct because the
+default carries this roll's digest.
+
+**What this section does not do.** It does not deploy. Steps 2–4 of §11.1 (`render-check`,
+`make deploy`, `make verify`) against `ade-sandbox` are the operator's next step; the RBAC half is
+still §10.2's split, still pending `make deploy-rbac` under cluster-admin (F141).
