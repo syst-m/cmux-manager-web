@@ -4151,6 +4151,15 @@ defect and neither is fixed here:
    nothing in the repo records when or why. Migrating it is a permissions decision, not a code
    change.
 
+> **Residual 1, updated 2026-12-27** (`wp-deploy-sa`, F135): the target now reflects the split
+> residual 1 describes. `make deploy` applies the five workload files and exits 0 when the
+> workload converges; `00-rbac.yaml` moved to a new `make deploy-rbac` target for the
+> cluster-admin operator, and `make deploy` probes for the cluster-scoped documents and prints a
+> WARNING naming them on every run until they exist. The exit code is no longer unusable in a
+> script — it means *workload converged*, and the RBAC gap stays visible by being printed. The
+> drifted `roleRef` (residual 2) is untouched: `make deploy-rbac` still fails on it under a
+> namespace-scoped identity and leaves the migration to a person.
+
 ---
 
 ### F129 — the render → render-check → verify sequence has three traps, and each one silently reverts or fails for a reason the error does not name
@@ -4501,6 +4510,65 @@ three were ever added.** The file reads as coverage and is a promise.
 
 Note the interaction with F132's and F111's entries: both record that a postgres guarantee is pinned
 only by text "until a cluster runs it". This entry is the reason no cluster ever will.
+### F135 — `make deploy`'s exit code cannot be used in a script: a perfectly successful workload roll always exits 1
+
+F128's residual 1, promoted from a footnote to the defect. F128 closed by making `make deploy`
+honest — per-file applies, named failures, non-zero exit — and recorded, as a residual, that
+`00-rbac.yaml`'s cluster-scoped half (three ClusterRoles, two ClusterRoleBindings) is absent from
+the cluster and the build host's identity (`system:serviceaccount:ade-sandbox:cmux-dev`,
+namespace-scoped) cannot create them: the API rejects every ClusterRole in the file with
+"attempting to grant RBAC permissions not currently held", and the `clusterrolebindings … not
+found` errors are a cascade of that rejection. The consequence F128 did not draw: with the file in
+the loop, **every roll exits 1**, including a roll where the workload converged perfectly — so the
+exit code carries no information a script or CI gate can rely on, and the two failure modes on the
+table were both unacceptable: an always-red target, or `|| true` over an operator's step.
+
+> **Pointed at by** the `wp-deploy-sa` task: "the exit code cannot be used as a pass/fail signal
+> in a script or CI, because a perfectly successful workload roll always exits 1." Verified
+> against the live cluster 2026-12-27 — `make deploy DEPLOY_DRY_RUN=1` reproduced the F128 shape
+> exactly (five files apply, `00-rbac.yaml` fails, exit 1) before any change was made.
+
+**Status: Closed** — `wp-deploy-sa`, **shape 1 (the documented split), plus option 2's visibility
+rule**, option 3's detection kept as a *report* rather than as behaviour. The two-principal model
+is now what the targets execute, and `docs/deployment.md` §10.1's table says who runs what with
+which identity:
+
+- `make deploy` — the **workload** half: the five workload files, one at a time in §10's order,
+  the Certificate wait and the per-file summary kept from F128. Its exit code means exactly one
+  thing: **the workload converged**. It does not apply `00-rbac.yaml` at all — not even its
+  namespace-scoped ServiceAccount, because a partial file would leave a half-changed principal
+  set behind — and it probes `DEPLOY_CLUSTER_SCOPED`'s five objects and prints a WARNING naming
+  the absent ones and `make deploy-rbac` on every run until they exist. The warning does not flip
+  the exit code; the gap stays loud by being printed, not by being folded into a number.
+  `DEPLOY_RBAC_REQUIRED=1` (a cluster-admin context) turns the warning into a failure.
+- `make deploy-rbac` — the **RBAC** half, the operator's step: one whole-file apply, non-zero on
+  failure, run as cluster-admin. `DEPLOY_DRY_RUN=1` still proves the identity, because a
+  server-side dry-run of a ClusterRole create is itself an authorization check.
+
+Exit-code proof, all against the live cluster (also in `docs/deploy-log.md` §10.2):
+`make deploy` exit **0** on convergence (dry-run and real; the real run left the pod at 0 restarts
+and 6h53m uptime); exit **1** with `DEPLOY_RBAC_REQUIRED=1` while the documents are absent; exit
+**1** on a deliberately broken extra manifest (`99-failproof.yaml`, removed after);
+`make deploy-rbac DEPLOY_DRY_RUN=1` exit **1** under the namespace-scoped identity, printing the
+identity in use and reproducing the F128 error shape verbatim. A target that always exits 0 would
+be worse than F128's; this one exits 0 only when the workload converged and says, every time,
+that the RBAC half is somebody else's job.
+
+Two residuals this entry does not close, deliberately:
+
+1. **The drifted `RoleBinding` (F128's residual 2)** — the live binding points at
+   `Role/cmux-manager-web`, the manifest at `ClusterRole/cmux-manager-web-namespaced`, which does
+   not exist in the cluster. `make deploy-rbac` fails on it with `field is immutable` under a
+   namespace-scoped identity and would fail the same way for a cluster-admin who has not first
+   created the ClusterRole; the migration (`replace --force` or delete-and-re-apply, after
+   confirming the target ClusterRole exists) remains a person's decision, per §10.2.
+2. **The auth Secret reports `configured` on every apply** — `10-config.yaml`'s
+   `secret/cmux-manager-web-auth` applied as `configured` rather than `unchanged` in every run
+   observed on this cluster (2026-12-26 and 2026-12-27), so the workload summary will always
+   carry one `configured` line. Cosmetic for the exit code — the file applied — but it is the
+   kind of permanent noise that trains an operator to ignore the summary, and it is not this
+   entry's to fix. (Not the `last-applied-configuration` annotation churn WP25's first pass saw:
+   those objects have been applied since, and only this Secret still reports `configured`.)
 
 ---
 

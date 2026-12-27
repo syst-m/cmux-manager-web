@@ -1101,11 +1101,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
           # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
@@ -1984,7 +1984,9 @@ block anything). Where they conflict, #7 wins — so the sequence applies the Ce
 Ready, then applies both Services and the Deployment.
 
 ```bash
-kubectl apply -f deploy/plain-yaml/00-rbac.yaml          # SA, Role, RoleBinding
+# As the cluster-admin operator — 00-rbac.yaml's ClusterRoles need cluster-admin (§10.1 below):
+kubectl apply -f deploy/plain-yaml/00-rbac.yaml          # SA, ClusterRoles, RoleBinding(s)
+# As the deploy identity — everything below is the workload half:
 kubectl apply -f deploy/plain-yaml/10-config.yaml        # both ConfigMaps + the auth Secret
 kubectl -n ade-sandbox wait --for=condition=Ready \
   certificate/cmux-manager-web-tls --timeout=120s         # cert-manager sets this
@@ -1994,22 +1996,68 @@ kubectl -n ade-sandbox get svc cmux-manager-web \
 kubectl apply -f deploy/plain-yaml/30-deployment.yaml
 ```
 
-**`make deploy` is this sequence, automated** — one `kubectl apply -f` per file in the order the
-table numbers them, the Certificate wait between the Services and the workload, and a summary of
-which files landed and which did not (`DEPLOY_DRY_RUN=1` runs it against
-`--dry-run=server`). The block above is the manual route and is still the right one for a single
-file. Two differences from it are deliberate: the Certificate is applied *inside*
+**`make deploy` is the workload half of this sequence, automated** — one `kubectl apply -f` per
+file in the order the table numbers them, the Certificate wait between the Services and the
+workload, and a summary of which files landed and which did not (`DEPLOY_DRY_RUN=1` runs it
+against `--dry-run=server`). The block above is the manual route and is still the right one for a
+single file. Two differences from it are deliberate: the Certificate is applied *inside*
 `20-service.yaml`, so the wait that this table places before the Service is placed after it — the
 constraint that matters is Certificate-Ready-before-Deployment, and on a first install the wait
 cannot precede the object it waits for. And a file that fails does not stop the ones after it,
 because an operator needs to know which half landed; the target still exits non-zero.
 
-What `make deploy` will not do is migrate a `RoleBinding` whose `roleRef` has drifted. `roleRef`
-is immutable, so no apply can change it, and replacing the live object to force it would swap the
-running app's permissions for a green exit code. The target reports the conflict and leaves the
-decision to a person: `kubectl -n ade-sandbox replace --force -f deploy/plain-yaml/00-rbac.yaml`,
-or delete the binding and re-apply, once you have confirmed the ClusterRole it will point at
-exists.
+**`make deploy` does not apply `00-rbac.yaml` at all — not even its namespace-scoped ServiceAccount.**
+That file belongs to a different principal and a different target (§10.1), and the target probes
+for its cluster-scoped documents on every run: when they are absent it prints a WARNING naming
+them and `make deploy-rbac`, every time, until they exist. The workload exit code stays about the
+workload. `make deploy-rbac` is the RBAC half: one apply of the whole file, non-zero on failure,
+run as the operator. `DEPLOY_RBAC_REQUIRED=1` (a context that holds cluster-admin) turns the
+warning into a failure instead.
+
+What `make deploy-rbac` will not do is migrate a `RoleBinding` whose `roleRef` has drifted — no
+target will, because `roleRef` is immutable and replacing the live object to force it would swap
+the running app's permissions for a green exit code. When the apply fails on `field is immutable`
+that is the drift, and the decision is a person's: `kubectl -n ade-sandbox replace --force -f
+deploy/plain-yaml/00-rbac.yaml`, or delete the binding and re-apply, once you have confirmed the
+ClusterRole it will point at exists.
+
+### 10.1 Who runs what, with which identity
+
+The deploy has **two halves and two principals**, and no single identity on this cluster can do
+both. The split is not a workaround for a broken target — it is the operating model, written down
+so the exit codes mean what they say (F135):
+
+| Half | Files | Target | Identity | Exit code means |
+|---|---|---|---|---|
+| Workload | `10-config`, `20-service`, `30-deployment`, `40-monitoring`, `50-store` | `make deploy` | the deploy identity — on this box `system:serviceaccount:ade-sandbox:cmux-dev`, namespace-scoped | `0` = the workload converged; non-zero = it did not (including the Certificate wait, which stops the sequence) |
+| RBAC | `00-rbac.yaml` (SA + three ClusterRoles + two ClusterRoleBindings + the RoleBinding) | `make deploy-rbac` | the cluster-admin operator | `0` = the file applied; non-zero = it did not, and kubectl's output names the object |
+
+Why the split exists, measured rather than assumed: the build host's identity is rejected with
+`"attempting to grant RBAC permissions not currently held"` on every ClusterRole in the file
+(`kubectl apply --dry-run=server -f deploy/plain-yaml/00-rbac.yaml`, 2026-12-27), the
+`clusterrolebindings … not found` errors that follow are a *cascade* of that rejection, and the
+`RoleBinding cmux-manager-web` additionally cannot be migrated by apply at all because its live
+`roleRef` points at `Role/cmux-manager-web` while the manifest points at
+`ClusterRole/cmux-manager-web-namespaced` — which does not exist in the cluster. An operator
+with cluster-admin set these roles up; this environment deliberately does not.
+
+So: a script or CI gate runs `make deploy` and relies on `0` meaning *workload converged*. The RBAC
+gap is reported on every run — a WARNING block listing the absent cluster-scoped documents — and
+never silently absorbed, but it does not flip the exit code, because the exit code is about the
+workload. A context that does hold cluster-admin can make it a failure with
+`DEPLOY_RBAC_REQUIRED=1`.
+
+### 10.2 The RBAC step, and the drift inside the file
+
+`00-rbac.yaml` is one file on purpose: `scripts/render-manifests.py` maps one template to one
+plain-yaml file by basename, and all three kustomizations list files by name, so splitting the
+cluster-scoped documents into their own file would force an edit to every kustomization into the
+blast radius. The cost is that the file mixes principals' work: its ServiceAccount and RoleBinding
+are namespace-scoped, its three ClusterRoles and two ClusterRoleBindings are not. `make
+deploy-rbac` applies the whole file in one `kubectl apply` — a partial file would leave a
+half-changed principal set behind — so on a drifted cluster it fails on the parts it cannot
+change and names them. That failure is the honest output for a namespace-scoped identity, and for
+the operator it is the migration decision of §10's tail, not a bug to chase.
 
 ---
 
@@ -2050,7 +2098,9 @@ git add -A && git commit -m "roll: pin <digest>"
 
 # 3. Grade, deploy, verify — the same inputs to render-check.
 make render-check CMXW_IMAGE=$IMG CMXW_IMAGE_DIGEST=$DIGEST
-make deploy        # one file at a time in §10's order; DEPLOY_DRY_RUN=1 to see it first
+make deploy        # the WORKLOAD half only, one file at a time in §10's order; exit 0 = workload
+                   # converged. 00-rbac.yaml is the operator's step (§10.1): `make deploy-rbac`,
+                   # as cluster-admin. DEPLOY_DRY_RUN=1 to see it first.
 make verify        # the running binary's build_info against the rendered manifest
 ```
 
@@ -2077,12 +2127,16 @@ roll done by hand without re-rendering leaves the *manifest* on the old digest w
 Three things this runbook does not promise, each of which cost a step in the 2026-12-26 roll and
 is recorded in [FOLLOW-UPS](FOLLOW-UPS.md) as F127–F129:
 
-- **`make deploy` applies one file at a time, in §10's order**, and reports which landed. It does
-  not silently migrate a `RoleBinding` whose `roleRef` has drifted — `roleRef` is immutable, so
-  no apply can, and the target names the conflict instead. Its cluster-scoped half
-  (`00-rbac.yaml`: three ClusterRoles, two ClusterRoleBindings) needs credentials that may grant
-  them; with a namespace-scoped identity it reports that file failed and exits non-zero while the
-  other five apply.
+- **`make deploy` applies the workload half, one file at a time, in §10's order**, and reports
+  which landed; its exit code means *workload converged*, nothing more. It does **not** apply
+  `00-rbac.yaml` — the cluster-scoped RBAC (`00-rbac.yaml`: three ClusterRoles, two
+  ClusterRoleBindings) is the operator's step, `make deploy-rbac`, run as cluster-admin (§10.1);
+  on a namespace-scoped identity the API rejects every ClusterRole with "attempting to grant RBAC
+  permissions not currently held", so an always-included apply could only ever report a failure
+  that was never this identity's to fix. `make deploy` still reports the gap: it probes for the
+  cluster-scoped documents and prints a WARNING naming them on every run until they exist
+  (F135). Nothing silently migrates a `RoleBinding` whose `roleRef` has drifted — `roleRef` is
+  immutable, so no apply can, and the migration is a person's decision (§10.2).
 - **`make verify` accepts a `git describe` suffix.** A dogfood roll's binary reports
   `v0.1.6-158-gd5f3f91` while the manifest says `v0.1.6`, and that is a pass — the rule is that
   `vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`. A release must match exactly,
