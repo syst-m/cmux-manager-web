@@ -101,11 +101,29 @@ func newWSFixture(t *testing.T, objects ...runtime.Object) *wsFixture {
 
 func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects ...runtime.Object) *wsFixture {
 	t.Helper()
+	return newWSFixtureWithNamespaces(t, script, role, nil, objects...)
+}
 
+// newWSFixtureWithNamespaces is newWSFixtureWith with the kube client's watched set widened: every
+// entry in `namespaces` is watched beside the managed one, so a test can put pods in more than one
+// namespace — the shape F1's scope test needs (a member granted one namespace, a pod in another).
+//
+// The fixture's subject carries the whole watched set as its grant set, Namespaces included. For an
+// admin that field is inert (sessionScope returns nil before reading it — admins are unscoped by
+// construction); for a member it models the member granted every namespace the manager watches, so
+// the existing member fixtures keep reaching their pods once the scope check exists. The scoped
+// legs of the F1 tests build their own subject instead of using this one.
+func newWSFixtureWithNamespaces(
+	t *testing.T, script wsExecScript, role auth.Role, namespaces []string, objects ...runtime.Object,
+) *wsFixture {
+	t.Helper()
+
+	watched := append([]string{kube.DefaultNamespace}, namespaces...)
 	exec := newFakeExecutor(script)
 	cs := fake.NewSimpleClientset(objects...)
 	client, err := kube.NewWithExecutor(
-		kube.Config{Namespace: kube.DefaultNamespace, API: "https://kube.test:6443"}, cs, exec.executor())
+		kube.Config{Namespace: kube.DefaultNamespace, Namespaces: namespaces, API: "https://kube.test:6443"},
+		cs, exec.executor())
 	if err != nil {
 		t.Fatalf("kube.NewWithExecutor: %v", err)
 	}
@@ -143,12 +161,15 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 	// whatever is still open, and wait for the pumps to unwind so the next test starts from an
 	// empty registry.
 	fixture := &wsFixture{
-		router:  router,
-		store:   memStore,
-		client:  cs,
-		token:   raw,
-		subject: auth.Subject{ID: "tok_test", Username: "tester", Role: role, Credential: auth.KindToken},
-		exec:    exec,
+		router: router,
+		store:  memStore,
+		client: cs,
+		token:  raw,
+		subject: auth.Subject{
+			ID: "tok_test", Username: "tester", Role: role, Credential: auth.KindToken,
+			Namespaces: slices.Clone(watched),
+		},
+		exec: exec,
 	}
 	t.Cleanup(func() {
 		fixture.releaseScript()
@@ -1053,6 +1074,187 @@ func TestWSLogsUnknownSessionIsNotFound(t *testing.T) {
 	rec = doRequest(fixture.router, http.MethodGet, "/api/v1/ws/logs?session=sess-absent", fixture.token)
 	if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "not_found") {
 		t.Errorf("GET /ws/logs?session=sess-absent = %d %s, want 404 not_found", rec.Code, truncate(rec.Body.String()))
+	}
+}
+
+// ——— F1: the namespace-scope ruling on the §13 sockets ———
+
+// wsPodNS is wsPod in a namespace the test names: the shape a multi-tenant cache holds — the same
+// machine's name living in two namespaces, or two machines in two namespaces, is what the scope
+// ruling has to tell apart by grant set rather than by name.
+func wsPodNS(name, namespace string) *corev1.Pod {
+	pod := wsPod(name)
+	pod.Namespace = namespace
+	return pod
+}
+
+// wsServe dials-style but answers with the handshake's status instead of a socket: F1's refusal
+// happens before the upgrade, so the assertion is an HTTP status on a dial that never became a
+// WebSocket, and wsDial's t.Fatalf on a non-101 would eat the very response being checked.
+func wsServe(t *testing.T, subject *auth.Subject, handler http.HandlerFunc) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if subject != nil {
+			req = auth.ContextWithSubject(req, *subject)
+		}
+		handler(w, req)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// wsHandshakeStatus dials path and returns the response status without failing on it: 101 when the
+// socket upgraded, the refusal status (404 under F1's fix) when it did not.
+func wsHandshakeStatus(t *testing.T, serverURL, path string) (int, *websocket.Conn) {
+	t.Helper()
+	conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(serverURL, "http")+path, nil)
+	if conn != nil {
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	if resp == nil {
+		if err != nil {
+			t.Fatalf("dial %s: %v", path, err)
+		}
+		return http.StatusSwitchingProtocols, conn
+	}
+	return resp.StatusCode, conn
+}
+
+// TestWSExecScopeRuling is F1 on /ws/exec: a member whose grant set names one namespace cannot
+// reach a pod in another. The refusal is a 404 *before the upgrade* — the same answer an unknown
+// session gets, never a 403 (sessionPod's enumeration-oracle rule) and never an accepted socket —
+// and the two legitimate paths must survive the check: a member dialing inside its grant set
+// upgrades, and an admin, whom sessionScope leaves nil, is unscoped and reaches any namespace.
+//
+// This test fails on the unfixed tree at the first leg: resolvePod reads the informer cache
+// regardless of namespace, so the cross-namespace dial upgrades (101) and hands the caller a root
+// shell in another tenant's machine.
+func TestWSExecScopeRuling(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWithNamespaces(t, wsExecScript{hold: hold}, auth.RoleMember,
+		[]string{"team-a", "team-b"},
+		wsPodNS("machine-a", "team-a"), wsPodNS("machine-b", "team-b"))
+
+	// The member the finding describes: granted team-a, dialing at team-b's machine.
+	scoped := auth.Subject{
+		ID: "tok_scoped", Username: "scoped", Role: auth.RoleMember,
+		Credential: auth.KindToken, Namespaces: []string{"team-a"},
+	}
+	server := wsServe(t, &scoped, fixture.router.handleWSExec)
+
+	t.Run("cross-namespace is a pre-upgrade 404", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/exec?session=machine-b")
+		if conn != nil {
+			t.Fatalf("the cross-namespace dial upgraded (101) — resolvePod read the cache without the scope check")
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET /ws/exec?session=machine-b = %d, want 404 (sessionPod's by-id ruling on the socket path)", status)
+		}
+	})
+
+	t.Run("inside the grant set upgrades", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/exec?session=machine-a")
+		if status != http.StatusSwitchingProtocols || conn == nil {
+			t.Fatalf("the in-scope dial answered %d, want 101 — the fix must not lock members out", status)
+		}
+		var attached dto.WsExecFrame
+		wsReadJSON(t, conn, &attached)
+		if attached.Type != "exec" || !strings.HasPrefix(attached.Pid, "ts_") {
+			t.Errorf("first frame = %+v, want an exec frame with a ts_ pid", attached)
+		}
+	})
+
+	// The admin leg: sessionScope returns nil for an admin, so the grant set is never consulted and
+	// team-b's machine is reachable — admins pass every namespace, exactly as the REST spine lets them.
+	t.Run("admin is unscoped", func(t *testing.T) {
+		adminServer := wsServe(t, &fixture.subject, fixture.router.handleWSExec)
+		status, conn := wsHandshakeStatus(t, adminServer, "/api/v1/ws/exec?session=machine-b")
+		if status != http.StatusSwitchingProtocols || conn == nil {
+			t.Fatalf("the admin dial answered %d, want 101 — sessionScope must return nil for an admin", status)
+		}
+		var attached dto.WsExecFrame
+		wsReadJSON(t, conn, &attached)
+		if attached.Type != "exec" {
+			t.Errorf("first frame = %+v, want an exec frame", attached)
+		}
+	})
+}
+
+// TestWSLogsScopeRuling is F1 on /ws/logs, same shape: the read-only member's grant set is the
+// whole ruling, the refusal is a pre-upgrade 404, and neither the in-scope member nor the admin
+// loses its stream.
+func TestWSLogsScopeRuling(t *testing.T) {
+	fixture := newWSFixtureWithNamespaces(t, wsExecScript{}, auth.RoleMember,
+		[]string{"team-a", "team-b"},
+		wsPodNS("machine-a", "team-a"), wsPodNS("machine-b", "team-b"))
+
+	scoped := auth.Subject{
+		ID: "tok_scoped_logs", Username: "scoped", Role: auth.RoleReadOnly,
+		Credential: auth.KindToken, Namespaces: []string{"team-a"},
+	}
+	server := wsServe(t, &scoped, fixture.router.handleWSLogs)
+
+	t.Run("cross-namespace is a pre-upgrade 404", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/logs?session=machine-b")
+		if conn != nil {
+			t.Fatalf("the cross-namespace dial upgraded (101) — any caller could read any pod's logs")
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET /ws/logs?session=machine-b = %d, want 404", status)
+		}
+	})
+
+	t.Run("inside the grant set streams", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/logs?session=machine-a")
+		if status != http.StatusSwitchingProtocols || conn == nil {
+			t.Fatalf("the in-scope dial answered %d, want 101", status)
+		}
+		// The first frame is the batch (or, in the pathological case the stream was already over,
+		// the end) — either proves the protocol ran; what must not happen is a refusal.
+		_, body := wsRead(t, conn)
+		var envelope dto.WsFrame
+		if err := json.Unmarshal(body, &envelope); err != nil || envelope.V != wsProtocolVersion {
+			t.Errorf("first frame = %q, want a v=1 envelope", truncate(string(body)))
+		}
+	})
+
+	t.Run("admin is unscoped", func(t *testing.T) {
+		adminServer := wsServe(t, &fixture.subject, fixture.router.handleWSLogs)
+		status, conn := wsHandshakeStatus(t, adminServer, "/api/v1/ws/logs?session=machine-b")
+		if status != http.StatusSwitchingProtocols || conn == nil {
+			t.Fatalf("the admin dial answered %d, want 101", status)
+		}
+	})
+}
+
+// ——— F6: the inbound frame bound ———
+
+// TestWSInboundFrameLimitClosesTheSocket pins wsMaxInboundFrame: one frame past the limit kills the
+// socket's read side, where without the limit the same frame would be allocated whole and handed to
+// stdinWrite — the only unbounded read path the app had (REST bodies are capped by maxRequestBytes).
+func TestWSInboundFrameLimitClosesTheSocket(t *testing.T) {
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-one"))
+
+	conn := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
+	var attached dto.WsExecFrame
+	wsReadJSON(t, conn, &attached) // the session is alive; the shell is parked at the hold gate
+
+	oversized := make([]byte, wsMaxInboundFrame+1)
+	if err := conn.WriteMessage(websocket.BinaryMessage, oversized); err != nil {
+		t.Fatalf("write the oversized frame: %v", err)
+	}
+	// The server refuses the frame and ends the socket: the next read must fail (a close frame or
+	// an EOF), not sit there. On the unfixed tree the frame is accepted as stdin and this read
+	// times out — the failure is the 5 s deadline, which is the point.
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	if _, _, err := conn.ReadMessage(); err == nil {
+		t.Fatal("the oversized frame was accepted — ReadLimit is not set on the upgraded connection")
 	}
 }
 
