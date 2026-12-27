@@ -539,3 +539,67 @@ next roll meets them:
   normalized. The v0.1.6 release digest is not lost: it stays in `docs/plan.md`'s v0.1.6
   row, here, and on the `v0.1.6` tag. Note that plan.md's v0.1.6 row still says
   `Makefile:103` pins that digest; the sentence is now stale and was left alone.
+
+### 10.2 The two-principal split — `wp-deploy-sa`, 2026-12-27 (F135)
+
+§10.1 recorded the fact that forced this change: the cluster-scoped half of `00-rbac.yaml` is
+absent, cannot be applied with the build host's credentials, and therefore `make deploy` exits
+non-zero on *every* roll — including a roll where the workload converged perfectly. That makes its
+exit code useless as a script or CI signal, which is not what a deploy gate should cost.
+
+The fix is a split, not a `|| true`. **One identity cannot do both halves of this deploy**, so
+the targets now say which half each one owns:
+
+- **`make deploy` — the workload half.** Applies the five workload files
+  (`10-config`, `20-service`, `30-deployment`, `40-monitoring`, `50-store`) one at a time in §10's
+  order, keeps the Certificate wait and the per-file summary, and its exit code now means exactly
+  one thing: **the workload converged**. Zero on convergence; non-zero on any workload failure,
+  including the Certificate wait. It skips `00-rbac.yaml` entirely — not even its
+  namespace-scoped ServiceAccount, because a partial file would leave a half-changed principal set
+  behind — and instead *probes* whether the cluster-scoped documents exist and prints a WARNING
+  naming them and `make deploy-rbac` on **every** run until they do. The warning does not change
+  the exit code: the gap stays loud by being printed, not by being folded into a number.
+  `DEPLOY_RBAC_REQUIRED=1` (a context that holds cluster-admin) turns the warning into a failure.
+- **`make deploy-rbac` — the RBAC half, the operator's step.** Applies `00-rbac.yaml` whole, in
+  one `kubectl apply`, and exits non-zero if it fails. Run as the cluster-admin operator, never
+  from this environment; `DEPLOY_DRY_RUN=1` still proves the identity, because a server-side
+  dry-run of a ClusterRole create is itself an authorization check.
+
+Re-verified on this cluster 2026-12-27, all against the live API:
+
+| run | result |
+|---|---|
+| `make deploy DEPLOY_DRY_RUN=1` | five files apply, the Certificate wait reports `condition met`, the WARNING block names the five absent cluster-scoped documents, exit **0** |
+| `make deploy DEPLOY_DRY_RUN=1 DEPLOY_RBAC_REQUIRED=1` | same, then `FAIL: DEPLOY_RBAC_REQUIRED=1 but the cluster-scoped RBAC documents are absent`, exit **1** |
+| `make deploy` with a deliberately broken extra manifest (`99-failproof.yaml`, malformed YAML, deleted after) | `FAIL: … did not apply (kubectl exit 1)`, exit **1** — the exit code fails when something genuinely fails |
+| `make deploy` (real, no dry-run) | five files, all `unchanged` except the auth Secret (`configured` rather than `unchanged` on every observed apply — F135's residual 2, a wart this change did not touch), exit **0**, pod untouched (`Running 0 restarts`, 6h53m of uptime) |
+| `make deploy-rbac DEPLOY_DRY_RUN=1` | the identity line prints `system:serviceaccount:ade-sandbox:cmux-dev`, every ClusterRole rejected with "attempting to grant RBAC permissions not currently held", the drifted `RoleBinding` named with `field is immutable`, exit **1** |
+
+The `clusterrolebindings … not found` cascade F128 residual 1 describes is reproduced verbatim in
+the `deploy-rbac` output above — it is a property of the file and the cluster, not of the target,
+and it now surfaces only in the target whose job is that file.
+
+Two robustness fixes inside the loop, both found while proving the exit code: the per-file branch
+now captures kubectl's status explicitly (`rc=0; if kubectl apply …; then rc=0; else rc=$?; fi`)
+and prints it in the FAIL line, so the named file and its code are both in the report; and the
+loop sets `shopt -s nullglob`, so an empty `deploy/plain-yaml/` fails loudly at the pre-check
+instead of handing the literal glob to kubectl as if it were a filename. The `99-failproof` proof
+above is what checks the first: the file is named, its exit code is named, and the target exits 1.
+
+What did not change: `make verify`, `make render-check`, `make lint` (all re-run green on this
+tree), `push-local`'s runbook order (it now prints the RBAC split on its closing line), and the
+per-file apply shape F128 bought — the files are still applied individually, in order, with the
+Certificate wait between them.
+
+**One pre-existing gate failure fixed along the way, and it is worth naming because it is F129
+trap 1 a second time.** The bbc497d roll (2026-12-27, digest `012dfa2d…`) moved
+`deploy/plain-yaml/30-deployment.yaml` past the `CMXW_IMAGE_DIGEST` default — `607007e3…`, the
+2026-12-26 roll's — without updating the default, so a bare `make render-check` re-rendered the
+Deployment back to the old image and `doc-copies-check` (via `make lint`) failed on
+`docs/deployment.md`'s §6.4 copy still carrying `607007e3…`. Both were red on `bbc497d` itself,
+before this branch touched anything. The fix: the default moves to the committed digest
+(`sha256:012dfa2d…`, prefix included — the template substitutes it into a comment as well, so
+the spelling is load-bearing), and the doc copy moves with it. The rule the Makefile already
+states — *the default is whatever makes a bare `make render` reproduce the committed manifests* —
+is the same rule; the roll simply did not execute it. A roll that moves the digest must move the
+default in the same commit.
