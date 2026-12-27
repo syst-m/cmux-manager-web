@@ -91,6 +91,21 @@ CREATE TABLE IF NOT EXISTS terminal_sessions (
     last_seen_at TIMESTAMPTZ
 );
 
+-- PostgresTerminalSessions.List lists a namespace's sessions: WHERE namespace = $1, run twice
+-- per request (COUNT(*) for the total, then the ORDER BY seq DESC page) — and the only keys
+-- this table had were id's and name's UNIQUE, so the filtered read was a sequential scan on a
+-- table that only grows. Same idempotent-statement shape as namespace_grants_sub_idx above: no
+-- schema_migrations row, the statement is the ledger entry.
+--
+-- Composite (namespace, seq), not plain (namespace): one namespace's session history accumulates
+-- for the life of the table, and the page query orders by seq DESC with LIMIT/OFFSET — a plain
+-- (namespace) index must gather every matching row and top-N sort it, while (namespace, seq)
+-- lets a backward index walk serve the page in order and skip the offset. The COUNT half wants
+-- no different shape: the equality column leads both indexes. One BIGINT of write-side width,
+-- paid once per session create. A single trailing sort column needs no DESC in the definition —
+-- Postgres walks a btree backward for the DESC ordering.
+CREATE INDEX IF NOT EXISTS terminal_sessions_namespace_seq_idx ON terminal_sessions (namespace, seq);
+
 CREATE TABLE IF NOT EXISTS leases (
     seq                 BIGSERIAL PRIMARY KEY,
     id                  TEXT NOT NULL UNIQUE,
@@ -154,6 +169,22 @@ CREATE TABLE IF NOT EXISTS config_revisions (
     target         TEXT NOT NULL DEFAULT '',
     changes        JSONB NOT NULL DEFAULT '[]'
 );
+
+-- The config-history view lists one target's revisions: ListRevisions runs WHERE target = $1
+-- twice per request (COUNT(*) for the total, then the ORDER BY seq DESC page) — and the table's
+-- only keys were seq's PRIMARY KEY and rev_id's UNIQUE, so both reads were sequential scans on
+-- a table that grows with every config write. Same idempotent-statement shape as
+-- namespace_grants_sub_idx above: no schema_migrations row, the statement is the ledger entry.
+--
+-- Composite (target, seq), for the same reason as terminal_sessions_namespace_seq_idx above —
+-- and where F132 chose plain (session_id) for the opposite reason: a session's rows are a
+-- machine's renewals and rotations, a handful, while one target's revision history accumulates
+-- for the life of the table and the OFFSET grows with it. A plain (target) index would gather
+-- every matching revision and sort; (target, seq) serves the page in order and skips the
+-- offset. The COUNT half wants no different shape: the equality column leads both indexes, and
+-- both are index-only for it. The write-side width is one BIGINT per revision, paid once per
+-- admin config write.
+CREATE INDEX IF NOT EXISTS config_revisions_target_seq_idx ON config_revisions (target, seq);
 
 -- The migration ledger. M7 records one baseline row; the //go:embed migrations/*.sql conversion
 -- gives this table its real job — one row per applied file, applied_at proving it landed.

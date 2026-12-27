@@ -4569,6 +4569,57 @@ Two residuals this entry does not close, deliberately:
    kind of permanent noise that trains an operator to ignore the summary, and it is not this
    entry's to fix. (Not the `last-applied-configuration` annotation churn WP25's first pass saw:
    those objects have been applied since, and only this Secret still reports `configured`.)
+### F136 — the audit list's three filter columns have no index either; the index audit that closed F132 stopped one table short
+
+The corrected index audit that ran after the original "six queries on `id`, two on `username`"
+retraction cleared `config_revisions.target` as the one genuine gap — but the audit walk stopped at
+`config_revisions` and never checked `audit_log`, the fastest-growing table in the schema.
+
+`PostgresAudit.List` runs `auditWhere` (`internal/store/postgres.go:415-424`), which binds
+`session = $N`, `action = $N` and `actor = $N` for the audit viewer's filters, plus a
+`CASE … "at"::timestamptz` window (`:425-430`). Every filtered request pays the bind twice — the
+`COUNT(*)` at `:370` and the page at `:381` — and the `audit_log` table (`internal/store/schema.go:141`)
+has no secondary index at all: `seq`'s PRIMARY KEY and `id`'s UNIQUE are its only keys, so every
+filtered read is a **sequential scan** on the table that grows with every logged request.
+
+Two of the three are indexable as-is; the third is not cheaply:
+
+- `session`, `action`, `actor` — plain btree equality indexes would serve them, but this is the
+  write-hottest table in the schema: every additional index is paid on **every** audit append, and
+  the unfiltered list (`ws.go`'s live tail, `AuditQuery{Limit: …}` with no filters) never touches
+  them and would keep planning off the PK's seq order regardless. That tradeoff is a judgment call
+  about which filters the deployed UI actually uses, and it was not made here — the entry stays
+  Open rather than shipping three indexes on faith.
+- The `"at"` window is **not** indexable in this shape: `"at"::timestamptz` is not IMMUTABLE
+  (the cast resolves against the session TimeZone), so no plain or expression btree can serve it,
+  and F7's CASE guard deliberately evaluates the regex per row. A fix here is a column change
+  (store timestamptz properly), which is the `//go:embed migrations/*.sql` conversion's first
+  customer, not this file's.
+
+The memory driver's `matchAudit` has the same O(n) shape as `MemoryLeases.ListBySession` behind
+F132 — deliberately unfixed there for the same reason (in-process slice, Minor cost, no index
+structure to add without redesigning the driver).
+
+For the record, what the same audit **did** fix on branch `wp-store-indexes`, where the corrected
+analysis had one error of its own: it cleared "namespace" because `namespace_grants` carries
+`UNIQUE (namespace, sub)` — a different table. The namespace filter that actually runs per request
+is `PostgresTerminalSessions.List`'s `WHERE namespace = $1` (`internal/store/postgres.go:879`)
+against a table whose only keys are `id` and `name` UNIQUE. Both `config_revisions.target`
+(`postgres.go:488`) and `terminal_sessions.namespace` shipped composite `(col, seq)` indexes —
+composite rather than F132's plain `(col)` because a target's revision history and a namespace's
+session list accumulate for the life of the table, so the backward index walk beats gather-and-
+top-N-sort as the OFFSET grows — pinned at the const level by uncommented-DDL-line assertions
+(stronger than F132's `strings.Contains`, which passes on a commented-out line) and at the
+integration level by drop + re-apply + `pg_indexes` + EXPLAIN probes that skip without
+`$CMXW_TEST_DSN`.
+
+> **Pointed at by** the post-F132 index audit — this entry's own citing sites are
+> `postgres.go:417/420/423` and `schema.go:141`, quoted above. *Minor* today — the deployed
+> driver is memory and the audit table is small — but it is the same latent unbounded cost F132
+> filed, on the faster-growing table.
+
+**Status: Open** — the three equality indexes are a write-tradeoff judgment this branch did not
+make, and the `"at"` window needs a schema change, not an index.
 
 ---
 
