@@ -133,6 +133,20 @@ var wsLogsIdleAfter = 5 * time.Minute
 
 // ——— the socket ———
 
+// wsMaxInboundFrame is F6's bound on one inbound WebSocket frame, and the only unbounded read path
+// this app had: REST bodies are capped by maxRequestBytes (response.go), but ReadMessage allocates
+// the whole frame, so one member looping oversized frames would otherwise buffer them in the manager.
+//
+// The number is chosen from what a legitimate frame can be, not picked. §13.3's inbound frames are a
+// `resize` JSON envelope (a few dozen bytes) and terminal stdin — and xterm.js batches keystrokes
+// and pastes into small chunks, which is what ReadBufferSize's 4096 already assumes on the fast
+// path. 1 MiB is ~256× that, and it matches the two caps the codebase already rules a legitimate
+// wire payload by: maxRequestBytes (1 MiB, the REST body cap) and wsLogMaxLineBytes (1 MiB, the
+// largest single log line the app will carry). A client sending one frame larger than this is
+// either broken or attacking, and the limit makes gorilla fail the read — which ends that socket's
+// read side the way a dead peer does, without taking the exec session's stream with it.
+const wsMaxInboundFrame = 1 << 20 // 1 MiB, matching maxRequestBytes and wsLogMaxLineBytes
+
 // wsUpgrader is the one upgrade policy every §13 route shares.
 var wsUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
@@ -142,6 +156,19 @@ var wsUpgrader = websocket.Upgrader{
 	// visitor's cookie, and the strict one (reject every cross-origin) breaks a deployment whose SPA
 	// is served from a host that differs from the API's by a prefix.
 	CheckOrigin: wsSameOrigin,
+}
+
+// wsUpgrade is the upgrade every §13 handler performs: wsUpgrader's policy, then F6's frame bound
+// stamped on the connection it yields. The bound has to live on the conn — gorilla's Upgrader
+// carries no ReadLimit field — so it is set here, in one place, rather than at each of the three
+// call sites where a new route could forget it.
+func (r *Router) wsUpgrade(w http.ResponseWriter, req *http.Request) (*websocket.Conn, error) {
+	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadLimit(wsMaxInboundFrame)
+	return conn, nil
 }
 
 // wsSameOrigin accepts a request whose Origin host is the request's own host, and accepts a missing
@@ -317,6 +344,48 @@ func wsAcquireStream(subject, channel string, limit int) func() {
 	}
 }
 
+// wsSessionPod is the socket-side twin of sessions.go's sessionPod: it resolves the `session`
+// identifier the two pre-upgrade §13 handlers (/ws/exec, /ws/logs) address and answers the same
+// three branches sessionPod answers — 404 for an unknown name, the §1.3 envelope for anything the
+// resolver raises, and — F1, the branch that was simply missing here — 404 for a pod whose
+// namespace falls outside the caller's grant set. The last is the by-id enumeration-oracle ruling
+// (sessionPod's comment states the rule) applied to the query string instead of the path: a
+// member's "not yours" is a plain "no such session", never a denial that confirms the machine
+// exists in another tenant's namespace. It runs *before* the upgrade on purpose: once 101 is on
+// the wire there is no status code left to answer with, and the only remaining channels are a close
+// code (which live.ts branches on — 4401/4402/4403 have their own meanings) and the audit log.
+//
+// It is not sessionPod itself, and cannot be: sessionPod takes the identifier from pathParam(req,
+// "id"), the {id} of a REST route, while these handlers carry theirs in the `?session=` query, and
+// reusing it would mean either forging a path parameter or forking it anyway. sessionPod's
+// response writing *is* reusable shape — both handlers want the same pre-upgrade 404 body — so the
+// helper resolves, scopes, and writes the two misses; what it takes as a parameter is only where
+// the name came from.
+//
+// The scope it applies is r.sessionScope: nil for an admin or an anonymous (--auth off) caller,
+// who pass every namespace; a non-nil set for an authenticated member, whose grant set is the
+// whole ruling. Admins are unscoped by construction (sessionScope returns nil before reading
+// Namespaces), so this cannot lock the admin fleet out.
+func (r *Router) wsSessionPod(w http.ResponseWriter, req *http.Request, asked string) (*corev1.Pod, bool) {
+	pod, err := r.resolvePod(asked)
+	if err != nil {
+		if kube.IsNotFound(err) {
+			notFound(w, req, "session", asked)
+			return nil, false
+		}
+		WriteAuthError(w, req, err)
+		return nil, false
+	}
+	if scope := r.sessionScope(req); scope != nil && !scope[pod.Namespace] {
+		// The same 404, naming the same caller's own string, as the unknown-name branch above:
+		// one shape of answer for "absent" and "not yours", so the socket path is no oracle that
+		// distinguishes them.
+		notFound(w, req, "session", asked)
+		return nil, false
+	}
+	return pod, true
+}
+
 // ——— §13.3 /api/v1/ws/exec ———
 
 // handleWSExec is GET /api/v1/ws/exec (api.md §13.3, member): xterm.js over a socket bridged to the
@@ -351,19 +420,17 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	// The session is resolved before the upgrade so an unknown one is a 404 the client can read, not a
 	// socket that dies after accepting it. resolvePod reads either spelling the API accepts — the
 	// machine's name or the ordinal-0 pod its StatefulSet materialises (F109/F120) — so the socket a
-	// page dials at the name it was handed does not depend on which of the two the URL carries. The
-	// miss branch is unchanged and still names the caller's own `session`; the scope ruling stays
-	// where it was, in the hub, and is not added here.
-	pod, err := r.resolvePod(session)
-	if err != nil {
-		if kube.IsNotFound(err) {
-			notFound(w, req, "session", session)
-			return
-		}
-		WriteAuthError(w, req, err)
+	// page dials at the name it was handed does not depend on which of the two the URL carries. Both
+	// error branches name the caller's own `session`. F1 added the third branch this route was
+	// missing: wsSessionPod applies sessionScope here, so a pod in a namespace outside the caller's
+	// grant set is the same pre-upgrade 404 an unknown one gets. (The comment that used to stand
+	// here claimed the scope ruling lived "in the hub" — it never did: git log -S sessionScope is
+	// empty on this file and on exechub.go, and a member could dial any watched namespace's pod.)
+	pod, ok := r.wsSessionPod(w, req, session)
+	if !ok {
 		return
 	}
-	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	conn, err := r.wsUpgrade(w, req)
 	if err != nil {
 		r.wsLog().Warn("ws/exec upgrade failed", slog.String("error", err.Error()))
 		return
@@ -614,19 +681,16 @@ func (r *Router) handleWSLogs(w http.ResponseWriter, req *http.Request) {
 		WriteErrorf(w, req, http.StatusBadRequest, "invalid_request", "ws/logs requires a session query parameter")
 		return
 	}
-	// As in /ws/exec: resolvePod reads either spelling the API accepts (F109/F120), and the miss is a
-	// pre-upgrade 404 naming the caller's own `session`. Everything below then reads the *pod*, so the
-	// stream and its re-reads cannot disagree about which machine the socket is watching.
-	pod, err := r.resolvePod(session)
-	if err != nil {
-		if kube.IsNotFound(err) {
-			notFound(w, req, "session", session)
-			return
-		}
-		WriteAuthError(w, req, err)
+	// As in /ws/exec: either spelling resolves (F109/F120), the miss is a pre-upgrade 404 naming the
+	// caller's own `session`, and F1 adds the scope ruling — a pod in a namespace outside the
+	// caller's grant set is the same 404, before the upgrade, exactly as sessionPod answers it by id.
+	// Everything below then reads the *pod*, so the stream and its re-reads cannot disagree about
+	// which machine the socket is watching.
+	pod, ok := r.wsSessionPod(w, req, session)
+	if !ok {
 		return
 	}
-	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	conn, err := r.wsUpgrade(w, req)
 	if err != nil {
 		r.wsLog().Warn("ws/logs upgrade failed", slog.String("error", err.Error()))
 		return
@@ -974,7 +1038,7 @@ func wsIntParam(query url.Values, name string, def int64) int64 {
 func (r *Router) handleWSLive(w http.ResponseWriter, req *http.Request) {
 	query := req.URL.Query()
 	resume := query.Get("resume")
-	conn, err := wsUpgrader.Upgrade(w, req, nil)
+	conn, err := r.wsUpgrade(w, req)
 	if err != nil {
 		r.wsLog().Warn("ws/live upgrade failed", slog.String("error", err.Error()))
 		return
