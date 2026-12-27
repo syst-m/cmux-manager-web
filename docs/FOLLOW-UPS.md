@@ -4623,6 +4623,163 @@ make, and the `"at"` window needs a schema change, not an index.
 
 ---
 
+### F137 — the exec and logs WebSockets had no namespace-scope check at all, while every REST session route did
+
+Filed by the 2026-12-27 security review and confirmed independently before the fix shipped.
+
+`sessionScope` appeared **zero** times in `internal/api/ws.go` and `internal/api/exechub.go`, and
+`git log -S sessionScope` on both files was empty: the check had never existed on either path. All
+seventeen REST session routes resolve through `sessionPod` (`internal/api/sessions.go:178`), which
+enforces the caller's grant set and answers 404 on a namespace outside it. The two WebSocket
+handlers called `resolvePod` — the *unscoped* half of the same helper — and went straight to the
+cluster.
+
+**The failure.** A member whose grant set was `{"team-a"}` dialling
+`GET /api/v1/ws/exec?session=<pod-name-in-team-b>` passed `RoleMember`'s role gate, resolved out of
+the informer cache regardless of namespace, and was attached to `pods/exec` with `tty=true`: a root
+shell in another tenant's machine. The same shape on `/ws/logs` (`RoleReadOnly`) let any
+authenticated caller read any watched namespace's logs.
+
+**Why the comment made it survivable.** `ws.go:355` read *"the scope ruling stays where it was, in
+the hub, and is not added here"* — a comment asserting a control that had never existed on either
+file. This is the register's recurring defect class (F111's postgres ordering pinned by nothing, the
+`COVERAGE.md` misroute, the commented-out `CREATE INDEX` passing a `strings.Contains` pin, F134's
+CI that never runs): prose that reads as a guarantee is not a guarantee, and here it was the reason
+the gap was not noticed. The comment is now replaced with one stating the control that exists and
+recording that the old one described a check that was never there.
+
+**The fix.** `wsSessionPod` is the socket-side twin of `sessionPod`: resolve, apply `sessionScope`,
+and answer the same three branches — 404 for an unknown name, the §1.3 envelope for a resolver
+error, and *the same 404* for a pod outside the grant set, so "absent" and "not yours" are one shape
+and the socket path is no enumeration oracle. It runs **before** the upgrade, because once 101 is on
+the wire there is no status code left to answer with and the only remaining channels are a close code
+(which `live.ts` branches on) and the audit log. It is not `sessionPod` itself and cannot be:
+`sessionPod` takes its identifier from `pathParam(req, "id")`, while these handlers carry theirs in
+`?session=`, and reuse would have meant forging a path parameter.
+
+Admins cannot be locked out — `sessionScope` returns nil for them before it reads Namespaces — and
+the test asserts it.
+
+**Status: Closed**, merged `149372f` (`wp-ws-scope`). Verified by mutation on the merged tree rather
+than on the report: neutralizing the scope branch (`false && !scope[...]`) fails both
+`TestWSExecScopeRuling` and `TestWSLogsScopeRuling` with `the cross-namespace dial upgraded (101)`,
+and the build stays green under the mutation, so the failure is a test result and not a broken build.
+
+---
+
+### F138 — the machine bundle's `image` was substituted into YAML as text, and a commented-out PoC hid the weaponized form
+
+Filed by the 2026-12-27 security review; the fix's own verification found something worse than the
+review's proof of concept.
+
+`handleSessionCreate` validated `name` against `dnsNameish`, `template` against `{cmux, orca}` and
+`namespace` against the caller's grant set, but checked `image` **only for being non-empty** — and
+`internal/kube/machine.go` substituted it as raw text into the template, which places it as an
+unquoted scalar. A member of `team-a` posting an image carrying a newline widened the scalar and
+`securityContext` became a sibling key of `image` inside the container. Nothing in `deploy/` sets a
+Pod Security Admission label on managed namespaces (see F140), so a privileged container plus a
+`hostPath` mount is node root and from there the cluster. `POST /api/v1/sessions/{id}` is
+`RoleMember`.
+
+**The finding that matters more than the fix.** The reviewer's verbatim payload is *accidentally*
+blocked on the unfixed tree: **both machine templates carry `__IMAGE__` in their header comment**, so
+the payload also injects there and mints a garbage leading document (`kind: ""`) that `applyDocument`
+rejects. A PoC failing closed reads as "not exploitable". The **laundered** variant — giving the
+comment copy a valid `apiVersion`/`kind`/`metadata.name`, keys `corev1.Container` ignores — applies
+cleanly and yields an attacker `Service/evil-svc` *plus* the machine's StatefulSet with
+`securityContext.privileged: true`. That laundered form is the test's primary case now. The
+`---` second-document form is fail-closed *by template position* (a mid-document `---` strands the
+template tail and fails the decode) — position luck, not a guarantee.
+
+**The fix removes the class rather than the instance.** `renderMachine` substitutes a fixed sentinel
+(`machine-image.invalid`, RFC 2606 — unresolvable, so a lost field-set fails closed by failing to
+pull rather than running something unintended) for `__IMAGE__`, and `applyDocument` sets the real
+image as a *field* on the typed `appsv1.StatefulSet`. The caller's value never becomes YAML text at
+any point. Boundary validation is added on top, not instead, because the other placeholders are
+still text-substituted and the seam needs its own contract: `ociImageRef` on the image, DNS-1123 on
+the namespace, `safeScalar` (`^[A-Za-z0-9._-]+$`) on every remaining text-substituted value in
+`validateMachine`.
+
+`__NAMESPACE__` needed the same treatment and got it — it was the one channel unvalidated for admins,
+whose grant set is nil-scoped. F110's required-image rule and the blank rejection are untouched, and
+the scalar gates run after the required-field and membership checks so the existing error ordering
+survives.
+
+**Status: Closed**, merged `e1b77ae` (`wp-provision-image`). Three mutations, each grep-confirmed:
+reverting the sentinel to `spec.Image` fails the render test; deleting the typed-assignment loop
+leaks `machine-image.invalid` onto the applied object; deleting the boundary check returns 201 on
+all three payloads.
+
+---
+
+### F139 — `/terminals` leaked the fleet index and let any member delete any member's terminal
+
+Two findings in one route, filed by the 2026-12-27 security review.
+
+**(a)** `GET /api/v1/terminals` computed `scope` and then never applied it to the rows when
+`?namespace=` was empty — `if scope != nil && nsParam != "" && !scope[nsParam]` guards only the
+explicit-parameter case, and `TerminalSessions().List` takes no owner or namespace filter, so the
+filter had to live in the handler. `handleSessions` already did exactly that filter; this route did
+not. A member granted `team-a` calling the route with no parameters received every `ts_` row in the
+cluster — machine name, namespace, **owner username**, tmux session name and socket. A fleet-wide
+inventory of who is running what across every tenant, from a `RoleMember` credential.
+
+**(b)** `terminalRow` checked `scope[row.Namespace]` and nothing else, so a member granted `team-a`
+could `GET` and `DELETE` another owner's row. DELETE runs `terminalKillCommand` — `tmux -L cmux-<owner>
+kill-session -t <name>` on the pod — then removes the row: the victim's shell and its 20,000-line
+scrollback die, and they are left with no row by which to name the session for a delete of their own.
+
+**The authorization model the review called contradictory is settled as both, layered.** The exec
+hub's per-user socket isolation (`-L cmux-<appuser>`) was the correct primitive and the REST path now
+agrees with it: the namespace grant set decides which namespaces a member may address at all,
+ownership decides which rows within them, and admins bind neither. A `ts_` row names a tmux server
+and DELETE execs against it, so the row's capability belongs to its owner alone. Both denials answer
+one 404 shape, so the enumeration-oracle ruling holds. `listTerminalsScoped` now intersects the
+grant set the way `handleSessions` does; `terminalRow` checks owner alongside namespace.
+
+**Status: Closed**, merged `e175ff3` (`wp-authz-lifecycle`). Independently re-verified on the branch:
+`if scope[row.Namespace]` → `if true` fails `TestTerminalsListMemberSeesOnlyGrantedNamespaces` with
+the leak named in the message, build green under the mutation. The agent's eight mutations killed
+seven; the eighth — removing `sub.Role != auth.RoleAdmin` from `terminalRow` — is **structurally
+unkillable**, because `sessionScope` returns nil for admins so the branch is never entered. The
+clause is retained as defense-in-depth and the entry says so rather than claiming a test for it.
+
+---
+
+### F140 — residue from the 2026-12-27 security review: four things the fixes did not close
+
+Filed while verifying the F137–F139 merges. None is a regression the fixes introduced; each is a
+boundary the sanctioned fix deliberately stopped at, recorded here so it is not mistaken for an
+oversight.
+
+1. **`/ws/live` projects pods unscoped — the same missing-scope shape as F137, a second instance.**
+   The live `sessions` and `drift` resources (`internal/api/ws.go`, the `wsLiveResource.items`
+   closures) call `ListPods()` with no scope, so a read-only member receives every watched
+   namespace's pod summaries where the REST list intersects the grant set. Info-level: no
+   data-plane access, but it is F137's defect one route over. Not fixed with the critical because the
+   closures take `(r, ctx)` and carry no request, so threading the caller's scope is a behaviour
+   change that deserves its own review rather than a bolt-on to a deployed critical.
+2. **F5's residual window.** `adopt` now arms the idle countdown, but a panic *inside* the
+   `ExecStream` dial — between `wsExecResolve`'s registration and `adopt` — still leaves a
+   registered session with no stream, no timer, and its §14 slot held. Closing it needs a reaper
+   change (deregister and release when `stream == nil`) plus a `sync.Once` guard on `close(s.ready)`,
+   since a reaper could fire during a multi-minute dial and race `adopt`'s close. That is reap
+   semantics beyond the finding's sanctioned fix.
+3. **No Pod Security Admission label on managed namespaces.** `EnsureNamespace` stamps no
+   `pod-security.kubernetes.io/enforce`, so F138's privileged-container escape had no second line of
+   defence behind it. Stamping one is a cluster policy decision for the cluster owner, not a code
+   decision, which is why it was filed rather than made.
+4. **Two accumulation and cost notes.** `listTerminalsScoped` pages the whole table in memory and
+   ignores `?cursor=`, identical to `handleSessions`' existing behaviour — correct for authz, expensive
+   at fleet scale. And `markTerminalSeen` plus the reaper leave `ts_` rows for *ended* sessions
+   forever, so a long-lived fleet accumulates rows of dead terminals in `/api/v1/terminals`; with
+   F139(a) fixed those are at least scoped per member, but the retention is a state-modeling product
+   question, not an authorization one.
+
+**Status: Open** — item 1 is a live leak of the same class as F137 and is the one to take next; items
+2–4 are deliberate boundaries, recorded rather than deferred silently.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
