@@ -151,19 +151,24 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 #   The `sha256:` prefix is kept because the golden was rendered with it. 30-deployment.yaml's
 #   template substitutes `__IMAGE_DIGEST__` into a *comment* as well as into the image ref, and
 #   render-manifests.py normalizes the ref (prefix stripped) but substitutes the comment slot
-#   raw. The roll passed the digest the way `make push-local` prints it — with the prefix — so
-#   the committed comment reads `sha256:607007e3…`, and a bare-hex default reproduces every line
+#   raw. The roll passes the digest the way `make push-local` prints it — with the prefix — so
+#   the committed comment reads `sha256:012dfa2d…`, and a bare-hex default reproduces every line
 #   except that one. The prefix is therefore not cosmetic here. (The wart underneath is the
 #   template's: a comment slot that renders a value means the golden depends on the *spelling*
 #   of an input. Fixing it means editing deploy/templates/**, which is a re-render-everything
 #   change and out of scope here — filed rather than forced.)
+#
+#   The value below is the 2026-12-27 roll's digest (bbc497d, `012dfa2d…`). The bbc497d roll
+#   moved the manifests past the previous default (`607007e3…`, the 2026-12-26 roll) without
+#   updating this line — the F129 trap 1 in its live form again — and a bare `make render-check`
+#   was red on the tree until `wp-deploy-sa` moved the default to match the committed manifests.
 #
 #   The v0.1.6 release digest is not lost by moving this: it stays where a release record
 #   belongs — docs/plan.md's v0.1.6 row, docs/deploy-log.md, and the `v0.1.6` tag. What this
 #   line is for is reproducing the golden files, and a pin that disagrees with the files it is
 #   supposed to reproduce is not a pin, it is a trap. Note docs/plan.md's v0.1.6 row still says
 #   `Makefile:103` pins this digest; that sentence is now stale and plan.md is not mine to edit.
-CMXW_IMAGE_DIGEST ?= sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80
+CMXW_IMAGE_DIGEST ?= sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's

@@ -590,3 +590,16 @@ What did not change: `make verify`, `make render-check`, `make lint` (all re-run
 tree), `push-local`'s runbook order (it now prints the RBAC split on its closing line), and the
 per-file apply shape F128 bought — the files are still applied individually, in order, with the
 Certificate wait between them.
+
+**One pre-existing gate failure fixed along the way, and it is worth naming because it is F129
+trap 1 a second time.** The bbc497d roll (2026-12-27, digest `012dfa2d…`) moved
+`deploy/plain-yaml/30-deployment.yaml` past the `CMXW_IMAGE_DIGEST` default — `607007e3…`, the
+2026-12-26 roll's — without updating the default, so a bare `make render-check` re-rendered the
+Deployment back to the old image and `doc-copies-check` (via `make lint`) failed on
+`docs/deployment.md`'s §6.4 copy still carrying `607007e3…`. Both were red on `bbc497d` itself,
+before this branch touched anything. The fix: the default moves to the committed digest
+(`sha256:012dfa2d…`, prefix included — the template substitutes it into a comment as well, so
+the spelling is load-bearing), and the doc copy moves with it. The rule the Makefile already
+states — *the default is whatever makes a bare `make render` reproduce the committed manifests* —
+is the same rule; the roll simply did not execute it. A roll that moves the digest must move the
+default in the same commit.
