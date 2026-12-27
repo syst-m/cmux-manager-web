@@ -639,3 +639,156 @@ tree. The previous roll left that red for four commits.
 documents are still absent from the cluster and still need `make deploy-rbac` under cluster-admin,
 which this environment's inherited `system:serviceaccount:ade-sandbox:cmux-dev` principal cannot
 supply — and the reason is sharper than "needs cluster-admin", recorded at F141.
+
+### 10.4 Detection instead of assertion — `wp-deploy-detect`, 2026-12-27 (F141, F142)
+
+§10.2's split works here, and it works by hardcoding. `00-rbac.yaml` was skipped by a filename
+comparison — `[ "$f" = "deploy/plain-yaml/00-rbac.yaml" ]` — and the target's own comment asserted
+that this identity can never apply it. Both are facts about *this cluster's credentials*, encoded as
+if they were facts about the target. On the operator's laptop, or on a context that genuinely holds
+cluster-admin, `make deploy` would still skip the file and still print "run `make deploy-rbac`".
+
+The ask that produced this section: *make deploy should detect and behave appropriately, like the
+kaniko build does.* `scripts/kaniko-build.sh` already solves the analogous problem — it detects its
+runtime and builds accordingly, and `.dockerignore` excludes cluster-side input because manifests are
+applied with kubectl and never baked into the image. The deploy target now does the same for
+itself.
+
+**The obvious detection primitive gives a confident wrong answer, and it is worth recording before
+anything else.** The natural way to ask "can this identity apply this?" is
+`kubectl auth can-i`. Measured on this cluster, 2026-12-27, as
+`system:serviceaccount:ade-sandbox:cmux-dev`:
+
+```console
+$ kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
+Warning: resource 'clusterroles' is not namespace scoped in group 'rbac.authorization.k8s.io'
+
+yes
+```
+
+`kubectl auth can-i --list` agrees: `clusterroles` and `clusterrolebindings` with
+`get list watch create update patch`. Object-level `create` really is allowed, so a `can-i`-based
+detection would conclude "this identity can apply the RBAC", proceed, and fail. The authoritative
+answer is a server dry-run of the actual document:
+
+```console
+$ kubectl apply --dry-run=server -f deploy/plain-yaml/00-rbac.yaml
+serviceaccount/cmux-manager-web unchanged (server dry run)
+Error from server (Forbidden): error when creating "deploy/plain-yaml/00-rbac.yaml": clusterroles.rbac.authorization.k8s.io "cmux-manager-web-namespaced" is forbidden: user "system:serviceaccount:ade-sandbox:cmux-dev" (groups=[...]) is attempting to grant RBAC permissions not currently held:
+{APIGroups:[""], Resources:["configmaps"], Verbs:["get" "list" "watch"]}
+{APIGroups:[""], Resources:["events"], Verbs:["get" "list" "watch"]}
+{APIGroups:[""], Resources:["persistentvolumeclaims"], Verbs:["get" "list" "watch"]}
+{APIGroups:[""], Resources:["pods"], Verbs:["get" "list" "watch" "delete"]}
+{APIGroups:[""], Resources:["pods/exec"], Verbs:["create"]}
+…
+```
+
+Same identity, two answers, one of them wrong. What rejects the document is the API's
+**privilege-escalation check on its contents** — a role may not grant permissions the caller does
+not itself hold — and `can-i` and `--list` both answer from object-level rules only, so neither can
+see it. A server dry-run *is* the real authorization decision, because it is the real
+authorization request. This is the repo's recurring "text-only guarantee" defect class wearing a
+new hat: the primitive everyone reaches for returns an authoritative-looking answer about a
+different question.
+
+**What was built.** The recipe's ~90 lines of inline shell moved to `scripts/deploy.sh`, graded by
+`scripts/test_deploy.sh` against a stub `kubectl` on PATH — `make deploy-test`, joined to the lint
+umbrella and `.PHONY` the way `shell-test:` and `scripts-test:` are. The move is not cosmetic: the
+detection has two directions, and this box's identity can never reach the "allowed" one against a
+real cluster, so a detection tested only against the live cluster is a detection whose other half
+has never executed. That is F78's "a check nobody runs", and F96's untested `go test ./...`, one
+package over.
+
+Inside the script, per document:
+
+| The dry-run says | Behaviour |
+|---|---|
+| success | apply it for real — a cluster-admin context gets the whole deploy, `00-rbac.yaml` included, from one target |
+| `Forbidden` / 403 | exclude it and print the API's own message, whose permission lines are what the operator has to change |
+| anything else | a real failure, exit non-zero |
+
+There is no skip list. The filename comparison is gone, and with it the assertion. A future manifest
+this identity cannot apply is excluded by the same rule rather than needing a second hardcoded
+case — which `test_deploy.sh` grades with a canary workload file, not just with the RBAC one. The
+dry-run is per *file* and not per object, deliberately: §10.2's whole-file rule stands (a partial
+`00-rbac.yaml` leaves a half-changed principal set behind), so the file is the unit of both
+detection and application, and what is per-document is the answer — kubectl's error names the
+object it refused, and that is what gets printed.
+
+`DEPLOY_RBAC_REQUIRED` was reconciled rather than deleted. Detection answers *capability*; the flag
+keeps the *policy* half, which is not the authorizer's to know — "this deploy is expected to leave
+the RBAC half converged". Set, an excluded document fails the run; unset, it is reported and the
+exit code stays about the workload (F135). F135's measured combination — the flag set under a
+namespace-scoped identity — still exits 1, and the suite grades that case by name so it cannot
+drift. The one behaviour that changes is stated in the script and the docs: under `DEPLOY_DRY_RUN=1`
+the post-state probe reports but does not grade, because nothing was written and grading the
+cluster's prior state would grade a claim the target never made.
+
+The drifted-`roleRef` rule (F128 residual 2) survives, and is graded: `field is immutable` is
+classified as a real failure and exits non-zero, so a cluster needing a human migration says so
+instead of quietly excluding itself out of the problem. No world in the suite reaches
+`kubectl replace`.
+
+Verified on this box and against the stub, 2026-12-27:
+
+| check | result |
+|---|---|
+| `DEPLOY_DRY_RUN=1 make deploy` (live cluster) | exit **0**; five workload files detected clean and applied (dry), `00-rbac.yaml` **excluded by detection** with the Forbidden message and its permission lines printed, the WARNING block and both notes intact — the same contract F135 bought, now decided by the API |
+| stub: detection says yes for every document | `00-rbac.yaml` applied **for real**, all seven fixture files, exit **0** |
+| stub: detection returns Forbidden for `00-rbac.yaml` | excluded, the other six applied, the API's `{APIGroups: … Verbs: …}` lines in the output, exit **0** |
+| stub: the same, with `DEPLOY_RBAC_REQUIRED=1` | exit **1**, `FAIL: DEPLOY_RBAC_REQUIRED=1 …` |
+| stub: detection fails with `field is immutable` | exit **1**, listed under `failed:` and **not** under `excluded:` |
+| stub: a canary workload file is denied | that file excluded, the other six including `00-rbac.yaml` applied, exit **0** |
+| stub: the real apply fails on a validation error | exit **1**, listed under `failed:`, no `ok:` line printed |
+| stub: `DEPLOY_DRY_RUN=1` | seven detections, **zero** real applies, exit **0** |
+| `bash scripts/test_deploy.sh` | 19 passed, 0 failed |
+| mutation: detection forced to "always allowed" (the `can-i` world) | 4 cases fail |
+| mutation: the `Forbidden` classification inverted | 5 cases fail |
+| mutation: every detection failure excluded | 1 case fails — the immutable-`roleRef` one, exactly the case that owns it |
+| mutation: the old filename skip reinstated | 6 cases fail, including "detection yes → RBAC applied" |
+| mutation: a `$1`-only stub (`DEPLOY_STUB_OVERRIDE`) | 10 cases fail, including the Certificate wait one — the harness cannot pass on a stub that answers nothing |
+
+`make deploy-rbac` is deliberately unchanged and not detection-driven: its job is to *be* the
+principal and fail loudly when the identity cannot, and a target that quietly excludes its own
+reason for existing would prove nothing.
+
+Two things this section's own verification turned up, both recorded because both are instances of a
+rule the repo already states and both cost a step to notice.
+
+**F129 trap 1, a third time, from a stale brief rather than a stale tree.** This branch's task note
+said to run `make render-check` with `CMXW_IMAGE_DIGEST=sha256:012dfa2d…` — the digest the previous
+roll pinned. `main` had moved to `85f5d84f…` in the meantime (§10.3), so passing the brief's value
+re-rendered `30-deployment.yaml` *backwards* and the target failed with `deploy/plain-yaml is stale
+or untracked`, leaving the manifest dirty and `doc-copies-check` red on the next `make lint` —
+because the doc's §6.4 copy still carried `85f5d84f…` while the working manifest had just been
+rewritten to `012dfa2d…`. The guard worked exactly as designed; the inputs were stale. `git checkout
+-- deploy/plain-yaml/30-deployment.yaml` restored it and both targets went green. The rule is
+§10.2's and §10.3's: **pass the values the committed tree carries, or none at all** — here the bare
+`make render-check` is the right invocation, and it is green.
+
+**The kubectl error must name the file the way an operator would type it.** The script's first pass
+passed an absolute `DEPLOY_DIR`, so the Forbidden line read `error when creating
+"/home/cmux/workspace/git/…/deploy/plain-yaml/00-rbac.yaml"` — greppable, but not a path anyone can
+copy into a re-apply, and not what §10 has always printed. The Makefile now passes
+`DEPLOY_DIR=deploy/plain-yaml`, so the line reads
+`error when creating "deploy/plain-yaml/00-rbac.yaml"` again. F128's first complaint about the piped
+form was that kubectl named `STDIN`; this is the same contract from the other side, and it is the
+kind of regression a summary line would not have shown.
+**One stale guarantee this change created, caught on review and pinned.** `push-local`'s closing
+hint ended *"a workload-only deploy exits 0; `00-rbac.yaml` is never applied here"*. That was true
+the day it was written and false the day detection landed: a context whose dry-run succeeds **does**
+get `00-rbac.yaml` applied for real, which is the whole point of the redesign and case 2 of the
+suite. It is the same defect class as a spec row claiming a scope ruling the hub never had, or a
+digest pin claiming to reproduce files it did not — a guarantee in prose that nothing enforces, and
+that the next reader trusts. Two more instances of the same framing went with it: `scripts/deploy.sh`'s
+header called itself "the WORKLOAD half", and §10's opening called `make deploy` "the workload half
+of this sequence". All three now state what is true: the workload half always applies, exit 0 means
+workload converged, and whether the RBAC file lands depends on what the authorizer says for the
+identity in use.
+
+The phrase is pinned by suite case 19 — a **text** gate, labelled as one, grading nothing about
+behaviour and claiming no more than that. Its first version was itself the "red on a clean tree"
+failure this suite exists to catch in others: it grepped `scripts/` for the phrase and matched its
+own assertion, so it failed on an unmutated tree. It now excludes the harness, with the reason
+written next to the exclusion, and it was verified by re-planting the claim in a copy of the tree —
+`18 passed, 1 failed`, the one failure being the pin.

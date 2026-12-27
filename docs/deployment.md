@@ -1996,8 +1996,8 @@ kubectl -n ade-sandbox get svc cmux-manager-web \
 kubectl apply -f deploy/plain-yaml/30-deployment.yaml
 ```
 
-**`make deploy` is the workload half of this sequence, automated** — one `kubectl apply -f` per
-file in the order the table numbers them, the Certificate wait between the Services and the
+**`make deploy` automates this sequence for whatever the identity in use may apply** — one
+`kubectl apply -f` per file in the order the table numbers them, the Certificate wait between the Services and the
 workload, and a summary of which files landed and which did not (`DEPLOY_DRY_RUN=1` runs it
 against `--dry-run=server`). The block above is the manual route and is still the right one for a
 single file. Two differences from it are deliberate: the Certificate is applied *inside*
@@ -2006,13 +2006,55 @@ constraint that matters is Certificate-Ready-before-Deployment, and on a first i
 cannot precede the object it waits for. And a file that fails does not stop the ones after it,
 because an operator needs to know which half landed; the target still exits non-zero.
 
-**`make deploy` does not apply `00-rbac.yaml` at all — not even its namespace-scoped ServiceAccount.**
-That file belongs to a different principal and a different target (§10.1), and the target probes
-for its cluster-scoped documents on every run: when they are absent it prints a WARNING naming
-them and `make deploy-rbac`, every time, until they exist. The workload exit code stays about the
-workload. `make deploy-rbac` is the RBAC half: one apply of the whole file, non-zero on failure,
-run as the operator. `DEPLOY_RBAC_REQUIRED=1` (a context that holds cluster-admin) turns the
-warning into a failure instead.
+**`make deploy` decides per document what it can do, and says so with the API's own words.**
+The logic is `scripts/deploy.sh`, graded by `make deploy-test` (`scripts/test_deploy.sh`, F142).
+Before applying anything it dry-runs the document against the server, and the answer decides:
+
+| The dry-run says | `make deploy` does |
+|---|---|
+| it would succeed | **applies the document for real** — including `00-rbac.yaml`, on a context whose credentials may grant it |
+| `Forbidden` / 403 | **excludes it** and prints the API's own message, whose `{APIGroups: … Resources: … Verbs: …}` lines name the permissions the document grants that this caller does not hold. The exit code is unaffected: the exit code is about the workload |
+| anything else — a validation error, `field is immutable`, a dangling `roleRef` | **fails the run.** Not a principal mismatch, so not laundered into an exclusion |
+
+There is no skip list and no filename comparison anywhere in the target: any manifest this identity
+cannot apply is handled by the same rule, so a future one needs no second hardcoded case. The
+dry-run is per *file*, deliberately not per object, because of §10.2's whole-file rule — what is
+per-document is the answer, and kubectl's own error names the object it refused.
+
+**The detection is a dry-run and not `kubectl auth can-i`, which is a measured finding rather than
+a style choice.** On this cluster, 2026-12-27, as `system:serviceaccount:ade-sandbox:cmux-dev`:
+
+```bash
+$ kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
+yes                                        # <- object-level: TRUE, and it misleads
+$ kubectl apply --dry-run=server -f deploy/plain-yaml/00-rbac.yaml
+Error from server (Forbidden): … is attempting to grant RBAC permissions not currently held:
+{APIGroups:[""], Resources:["configmaps"], Verbs:["get" "list" "watch"]}
+…
+```
+
+Object-level `create` really is allowed. What rejects the document is the API's
+**privilege-escalation check on its contents** — a role may not grant permissions the caller does
+not itself hold — and `can-i` answers from object-level rules only (F141). A `can-i`-based detection
+would conclude "this identity can apply the RBAC", proceed, and fail. A server dry-run is the
+real authorization decision, so it is the only honest test; `scripts/test_deploy.sh` grades both
+directions so the next person who reaches for `can-i` meets a red test instead.
+
+After the loop the target still probes for the cluster-scoped documents and prints a WARNING
+naming them on every run until they exist — a report of the post-state, not the detection. The
+workload exit code stays about the workload. `make deploy-rbac` is unchanged and remains the
+operator's route for the RBAC half: one apply of the whole file, non-zero on failure, run as the
+operator. It is not detection-driven on purpose — its job is to *be* the principal, and a target
+that quietly excludes its own reason for existing would prove nothing.
+
+`DEPLOY_RBAC_REQUIRED=1` keeps its meaning, narrowed to the half only a person can decide: detection
+answers *capability*, the flag states *policy* — "this deploy is expected to leave the RBAC half
+converged". With it set, a document the authorizer excluded fails the run; on a context that can
+apply it the flag is a no-op, because there is nothing to exclude. The combination F135 measured —
+the flag set under a namespace-scoped identity — still exits 1, and the suite grades that case by
+name. The one change: under `DEPLOY_DRY_RUN=1` the post-state probe is reported but not graded,
+because nothing was written and grading the cluster's prior state would grade a claim the target
+never made.
 
 What `make deploy-rbac` will not do is migrate a `RoleBinding` whose `roleRef` has drifted — no
 target will, because `roleRef` is immutable and replacing the live object to force it would swap
@@ -2023,16 +2065,17 @@ ClusterRole it will point at exists.
 
 ### 10.1 Who runs what, with which identity
 
-The deploy has **two halves and two principals**, and no single identity on this cluster can do
-both. The split is not a workaround for a broken target — it is the operating model, written down
-so the exit codes mean what they say (F135):
+On **this** cluster the deploy has two halves and two principals, and no single identity here can
+do both (F135). The split is a measurement about this cluster's credentials — `wp-deploy-sa` turned
+it into a target, and `wp-deploy-detect` (F142) turned the assertion into a question the cluster
+answers, so the target no longer *encodes* the split, it *observes* it:
 
-| Half | Files | Target | Identity | Exit code means |
+| Half | Files | Who applies them | Identity | Exit code means |
 |---|---|---|---|---|
-| Workload | `10-config`, `20-service`, `30-deployment`, `40-monitoring`, `50-store` | `make deploy` | the deploy identity — on this box `system:serviceaccount:ade-sandbox:cmux-dev`, namespace-scoped | `0` = the workload converged; non-zero = it did not (including the Certificate wait, which stops the sequence) |
-| RBAC | `00-rbac.yaml` (SA + three ClusterRoles + two ClusterRoleBindings + the RoleBinding) | `make deploy-rbac` | the cluster-admin operator | `0` = the file applied; non-zero = it did not, and kubectl's output names the object |
+| Workload | `10-config`, `20-service`, `30-deployment`, `40-monitoring`, `50-store` | `make deploy`, always | the deploy identity — on this box `system:serviceaccount:ade-sandbox:cmux-dev`, namespace-scoped | `0` = the workload converged; non-zero = it did not (including the Certificate wait, which stops the sequence) |
+| RBAC | `00-rbac.yaml` (SA + three ClusterRoles + two ClusterRoleBindings + the RoleBinding) | `make deploy` **when the dry-run says the authorizer allows it**; otherwise excluded and reported, with `make deploy-rbac` as the operator's route | whichever identity is in the kubeconfig | unchanged — the workload's |
 
-Why the split exists, measured rather than assumed: the build host's identity is rejected with
+Why the split exists here, measured rather than assumed: the build host's identity is rejected with
 `"attempting to grant RBAC permissions not currently held"` on every ClusterRole in the file
 (`kubectl apply --dry-run=server -f deploy/plain-yaml/00-rbac.yaml`, 2026-12-27), the
 `clusterrolebindings … not found` errors that follow are a *cascade* of that rejection, and the
@@ -2041,11 +2084,11 @@ Why the split exists, measured rather than assumed: the build host's identity is
 `ClusterRole/cmux-manager-web-namespaced` — which does not exist in the cluster. An operator
 with cluster-admin set these roles up; this environment deliberately does not.
 
-So: a script or CI gate runs `make deploy` and relies on `0` meaning *workload converged*. The RBAC
-gap is reported on every run — a WARNING block listing the absent cluster-scoped documents — and
-never silently absorbed, but it does not flip the exit code, because the exit code is about the
-workload. A context that does hold cluster-admin can make it a failure with
-`DEPLOY_RBAC_REQUIRED=1`.
+So: a script or CI gate runs `make deploy` and relies on `0` meaning *workload converged*, in
+either world. The RBAC gap is reported on every run — a WARNING block listing the absent
+cluster-scoped documents, plus the excluded file's own Forbidden message — and never silently
+absorbed, but it does not flip the exit code, because the exit code is about the workload.
+`DEPLOY_RBAC_REQUIRED=1` makes an excluded document a failure.
 
 ### 10.2 The RBAC step, and the drift inside the file
 
@@ -2053,11 +2096,24 @@ workload. A context that does hold cluster-admin can make it a failure with
 plain-yaml file by basename, and all three kustomizations list files by name, so splitting the
 cluster-scoped documents into their own file would force an edit to every kustomization into the
 blast radius. The cost is that the file mixes principals' work: its ServiceAccount and RoleBinding
-are namespace-scoped, its three ClusterRoles and two ClusterRoleBindings are not. `make
-deploy-rbac` applies the whole file in one `kubectl apply` — a partial file would leave a
-half-changed principal set behind — so on a drifted cluster it fails on the parts it cannot
-change and names them. That failure is the honest output for a namespace-scoped identity, and for
-the operator it is the migration decision of §10's tail, not a bug to chase.
+are namespace-scoped, its three ClusterRoles and two ClusterRoleBindings are not. Both targets that
+touch it — `make deploy` and `make deploy-rbac` — apply the whole file in one `kubectl apply`, and
+neither will apply a subset: a partial file would leave a half-changed principal set behind, which
+is worse than either half.
+
+That rule is also why `make deploy`'s detection is per file rather than per object. It dry-runs the
+file as a unit, so it can only ever say "this identity may or may not apply `00-rbac.yaml`", never
+"apply the ServiceAccount and skip the ClusterRoles". What *is* per-document is the answer: when
+the dry-run is refused, kubectl's own error names the object that tripped the authorizer, and that
+is what gets printed — which is how an operator learns that it was
+`clusterroles "cmux-manager-web-namespaced"` and not, say, the ServiceAccount.
+
+On a drifted cluster `make deploy-rbac` fails on the parts it cannot change and names them. That
+failure is the honest output for a namespace-scoped identity, and for the operator it is the
+migration decision of §10's tail, not a bug to chase. `make deploy` classifies the same failure
+(`field is immutable`) as a **real failure and exits non-zero** rather than as an excluded
+document — an immutable `roleRef` is not a permission question, and no apply can migrate one, so
+silently excluding it would hide a cluster that needs a person (F128 residual 2, F142).
 
 ---
 
@@ -2098,9 +2154,10 @@ git add -A && git commit -m "roll: pin <digest>"
 
 # 3. Grade, deploy, verify — the same inputs to render-check.
 make render-check CMXW_IMAGE=$IMG CMXW_IMAGE_DIGEST=$DIGEST
-make deploy        # the WORKLOAD half only, one file at a time in §10's order; exit 0 = workload
-                   # converged. 00-rbac.yaml is the operator's step (§10.1): `make deploy-rbac`,
-                   # as cluster-admin. DEPLOY_DRY_RUN=1 to see it first.
+make deploy        # every manifest it is allowed to apply, one file at a time in §10's order;
+                   # exit 0 = workload converged. Each document is dry-run first and the answer
+                   # decides: applied, excluded (reported with the API's own message), or failed
+                   # (§10). DEPLOY_DRY_RUN=1 to see it without writing anything.
 make verify        # the running binary's build_info against the rendered manifest
 ```
 
@@ -2127,16 +2184,20 @@ roll done by hand without re-rendering leaves the *manifest* on the old digest w
 Three things this runbook does not promise, each of which cost a step in the 2026-12-26 roll and
 is recorded in [FOLLOW-UPS](FOLLOW-UPS.md) as F127–F129:
 
-- **`make deploy` applies the workload half, one file at a time, in §10's order**, and reports
-  which landed; its exit code means *workload converged*, nothing more. It does **not** apply
-  `00-rbac.yaml` — the cluster-scoped RBAC (`00-rbac.yaml`: three ClusterRoles, two
-  ClusterRoleBindings) is the operator's step, `make deploy-rbac`, run as cluster-admin (§10.1);
-  on a namespace-scoped identity the API rejects every ClusterRole with "attempting to grant RBAC
-  permissions not currently held", so an always-included apply could only ever report a failure
-  that was never this identity's to fix. `make deploy` still reports the gap: it probes for the
-  cluster-scoped documents and prints a WARNING naming them on every run until they exist
-  (F135). Nothing silently migrates a `RoleBinding` whose `roleRef` has drifted — `roleRef` is
-  immutable, so no apply can, and the migration is a person's decision (§10.2).
+- **`make deploy` applies what this identity is allowed to apply, and reports the rest in the
+  API's own words**, one file at a time in §10's order; its exit code means *workload converged*,
+  nothing more. Each document is dry-run against the server first, and the answer decides: allowed
+  → applied for real; `Forbidden` → excluded and reported, with the `{APIGroups: … Verbs: …}` lines
+  naming the permissions it grants that this caller does not hold; anything else → a real failure
+  (F142). On this box that excludes `00-rbac.yaml` — the build host's identity is rejected with
+  "attempting to grant RBAC permissions not currently held" on every ClusterRole — so the RBAC
+  half stays the operator's step, `make deploy-rbac`, run as cluster-admin; on a context that does
+  hold it, `make deploy` applies the file itself and there is nothing to run twice. The gap is still
+  reported on every run: a WARNING naming the absent cluster-scoped documents, until they exist
+  (F135). The test is a server dry-run and **not** `kubectl auth can-i`, which answers from
+  object-level rules only and says `yes` for exactly this document (§10). Nothing silently
+  migrates a `RoleBinding` whose `roleRef` has drifted — `roleRef` is immutable, so no apply can,
+  and `make deploy` exits non-zero on it rather than excluding it (§10.2).
 - **`make verify` accepts a `git describe` suffix.** A dogfood roll's binary reports
   `v0.1.6-158-gd5f3f91` while the manifest says `v0.1.6`, and that is a pass — the rule is that
   `vX.Y.Z-<commits>-g<sha>` satisfies a manifest reading `vX.Y.Z`. A release must match exactly,

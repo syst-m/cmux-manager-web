@@ -4780,6 +4780,147 @@ oversight.
 2–4 are deliberate boundaries, recorded rather than deferred silently.
 
 ---
+
+### F141 — `kubectl auth can-i` answers a different question than the one it is asked, confidently
+
+The finding that shaped F142's implementation, filed separately because the trap outlives the fix and
+because the next person will reach for the same primitive. Asked whether this identity may apply the
+cluster-scoped half of `00-rbac.yaml`, the natural detection primitive returns **yes**:
+
+```console
+$ kubectl auth can-i create clusterroles.rbac.authorization.k8s.io
+Warning: resource 'clusterroles' is not namespace scoped in group 'rbac.authorization.k8s.io'
+
+yes
+$ kubectl auth can-i --list | grep clusterrole
+[clusterroles.batch/…]  … create, update, patch …
+```
+
+and the authoritative answer to the same question is **no**:
+
+```console
+$ kubectl apply --dry-run=server -f deploy/plain-yaml/00-rbac.yaml
+Error from server (Forbidden): … clusterroles.rbac.authorization.k8s.io "cmux-manager-web-namespaced"
+is forbidden: user "system:serviceaccount:ade-sandbox:cmux-dev" … is attempting to grant RBAC
+permissions not currently held:
+{APIGroups:[""], Resources:["configmaps"], Verbs:["get" "list" "watch"]}
+{APIGroups:[""], Resources:["pods/exec"], Verbs:["create"]}
+…
+```
+
+Both are correct about their own question. `can-i` and `--list` answer from **object-level rules**:
+this identity may create a ClusterRole. The API additionally enforces a
+**privilege-escalation check on the contents** of what is being created — a role may not grant
+permissions the caller does not itself hold — and no object-level verb query can express that,
+because the answer depends on the document, not on the resource. A `can-i`-based detection would
+therefore conclude "this identity can apply the RBAC", proceed, and fail at the moment it mattered.
+
+The general form, which is why this gets its own entry: **the primitive that looks like it answers
+the question answers a neighbouring one, and its output carries no hint that it did.** That is this
+register's recurring text-only-guarantee class with the confidence dial turned up — a wrong answer
+that arrives formatted as an authoritative one is more expensive than a missing answer, because
+nobody re-checks it. `scripts/deploy.sh`'s header says this in as many words, next to the measured
+output, because a comment is the only place the next reader will look; `scripts/test_deploy.sh`
+grades both worlds so the substitution is a red test rather than a plausible simplification.
+
+> **Pointed at by** the `wp-deploy-detect` task: *"I measured this on the live cluster, and the
+> obvious detection primitive gives the wrong answer… `can-i` cannot see that. A server dry-run
+> can, because it is the real authorization decision."* Re-measured independently on this cluster
+> 2026-12-27 before any change was made, both commands and both answers above.
+
+**Status: Closed** — `wp-deploy-detect`, by document rather than by fix: there was no defect in the
+tree to repair, only a trap in the tooling. The finding is recorded where the next implementation
+will read it (`scripts/deploy.sh`'s header and the `deploy:` recipe's docblock), it is reproduced
+in `docs/deployment.md` §10 and `docs/deploy-log.md` §10.4 with the measured output, and
+`scripts/test_deploy.sh` fails if the detection is ever swapped for `can-i`. No code change is owed;
+the entry exists so that "we already measured this" does not have to be measured again, and so that
+a future author who reaches for `can-i` to ask about a document's *contents* finds the answer here
+first.
+
+---
+
+### F142 — `make deploy` asserted a principal instead of asking the cluster, and skipped a document by filename
+
+F135 closed by splitting `make deploy` into two principals, and it closed *here*: the workload half
+converges, the RBAC half is reported. But the split it shipped is a hardcode wearing a docblock.
+`Makefile`'s `deploy:` recipe carried
+
+```sh
+if [ "$$f" = "deploy/plain-yaml/00-rbac.yaml" ]; then
+    echo "==> skipping $$f — cluster-scoped RBAC, the operator's step: 'make deploy-rbac'";
+```
+
+— a **filename comparison** — and the recipe's comment asserted the conclusion: *"the target now
+says so instead of pretending it can … Creating ClusterRoles needs cluster-admin, and the build
+host runs as `system:serviceaccount:ade-sandbox:cmux-dev`"*. That is a measurement about this
+cluster's credentials written into the target as if it were a property of the target. On the
+operator's laptop, or on any context that genuinely can apply the RBAC, `make deploy` still skipped
+the file and still printed "run `make deploy-rbac`" — a target permanently unable to do half the
+deploy it was told to do, with a comment explaining why that is correct.
+
+The consequence is the shape this register keeps meeting: **a text-only guarantee.** The target
+described its own behaviour honestly and the description was true on one machine. Nothing in the
+tree asked the cluster anything, so nothing could be wrong when the world changed — which is also
+why nothing was ever tested.
+
+> **Pointed at by** the `wp-deploy-detect` task, quoting the user: *"we should roll things out with
+> haste. Like the kaniko builds, when running in k8s (as you are) certain things should be
+> excluded - make deploy should detect and behave appropriately."* And the task's own note on what
+> was already true: *"`00-rbac.yaml` is skipped by a filename comparison, and the target asserts
+> that this identity can never apply it. On a cluster-admin context … `make deploy` would still
+> skip and warn."*
+
+**Status: Closed** — `wp-deploy-detect`. The assertion is now a question, and the logic moved out of
+the recipe into a script with a test, because the interesting half of the change is a branch this
+box's identity can never take for real.
+
+- `scripts/deploy.sh` (new) dry-runs **every** candidate document against the server before
+  applying it and lets the answer decide: allowed → applied for real, so a cluster-admin context
+  gets the whole deploy from one target; `Forbidden`/403 → excluded, and kubectl's own message
+  printed, whose `{APIGroups: … Verbs: …}` lines name the permissions the document grants that this
+  caller does not hold; anything else → a real failure, exit non-zero. There is **no skip list and
+  no filename comparison** anywhere in it, so a future manifest this identity cannot apply is
+  handled by the same rule instead of needing a second hardcoded case.
+- The dry-run is per *file*, deliberately not per object: §10.2's whole-file rule stands (a partial
+  `00-rbac.yaml` leaves a half-changed principal set behind), so the file is the unit of both
+  detection and application. What is per-document is the answer — kubectl's error names the object
+  it refused, and that is what gets printed.
+- `scripts/test_deploy.sh` (new) grades it against a stub `kubectl` on PATH — `make deploy-test`,
+  joined to the `lint` umbrella and `.PHONY` the way `shell-test:` and `scripts-test:` are, since
+  F96's lesson is that a check nobody runs is how this class survives. **Both directions** are
+  driven: the stub's "allowed" world makes the target apply `00-rbac.yaml` for real, and its
+  "Forbidden" world makes it exclude and report. 19 cases, all green.
+- The exit-code contract is unchanged: exit 0 means *workload converged*. An excluded document is
+  not a failure; a real failure is never laundered into an exclusion.
+- The drifted-`roleRef` rule (F128 residual 2) is kept and graded: `field is immutable` classifies
+  as a real failure, and no world in the suite reaches `kubectl replace`.
+- **Why the test is a server dry-run and not `kubectl auth can-i`** — the finding that fixed the
+  implementation's shape, and the one that outlives it, is **F141**. Object-level `can-i` answers
+  `yes` for exactly this document while the API rejects it for privilege escalation, so a
+  `can-i`-based detection would proceed and fail. The measured output is in F141, in
+  `docs/deployment.md` §10 and in `docs/deploy-log.md` §10.4.
+
+Mutation-tested, each mutation grep-confirmed on the copy before the run: forcing detection to
+"always allowed" (the `can-i` world) fails 4 cases; inverting the `Forbidden` classification fails
+5; excluding every detection failure fails exactly the immutable-`roleRef` case that owns it; and
+reinstating the old filename skip fails 6, including the case that grades "allowed → applied". A
+fifth mutation replaces the *stub* with the historical `$1`-only shape via `DEPLOY_STUB_OVERRIDE`
+and fails 10 — the harness is not exempt from the rule either.
+
+`DEPLOY_RBAC_REQUIRED` was reconciled rather than deleted, and the reasoning is in the recipe:
+detection answers capability, the flag keeps the policy half ("this deploy is expected to leave the
+RBAC half converged"), which is not the authorizer's to know. F135's measured combination — the
+flag set under a namespace-scoped identity — still exits 1, and the suite grades it by name. The
+one behaviour that changes is stated in the script and in §10: under `DEPLOY_DRY_RUN=1` the
+post-state probe reports but does not grade, because nothing was written.
+
+One residual this entry does not close: `make deploy-rbac` is still a hardcoded whole-file apply with
+no detection. That is deliberate — its job is to *be* the principal and fail loudly when the
+identity cannot, and a target that quietly excludes its own reason for existing would prove
+nothing. It is recorded here so the asymmetry reads as a decision rather than an oversight.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
