@@ -17,6 +17,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -27,6 +28,8 @@ import (
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
 	"github.com/syst-m/cmux-manager-web/internal/auth"
+	"github.com/syst-m/cmux-manager-web/internal/kube"
+	"github.com/syst-m/cmux-manager-web/internal/store"
 )
 
 // TestExecHubTwoSocketsSeeTheSameOutput opens two sockets on one subject + machine and lets the
@@ -542,5 +545,127 @@ func TestExecSeatHoldsOutputUntilExecFrame(t *testing.T) {
 	messageType, body = wsRead(t, client)
 	if messageType != websocket.BinaryMessage || string(body) != "early bytes\r\n" {
 		t.Errorf("second frame after prime = (%d, %q), want the held output as binary — the gate must buffer, not drop", messageType, body)
+	}
+}
+
+// ——— F4: a session the hub never accepted must leave no row ———
+//
+// wsExecResolve wrote the ts_ row before taking the §14 slot, so every refused creation — the
+// 4409 a subject gets on the third dial — left a permanent row behind, and the SPA retries 4409
+// every three seconds, so the refused dials grew the index without bound. abort had the same
+// shape: a creation whose dial failed unwound the registry and the slot but kept its row.
+
+// TestExecHubLimitHitLeavesNoTerminalRow is F4's first guard. Both §14 slots are held, a third
+// dial is refused, and the store must still carry exactly the two accepted sessions' rows — the
+// refused one wrote nothing.
+func TestExecHubLimitHitLeavesNoTerminalRow(t *testing.T) {
+	fixture := newWSFixtureWith(t, wsExecScript{}, auth.RoleMember,
+		wsPod("sess-a"), wsPod("sess-b"), wsPod("sess-c"))
+	ctx := context.Background()
+	a, createdA, hitA := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "")
+	b, createdB, hitB := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-b"), "")
+	if !createdA || hitA || !createdB || hitB {
+		t.Fatalf("the two slot-filling resolves misreported: created=(%v,%v) limitHit=(%v,%v)", createdA, createdB, hitA, hitB)
+	}
+
+	_, _, limitHit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-c"), "")
+	if !limitHit {
+		t.Fatal("the third resolve was not refused — the §14 limit did not fire and the test is measuring nothing")
+	}
+
+	rows, _, err := fixture.store.TerminalSessions().List(ctx, "", 100, "")
+	if err != nil {
+		t.Fatalf("list terminals: %v", err)
+	}
+	if len(rows) != 2 {
+		t.Errorf("terminal rows after a 4409 = %d, want 2 — the refused creation left an orphan ts_ row (F4): %v",
+			len(rows), rowIDs(rows))
+	}
+
+	// Housekeeping: the two accepted sessions keep no slot, registry entry, or row behind.
+	for _, s := range []*execSession{a, b} {
+		if s.release != nil {
+			s.release()
+		}
+		wsExecHub.remove(s)
+	}
+}
+
+// TestExecHubAbortDeletesTerminalRow is F4's second guard. A creation whose dial fails (abort is
+// the handler's call on ExecStream error) must leave neither a slot, nor a registry entry, nor
+// the row: a session that never opened is not a terminal anyone can name a delete with.
+func TestExecHubAbortDeletesTerminalRow(t *testing.T) {
+	fixture := newWSFixtureWith(t, wsExecScript{}, auth.RoleMember, wsPod("sess-a"))
+	ctx := context.Background()
+	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "")
+	if !created || hit {
+		t.Fatalf("resolve misreported: created=%v limitHit=%v", created, hit)
+	}
+	if _, err := fixture.store.TerminalSessions().Get(ctx, sess.id); err != nil {
+		t.Fatalf("the created session's row is not in the store: %v", err)
+	}
+
+	sess.abort(errors.New("dial failed"))
+
+	if _, err := fixture.store.TerminalSessions().Get(ctx, sess.id); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("row after abort: err = %v, want ErrNotFound — a creation that never opened left an orphan row (F4)", err)
+	}
+	if got := wsExecSlots(fixture.subject.ID); got != 0 {
+		t.Errorf("§14 slots held after abort = %d, want 0", got)
+	}
+	if wsExecHubHasFrame(sess.id) {
+		t.Error("the aborted session is still in the hub")
+	}
+}
+
+// rowIDs renders a row slice for a failure message.
+func rowIDs(rows []store.TerminalSession) []string {
+	out := make([]string, len(rows))
+	for i, r := range rows {
+		out[i] = r.ID + "(" + r.Namespace + ")"
+	}
+	return out
+}
+
+// ——— F5: a session created and never attached must still end ———
+
+// TestExecHubCreatedSessionIsReapedWhenNeverAttached is F5's guard. The hub arms the idle
+// countdown only from detach — when a seat list empties — so a session whose creator unwinds
+// between adopt and attach (a panic; net/http recovers per connection and stays alive) holds its
+// §14 slot and its registry entry forever. This drives the creator's half by hand: resolve, dial,
+// adopt — and then no attach at all, the window the finding names. Without a countdown armed at
+// creation the session sits in the hub with its slot for the life of the process, and two of
+// those lock the subject out of exec permanently (the F116 deadlock by a different door).
+func TestExecHubCreatedSessionIsReapedWhenNeverAttached(t *testing.T) {
+	shrinkExecIdle(t, 50*time.Millisecond)
+	hold := make(chan struct{})
+	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-ghost"))
+	ctx := context.Background()
+	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-ghost"), "")
+	if !created || hit {
+		t.Fatalf("resolve misreported: created=%v limitHit=%v", created, hit)
+	}
+
+	// The handler's dial and adopt — everything handleWSExec does between resolve and the first
+	// attach, minus the attach itself. The hold keeps the stream (and therefore the session) open
+	// so the only thing that can end it is the countdown.
+	stream, err := fixture.router.deps.Kube.ExecStream(sess.dialContext(), kube.ExecRequest{
+		Pod:     "sess-ghost",
+		Command: wsExecCommand(sess.appuser, sess.name),
+		Actor:   fixture.subject.ID,
+		TTY:     true,
+	})
+	if err != nil {
+		sess.abort(err)
+		t.Fatalf("ExecStream for the never-attached session: %v", err)
+	}
+	sess.adopt(stream, fixture.router)
+
+	if !wsAwait(3*time.Second, func() bool { return wsExecSlots(fixture.subject.ID) == 0 }) {
+		t.Errorf("the never-attached session still holds its §14 slot (%d) — a creator that never attaches "+
+			"leaves an immortal session (F5)", wsExecSlots(fixture.subject.ID))
+	}
+	if wsExecHubHasFrame(sess.id) {
+		t.Error("the never-attached session is still in the hub — nothing reaped it (F5)")
 	}
 }
