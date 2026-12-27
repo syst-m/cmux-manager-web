@@ -63,7 +63,20 @@ import (
 // one (the WP101 review's D), so a nil scope never exempts it.
 func (r *Router) sessionScope(req *http.Request) map[string]bool {
 	sub, ok := auth.SubjectFrom(req)
-	if !ok || !sub.Authenticated() || sub.Role == auth.RoleAdmin {
+	if !ok {
+		return nil
+	}
+	return r.sessionScopeFor(sub)
+}
+
+// sessionScopeFor is sessionScope's ruling over an already-resolved subject. It exists because
+// F140's live-stream closures need the scope at points a request no longer exists (a 2 s poll fires
+// after the handler's connect returned), so the handleWSLive handler resolves the subject once and
+// hands it here rather than re-deriving the scope from a request the poll never had. The ruling is
+// byte-for-byte the one above — nil for an unauthenticated subject, an admin, or a Router assembled
+// without auth (the test shape); the grant set for everyone else.
+func (r *Router) sessionScopeFor(sub auth.Subject) map[string]bool {
+	if !sub.Authenticated() || sub.Role == auth.RoleAdmin {
 		return nil
 	}
 	set := make(map[string]bool, len(sub.Namespaces))

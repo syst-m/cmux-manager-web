@@ -59,9 +59,17 @@ type wsFixture struct {
 	store  *store.Memory
 	client *fake.Clientset
 	token  string
+	// tokens is the fixture's concrete token store, for the tests that mint a second token (the
+	// F140 revocation leg, which resolves the subject through the middleware and so needs a token
+	// of its own). Deps.Auth.Tokens is the read-only TokenStore interface and cannot Add.
+	tokens *auth.MemoryTokenStore
 	// subject is what middleware.go's auth step would put in the context for f.token. socket puts it
 	// there by hand; see the note on socket for why the tests bypass the middleware chain.
 	subject auth.Subject
+	// managed is the manager's own namespace (kube.DefaultNamespace) — the namespace the fixture's
+	// wsPod puts its pods in. The F140 tests need to tell the managed namespace's pods apart from
+	// the extra ones they plant, so the string is on the fixture rather than re-derived per test.
+	managed string
 	exec    *fakeExecutor
 	// holdOnce guards the one release of the script's hold channel. A test releases it at the
 	// point it wants the shell to run; the fixture's cleanup releases it when a test bailed out
@@ -105,9 +113,12 @@ func newWSFixtureWith(t *testing.T, script wsExecScript, role auth.Role, objects
 	return newWSFixtureWithNamespaces(t, script, role, nil, objects...)
 }
 
-// newWSFixtureWithNamespaces is newWSFixtureWith with the kube client's watched set widened: every
-// entry in `namespaces` is watched beside the managed one, so a test can put pods in more than one
-// namespace — the shape F1's scope test needs (a member granted one namespace, a pod in another).
+// newWSFixtureWithNamespaces is newWSFixtureWith with the kube client's watched set widened: the
+// managed namespace plus every namespace in `namespaces` **and every namespace the objects live in**
+// are watched, so a test can put pods in more than one namespace — the shape F1's scope test needs
+// (a member granted one namespace, a pod in another). The object-derived widening is F140's: a
+// pod in a namespace no informer watches never reaches the cache at all, and the F140 scope tests
+// put machines in namespaces the F1 fixture's callers never named.
 //
 // The fixture's subject carries the whole watched set as its grant set, Namespaces included. For an
 // admin that field is inert (sessionScope returns nil before reading it — admins are unscoped by
@@ -119,11 +130,30 @@ func newWSFixtureWithNamespaces(
 ) *wsFixture {
 	t.Helper()
 
-	watched := append([]string{kube.DefaultNamespace}, namespaces...)
+	// Every namespace the objects live in joins the watched set: a pod no informer watches is a pod
+	// ListPods never returns, which would make a scope test's "the other namespace" a namespace the
+	// cache never held.
+	watched := make([]string, 0, len(namespaces)+1)
+	seen := make(map[string]bool, len(namespaces)+1)
+	addWatched := func(ns string) {
+		if ns != "" && !seen[ns] {
+			seen[ns] = true
+			watched = append(watched, ns)
+		}
+	}
+	addWatched(kube.DefaultNamespace)
+	for _, ns := range namespaces {
+		addWatched(ns)
+	}
+	for _, obj := range objects {
+		if meta, ok := obj.(metav1.Object); ok {
+			addWatched(meta.GetNamespace())
+		}
+	}
 	exec := newFakeExecutor(script)
 	cs := fake.NewSimpleClientset(objects...)
 	client, err := kube.NewWithExecutor(
-		kube.Config{Namespace: kube.DefaultNamespace, Namespaces: namespaces, API: "https://kube.test:6443"},
+		kube.Config{Namespace: kube.DefaultNamespace, Namespaces: watched[1:], API: "https://kube.test:6443"},
 		cs, exec.executor())
 	if err != nil {
 		t.Fatalf("kube.NewWithExecutor: %v", err)
@@ -166,11 +196,13 @@ func newWSFixtureWithNamespaces(
 		store:  memStore,
 		client: cs,
 		token:  raw,
+		tokens: tokens,
 		subject: auth.Subject{
 			ID: "tok_test", Username: "tester", Role: role, Credential: auth.KindToken,
 			Namespaces: slices.Clone(watched),
 		},
-		exec: exec,
+		managed: kube.DefaultNamespace,
+		exec:    exec,
 	}
 	t.Cleanup(func() {
 		fixture.releaseScript()
@@ -1574,7 +1606,7 @@ func TestWSLiveResumeRules(t *testing.T) {
 	isolateWSRegistries(t)
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
 
-	fresh, resynced := wsLiveResume(admin, "")
+	fresh, resynced := wsLiveResume(admin, nil, "")
 	if resynced {
 		t.Error("a connect with no resume token is flagged resynced, want a plain fresh stream")
 	}
@@ -1584,7 +1616,7 @@ func TestWSLiveResumeRules(t *testing.T) {
 
 	// A well-formed token the registry never issued (the server restarted, or the buffer aged past the
 	// five-minute window): a fresh state, flagged resynced, keeping the token the client asked for.
-	unknown, resynced := wsLiveResume(admin, "rt_deadbeef")
+	unknown, resynced := wsLiveResume(admin, nil, "rt_deadbeef")
 	if !resynced {
 		t.Error("an unknown-but-valid resume token is not flagged resynced")
 	}
@@ -1593,7 +1625,7 @@ func TestWSLiveResumeRules(t *testing.T) {
 	}
 	// The second lookup finds the state the first registered: a token outlives the socket it was issued
 	// on, which is the whole point of resume.
-	again, resynced := wsLiveResume(admin, "rt_deadbeef")
+	again, resynced := wsLiveResume(admin, nil, "rt_deadbeef")
 	if resynced {
 		t.Error("a token the registry knows is flagged resynced, want the state it names")
 	}
@@ -1630,7 +1662,7 @@ func TestWSLiveResumeRules(t *testing.T) {
 func TestWSLivePollDiff(t *testing.T) {
 	fixture := newWSFixture(t, wsPod("sess-one"))
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
-	state := wsLiveNewState(admin)
+	state := wsLiveNewState(admin, nil)
 
 	// The fixture's informer set syncs in the background; a snapshot taken before sess-one is visible
 	// would baseline a diff against a cluster the fixture already holds, and the add/update shape
@@ -1719,7 +1751,7 @@ func TestWSLivePollDiff(t *testing.T) {
 func TestWSLivePollDeletes(t *testing.T) {
 	fixture := newWSFixture(t, wsPod("sess-one"))
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
-	state := wsLiveNewState(admin)
+	state := wsLiveNewState(admin, nil)
 	// Baseline both resources before the deletion: a resource never snapshotted diffs against an
 	// empty baseline and owes no delete, which would let the drift half of this test pass by not
 	// existing yet.
@@ -1761,7 +1793,7 @@ func TestWSLivePollDeletes(t *testing.T) {
 // resource the role does not reach is refused rather than silently dropped.
 func TestWSLiveSubscribeNarrows(t *testing.T) {
 	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
-	state := wsLiveNewState(admin)
+	state := wsLiveNewState(admin, nil)
 
 	if added, refused := state.subscribe(nil); len(added) != 0 || len(refused) != 0 {
 		t.Errorf("an empty subscribe added %v refused %v, want nothing (omitted = all)", added, refused)
@@ -1781,7 +1813,7 @@ func TestWSLiveSubscribeNarrows(t *testing.T) {
 	// The role half, which is what the handler's error frame is generated from: read-only keeps sessions
 	// and is refused audit, the exact pair §13.1's example names.
 	readOnly := auth.Subject{ID: "sub_ro", Role: auth.RoleReadOnly}
-	roState := wsLiveNewState(readOnly)
+	roState := wsLiveNewState(readOnly, nil)
 	added, refused = roState.subscribe([]string{"sessions", "audit"})
 	if len(added) != 0 || len(refused) != 1 || refused[0] != "audit" {
 		t.Errorf("read-only subscribe added %v refused %v, want no additions and [audit] refused", added, refused)
@@ -1789,6 +1821,417 @@ func TestWSLiveSubscribeNarrows(t *testing.T) {
 	if got := roState.subscribed; len(got) != 1 || got[0] != "sessions" {
 		t.Errorf("read-only subscribed = %v, want [sessions] — a refused resource is not subscribed to", got)
 	}
+}
+
+// ——— F140: the namespace-scope ruling on /ws/live ———
+
+// restListAs answers GET /api/v1/sessions through the router's own chain — the auth middleware,
+// the per-request Grants read — with the scoped member's bearer token on the request, and decodes
+// the list. The F140 tests assert the socket answer against the REST answer, so the two must be
+// asked of the same router over the same cache, resolved by the same chain: a subject put on the
+// context by hand would never survive the middleware, which re-resolves from the credential.
+func restListAs(t *testing.T, router *Router, raw string) dto.SessionList {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+	req.Header.Set("Authorization", "Bearer "+raw)
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/sessions = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var list dto.SessionList
+	if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode the REST list: %v", err)
+	}
+	return list
+}
+
+// wsWsLiveDelta reads one frame off a live socket and fails unless it is a delta carrying the
+// wanted id. The 2 s poll means the delta may be several frames behind the snapshot, so this skips
+// nothing the route can legitimately send between them (a snapshot is written once per connect, and
+// the deltas it is followed by are what the poll produces).
+func wsWsLiveDelta(t *testing.T, conn *websocket.Conn, id string) dto.WsDeltaFrame {
+	t.Helper()
+	for {
+		var frame dto.WsDeltaFrame
+		wsReadJSON(t, conn, &frame)
+		if frame.Type == "delta" && frame.ID == id {
+			return frame
+		}
+	}
+}
+
+// wsLiveScopedFixture is the F140 fixture: the fixture's subject becomes a read-only member granted
+// exactly one namespace (the finding's RoleReadOnly, not the RoleMember the F1 exec tests used —
+// the live resources are both RoleReadOnly), and a member token is added for the leg that resolves
+// the subject through the middleware the way production does.
+type wsLiveScopedFixture struct {
+	*wsFixture
+	scoped auth.Subject
+	raw    string // the member's bearer token, for the legs that go through the middleware
+}
+
+func newWSLiveScopedFixture(t *testing.T) wsLiveScopedFixture {
+	t.Helper()
+	fixture := newWSFixtureWithNamespaces(t, wsExecScript{}, auth.RoleReadOnly,
+		[]string{"team-a", "team-b"},
+		wsPodNS("machine-a", "team-a"), wsPodNS("machine-b", "team-b"))
+	// The ID is the record's Owner, not its id: TokenRecord.Subject() builds the subject from
+	// Owner, and the per-request Grants read is keyed by that ID (C3) — the same shape
+	// terminals_test.go's grants land in the store under.
+	scoped := auth.Subject{
+		ID: "scoped", Username: "scoped", Role: auth.RoleReadOnly,
+		Credential: auth.KindToken, Namespaces: []string{"team-a"},
+	}
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := fixture.tokens.Add(raw, auth.TokenRecord{
+		ID: scoped.ID, Owner: scoped.Username, Role: auth.RoleReadOnly, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	// The grant source wired the way production wires it: the member holds exactly one namespace,
+	// read per request (C3). The fixture's own token keeps its default (no source → the subject
+	// carries whatever the fixture put on it), so only this token's legs change behaviour.
+	grants := map[string][]string{scoped.ID: {"team-a"}} // keyed by subject ID = the token's Owner
+	fixture.router.deps.Auth.Grants = func(_ context.Context, sub string) ([]string, error) {
+		return slices.Clone(grants[sub]), nil
+	}
+	return wsLiveScopedFixture{wsFixture: fixture, scoped: scoped, raw: raw}
+}
+
+// TestWSLiveScopeRuling is F140 item 1 on /ws/live: the sessions and drift resources called
+// ListPods() with no scope filter, so a read-only member granted one namespace received every
+// watched namespace's pod summaries — the F137 shape, one route over, info-level instead of a
+// root shell. This test fails on the unfixed tree at the first leg: the member's snapshot carries
+// machine-b (team-b) beside machine-a, where the REST list would have shown only machine-a.
+//
+// The ruling is the one handleSessions runs (the row filter), on both the snapshot and the stream,
+// with the two populations that must not change kept whole: the admin (sessionScope nil — every
+// namespace) and the anonymous --auth off caller (no credential — unscoped by construction).
+func TestWSLiveScopeRuling(t *testing.T) {
+	isolateWSRegistries(t)
+	f := newWSLiveScopedFixture(t)
+	awaitCache(t, f.router, 2)
+
+	// The snapshot legs: the resource list, then the sessions and drift snapshots the route sends.
+	t.Run("scoped member sees only its grant set", func(t *testing.T) {
+		server := wsServe(t, &f.scoped, f.router.handleWSLive)
+		conn := wsDial(t, server, "/api/v1/ws/live")
+
+		var hello dto.WsHelloFrame
+		wsReadJSON(t, conn, &hello)
+		if !slices.Equal(hello.Resources, []string{"sessions", "drift"}) {
+			t.Fatalf("resources = %v, want [sessions drift] — the role gate is unchanged", hello.Resources)
+		}
+		var sessions dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &sessions)
+		var drift dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &drift)
+
+		// The REST list is the behaviour to match, so assert against it rather than a re-statement:
+		// the same member — same token, same per-request grant read — asked GET /api/v1/sessions
+		// over the same cache through the same auth chain.
+		rest := restListAs(t, f.router, f.raw)
+		if len(rest.Items) != 1 || rest.Items[0].ID != "machine-a" {
+			t.Fatalf("the fixture is wrong: the REST list holds %d items, want [machine-a]", len(rest.Items))
+		}
+		// And the socket answer must equal it — machine-a in, machine-b out, in both resources.
+		for _, snap := range []dto.WsSnapshotFrame{sessions, drift} {
+			ids := make([]string, 0, len(snap.Items))
+			for _, item := range snap.Items {
+				id, _ := item["id"].(string)
+				ids = append(ids, id)
+			}
+			if !slices.Equal(ids, []string{"machine-a"}) {
+				t.Errorf("%s snapshot ids = %v, want [machine-a] — machine-b in %s is the F140 leak "+
+					"(the member holds no grant in team-b)", snap.Resource, ids, snap.Resource)
+			}
+		}
+	})
+
+	// The admin leg: sessionScope returns nil for an admin, so the grant set is never consulted.
+	t.Run("admin is unscoped", func(t *testing.T) {
+		admin := auth.Subject{ID: "sub_live_admin", Role: auth.RoleAdmin}
+		server := wsServe(t, &admin, f.router.handleWSLive)
+		conn := wsDial(t, server, "/api/v1/ws/live")
+		var hello dto.WsHelloFrame
+		wsReadJSON(t, conn, &hello)
+		var sessions dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &sessions)
+		var drift dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &drift)
+		for _, snap := range []dto.WsSnapshotFrame{sessions, drift} {
+			if len(snap.Items) != 2 {
+				t.Errorf("%s snapshot holds %d items (%v), want both machines — the fix must not lock admins out",
+					snap.Resource, len(snap.Items), snap.Items)
+			}
+		}
+	})
+
+	// The anonymous leg: the --auth off subject carries no credential, so sessionScope's
+	// Authenticated() branch returns nil and the resource is unscoped — unchanged by the fix.
+	// auth.Anonymous() is the bare off-mode subject; the role is set to read-only because the live
+	// resources are RoleReadOnly and wsLiveVisible filters by role — the same shape a real off-mode
+	// caller with a role-bearing token takes, minus the credential.
+	t.Run("anonymous --auth off is unscoped", func(t *testing.T) {
+		anon := auth.Anonymous() // Credential KindNone — the off-mode subject
+		anon.Role = auth.RoleReadOnly
+		server := wsServe(t, &anon, f.router.handleWSLive)
+		conn := wsDial(t, server, "/api/v1/ws/live")
+		var hello dto.WsHelloFrame
+		wsReadJSON(t, conn, &hello)
+		var sessions dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &sessions)
+		var drift dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &drift)
+		for _, snap := range []dto.WsSnapshotFrame{sessions, drift} {
+			if len(snap.Items) != 2 {
+				t.Errorf("%s snapshot holds %d items, want both machines — an --auth off caller must see what it saw before",
+					snap.Resource, len(snap.Items))
+			}
+		}
+	})
+}
+
+// TestWSLiveScopeStreamIsFiltered pins the half a snapshot-only fix would miss: the member's *stream*
+// must not carry another namespace's events either. wsLivePoll re-runs the (now filtered) projection
+// every 2 s and diffs, so an out-of-scope pod's arrival produces no add/update delta at all — the
+// member sees nothing while team-b gains a machine — and the revoke-after-connect leg proves the
+// scope is the connect's: a stream built under a wider grant stops emitting a namespace the moment a
+// narrower reconnect supersedes it, which is the mid-connection-revocation answer (the state is
+// per connect; a revoked member's next connect re-snapshots and the diff answers the departed pod
+// with a delete).
+func TestWSLiveScopeStreamIsFiltered(t *testing.T) {
+	// team-b is in the watched set up front (a namespace no informer watches never reaches the
+	// cache — the fixture widens on object namespaces, and machine-b is created below, after
+	// Start), so the create is a cache event, not a phantom.
+	fixture := newWSFixtureWithNamespaces(t, wsExecScript{}, auth.RoleAdmin,
+		[]string{"team-b"}, wsPod("sess-one"))
+	admin := auth.Subject{ID: "sub_test", Role: auth.RoleAdmin}
+	// The member is granted the managed namespace only; machine-b lands in a watched namespace the
+	// member holds no grant in, so the two streams differ by *scope* alone — the scope set is the
+	// whole ruling, and a pod in a namespace the member is not granted must not reach their stream
+	// even though the cache holds it.
+	memberScope := map[string]bool{fixture.managed: true}
+	wide := wsLiveNewState(admin, nil)
+
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), wide, "sessions", false); err != nil {
+		t.Fatalf("wsLiveSnapshot: %v", err)
+	}
+	// A member granted the managed namespace, under the same scope: the baseline both streams diff
+	// against is taken under their scope, so the member's index holds only what they may see.
+	member := auth.Subject{ID: "sub_stream_member", Role: auth.RoleReadOnly}
+	narrow := wsLiveNewState(member, memberScope)
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), narrow, "sessions", false); err != nil {
+		t.Fatalf("wsLiveSnapshot(member): %v", err)
+	}
+
+	// The new pod goes into a watched-but-not-granted namespace — "team-b" is watched by the
+	// fixture (every namespace an object lives in joins the watched set, F140) but the member's
+	// scope holds only the managed one, so the two streams differ by scope alone.
+	if _, err := fixture.client.CoreV1().Pods("team-b").
+		Create(context.Background(), wsPodNS("machine-b", "team-b"), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create machine-b in team-b: %v", err)
+	}
+	awaitCache(t, fixture.router, 2)
+	// awaitCache releases when the store reports the second pod; the ETag-carrying generation bump
+	// that rides with the delta (F130) runs behind it, so wait for the counter the same way
+	// TestWSLivePollDiff does before any poll — the scenario's own arithmetic is one increment per
+	// pod the fixture listed and one per pod created.
+	awaitGeneration(t, fixture.router, 2)
+
+	// The admin's stream still carries it: the filter is the member's, not the route's.
+	adminDeltas, err := fixture.router.wsLivePoll(context.Background(), wide)
+	if err != nil {
+		t.Fatalf("wsLivePoll(admin): %v", err)
+	}
+	if delta, ok := wsFindDelta(adminDeltas, "add", "machine-b"); !ok {
+		t.Errorf("admin deltas = %+v, want an add for machine-b — the fix must not blind the admin", adminDeltas)
+	} else if delta.Resource != "sessions" {
+		t.Errorf("machine-b delta resource = %q, want sessions", delta.Resource)
+	}
+
+	// The member's stream owes nothing for it — neither the add of the pod nor any update of an
+	// in-scope pod whose ETag moved with the same generation.
+	memberDeltas, err := fixture.router.wsLivePoll(context.Background(), narrow)
+	if err != nil {
+		t.Fatalf("wsLivePoll(member): %v", err)
+	}
+	for _, delta := range memberDeltas {
+		if delta.ID == "machine-b" {
+			t.Errorf("member deltas = %+v, want no delta for machine-b — an out-of-scope pod must not "+
+				"reach the stream, not only the snapshot", memberDeltas)
+			break
+		}
+	}
+
+	// The second admin poll owes nothing: the diff is stable between identical states, which is the
+	// baseline the member's emptiness above is measured against.
+	if wideAgain, err := fixture.router.wsLivePoll(context.Background(), wide); err != nil {
+		t.Fatalf("wsLivePoll(admin, second): %v", err)
+	} else if len(wideAgain) != 0 {
+		t.Errorf("the second admin poll produced %+v, want no deltas", wideAgain)
+	}
+
+	// The revocation answer, stated the way the finding's revocation case lives in production:
+	// the stream a member holds is built under the scope its connect resolved, and the diff that
+	// stream polls answers what the scope covers. A member whose grant was taken away reconnects —
+	// the state is per connect (wsLiveResume keeps a known token's state exactly as it keeps the
+	// role, the one rule for both), so the revocation lands on the next connect: its snapshot never
+	// carries the revoked namespace, and between that snapshot and the next poll the diff owes the
+	// departed machine no add. A live socket keeps its connect's scope until it reconnects — the
+	// same rule as the state's role — so the revocation is visible at the reconnect boundary, not
+	// as a mid-stream delete.
+	revoked := wsLiveNewState(member, map[string]bool{"team-a": true})
+	if _, err := fixture.router.wsLiveSnapshot(context.Background(), revoked, "sessions", false); err != nil {
+		t.Fatalf("wsLiveSnapshot(revoked): %v", err)
+	}
+	revokedDeltas, err := fixture.router.wsLivePoll(context.Background(), revoked)
+	if err != nil {
+		t.Fatalf("wsLivePoll(revoked): %v", err)
+	}
+	for _, delta := range revokedDeltas {
+		if delta.Resource == "sessions" && delta.ID == "machine-b" {
+			t.Errorf("a team-a-scoped state emitted %+v for machine-b — the scope must bind the stream, "+
+				"not only the snapshot", delta)
+			break
+		}
+	}
+}
+
+// TestWSLiveRevokedGrantRescopesOnReconnect is F140's revocation case, run the way production runs
+// it: the grant set resolves per request (C3 — no in-process grant cache), the subject is resolved
+// through the middleware, and the live stream is built from that subject. The member connects while
+// granted team-a and team-b, the grant on team-b is revoked, the member reconnects — and the
+// reconnect's snapshot must never carry team-b's machine again. This is the live analogue of
+// TestTerminalsRevokedGrantDeniesOwnedRow: the same per-request resolution, on the socket path.
+//
+// It fails on the unfixed tree at the second connect: the resource projected every watched
+// namespace regardless of the subject, so the revoked machine-b is still in the snapshot.
+func TestWSLiveRevokedGrantRescopesOnReconnect(t *testing.T) {
+	isolateWSRegistries(t)
+	fixture := newWSFixtureWithNamespaces(t, wsExecScript{}, auth.RoleReadOnly,
+		[]string{"team-a", "team-b"},
+		wsPodNS("machine-a", "team-a"), wsPodNS("team-b-machine", "team-b"))
+	// The grant source the fixture does not wire: the store's namespace grants, the same shape
+	// terminals_test.go's revocation test uses. authenticate consults it per request, so a revoke
+	// is dead when it is revoked — on the next connect, which is what this test exercises.
+	grants := make(map[string][]string) // sub → namespaces, the member's live grant set
+	fixture.router.deps.Auth.Grants = func(_ context.Context, sub string) ([]string, error) {
+		return slices.Clone(grants[sub]), nil
+	}
+	// The subject ID is the token's Owner ("revoked"), not its id — TokenRecord.Subject() builds
+	// the subject from Owner, and the per-request Grants read is keyed by that ID.
+	grants["revoked"] = []string{"team-a", "team-b"}
+
+	raw, err := auth.NewToken()
+	if err != nil {
+		t.Fatalf("auth.NewToken: %v", err)
+	}
+	if err := fixture.tokens.Add(raw, auth.TokenRecord{
+		ID: "tok_live_revoked", Owner: "revoked", Role: auth.RoleReadOnly, CreatedAt: now(),
+	}); err != nil {
+		t.Fatalf("tokens.Add: %v", err)
+	}
+	awaitCache(t, fixture.router, 2)
+
+	// The fixture's router IS the production chain: table rows, the auth middleware resolving the
+	// bearer token, and the per-request Grants read wired above. Nothing hand-rolled — the point of
+	// the test is that the chain resolves the subject per connect, so the chain under test must be
+	// the real one, middleware and all.
+	server := httptest.NewServer(fixture.router)
+	t.Cleanup(server.Close)
+
+	dialLive := func(t *testing.T) *websocket.Conn {
+		t.Helper()
+		conn, resp, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+
+			"/api/v1/ws/live", http.Header{"Authorization": {"Bearer " + raw}})
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if err != nil {
+			status := "no response"
+			if resp != nil {
+				status = resp.Status
+			}
+			t.Fatalf("dial /ws/live: %v (server answered %s)", err, status)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		var hello dto.WsHelloFrame
+		wsReadJSON(t, conn, &hello)
+		return conn
+	}
+	liveIDs := func(t *testing.T, conn *websocket.Conn, resource string) []string {
+		t.Helper()
+		var snap dto.WsSnapshotFrame
+		wsReadJSON(t, conn, &snap)
+		if snap.Resource != resource {
+			t.Fatalf("snapshot resource = %q, want %q", snap.Resource, resource)
+		}
+		ids := make([]string, 0, len(snap.Items))
+		for _, item := range snap.Items {
+			id, _ := item["id"].(string)
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	restListIDs := func(t *testing.T) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions", nil)
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		fixture.router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/sessions = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+		}
+		var list dto.SessionList
+		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
+			t.Fatalf("decode the REST list: %v", err)
+		}
+		ids := make([]string, 0, len(list.Items))
+		for _, item := range list.Items {
+			ids = append(ids, item.ID)
+		}
+		return ids
+	}
+
+	t.Run("granted both namespaces, sees both machines", func(t *testing.T) {
+		conn := dialLive(t)
+		for _, resource := range []string{"sessions", "drift"} {
+			if ids := liveIDs(t, conn, resource); !slices.Contains(ids, "machine-a") ||
+				!slices.Contains(ids, "team-b-machine") {
+				t.Errorf("%s snapshot ids = %v, want both machines — the member is granted both", resource, ids)
+			}
+		}
+	})
+
+	// The revocation: dead when revoked, C3's rule — the next connect carries the narrower set.
+	grants["revoked"] = []string{"team-a"}
+
+	t.Run("after revocation the reconnect carries only the granted namespace", func(t *testing.T) {
+		conn := dialLive(t)
+		for _, resource := range []string{"sessions", "drift"} {
+			ids := liveIDs(t, conn, resource)
+			if !slices.Contains(ids, "machine-a") {
+				t.Errorf("%s snapshot ids = %v, want machine-a — the revocation must not lock the member out of its own namespace", resource, ids)
+			}
+			for _, id := range ids {
+				if id == "team-b-machine" {
+					t.Errorf("%s snapshot carries %q after the team-b grant was revoked (%v) — the F140 leak, "+
+						"now through a revoked grant", resource, id, ids)
+					break
+				}
+			}
+		}
+		// The REST list is the behaviour to match: it already resolved per request, so the same
+		// token now answers only machine-a — the socket must agree with it, not lag it.
+		if ids := restListIDs(t); !slices.Equal(ids, []string{"machine-a"}) {
+			t.Errorf("REST list ids = %v, want [machine-a] — the fixture's premise broke", ids)
+		}
+	})
 }
 
 // ——— the shared plumbing ———
