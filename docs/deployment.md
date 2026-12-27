@@ -1101,11 +1101,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
           # around a `8c7a9a61358130a7e2566c1e11544e58393d2e90c3fa6be5359a6a76437af807` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
