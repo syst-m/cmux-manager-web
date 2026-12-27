@@ -752,3 +752,148 @@ func TestLeasesSessionIDIndex(t *testing.T) {
 		t.Errorf("ListBySession's plan does not use the index:\n%s", plan)
 	}
 }
+
+// TestConfigRevisionsTargetIndex is the config-history index's Postgres half, in the same
+// drop-and-reapply shape as TestLeasesSessionIDIndex: ListRevisions runs WHERE target = $1 twice
+// per request against a table keyed only by seq and rev_id, so both reads were sequential scans.
+// If the CREATE INDEX line is ever deleted from schema.go, the DROP below makes the index vanish
+// and the re-applied Schema fails to bring it back — the pg_indexes probe is the one that sees it.
+//
+// The EXPLAIN half pins the same transaction-rolled-back shape. The assertion is existence and
+// usability, not planner preference at this cardinality: with enable_seqscan off the composite
+// index (equality on target, ordering on seq) is the only access path that serves
+// WHERE target = $1 ORDER BY seq DESC.
+func TestConfigRevisionsTargetIndex(t *testing.T) {
+	p := openTestPostgres(t)
+	ctx := context.Background()
+
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.ExecContext(ctx, `DROP INDEX IF EXISTS config_revisions_target_seq_idx`); err != nil {
+		t.Fatalf("DROP INDEX: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, Schema); err != nil {
+		t.Fatalf("re-apply Schema: %v", err)
+	}
+	var name string
+	err = conn.QueryRowContext(ctx,
+		`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'config_revisions' AND indexname = 'config_revisions_target_seq_idx'`).
+		Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("config_revisions_target_seq_idx did not come back after DROP + re-apply of Schema — the CREATE INDEX line is missing from schema.go")
+	} else if err != nil {
+		t.Fatalf("pg_indexes probe: %v", err)
+	}
+
+	// Seed for the planner: 5000 revisions across 500 targets — exactly ten per target.
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO config_revisions (rev_id, "at", target, changes)
+		 SELECT 'rev-' || g, now(), 'target-' || (g % 500), '[]' FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed config_revisions: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ANALYZE config_revisions`); err != nil {
+		t.Fatalf("ANALYZE: %v", err)
+	}
+
+	// The data half first, through the repository itself: the index must not change the answer.
+	revs, total, err := p.ConfigHistory().ListRevisions(ctx, "target-7", 50, "")
+	if err != nil {
+		t.Fatalf("ListRevisions(target-7): %v", err)
+	}
+	if total != 10 || len(revs) != 10 {
+		t.Errorf("ListRevisions(target-7) = %d revisions (total %d), want exactly 10 of the 5000 seeded", len(revs), total)
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("SET LOCAL enable_seqscan: %v", err)
+	}
+	var plan string
+	err = conn.QueryRowContext(ctx,
+		`EXPLAIN SELECT rev_id, "at", actor_id, actor_username, message, target, changes FROM config_revisions WHERE target = $1 ORDER BY seq DESC`,
+		"target-7").Scan(&plan)
+	if err != nil {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	if !strings.Contains(plan, "config_revisions_target_seq_idx") {
+		t.Errorf("ListRevisions's plan does not use the index:\n%s", plan)
+	}
+}
+
+// TestTerminalSessionsNamespaceIndex is the session-list index's Postgres half, same
+// drop-and-reapply shape: PostgresTerminalSessions.List runs WHERE namespace = $1 twice per
+// request against a table keyed only by id and name, so the filtered read was a sequential scan.
+// The EXPLAIN half asserts existence and usability under enable_seqscan off, not planner
+// preference at this cardinality.
+func TestTerminalSessionsNamespaceIndex(t *testing.T) {
+	p := openTestPostgres(t)
+	ctx := context.Background()
+
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		t.Fatalf("Conn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	if _, err := conn.ExecContext(ctx, `DROP INDEX IF EXISTS terminal_sessions_namespace_seq_idx`); err != nil {
+		t.Fatalf("DROP INDEX: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, Schema); err != nil {
+		t.Fatalf("re-apply Schema: %v", err)
+	}
+	var name string
+	err = conn.QueryRowContext(ctx,
+		`SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'terminal_sessions' AND indexname = 'terminal_sessions_namespace_seq_idx'`).
+		Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("terminal_sessions_namespace_seq_idx did not come back after DROP + re-apply of Schema — the CREATE INDEX line is missing from schema.go")
+	} else if err != nil {
+		t.Fatalf("pg_indexes probe: %v", err)
+	}
+
+	// Seed for the planner: 5000 sessions across 500 namespaces — exactly ten per namespace.
+	if _, err := conn.ExecContext(ctx,
+		`INSERT INTO terminal_sessions (id, name, namespace, created_at)
+		 SELECT 'ts-' || g, 'name-' || g, 'ns-' || (g % 500), now() FROM generate_series(1, 5000) AS g`); err != nil {
+		t.Fatalf("seed terminal_sessions: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `ANALYZE terminal_sessions`); err != nil {
+		t.Fatalf("ANALYZE: %v", err)
+	}
+
+	// The data half first, through the repository itself: the index must not change the answer.
+	sessions, total, err := p.TerminalSessions().List(ctx, "ns-7", 50, "")
+	if err != nil {
+		t.Fatalf("List(ns-7): %v", err)
+	}
+	if total != 10 || len(sessions) != 10 {
+		t.Errorf("List(ns-7) = %d sessions (total %d), want exactly 10 of the 5000 seeded", len(sessions), total)
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("Begin: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`SET LOCAL enable_seqscan = off`); err != nil {
+		t.Fatalf("SET LOCAL enable_seqscan: %v", err)
+	}
+	var plan string
+	err = conn.QueryRowContext(ctx,
+		`EXPLAIN SELECT id, name, socket, machine, namespace, owner, created_at, last_seen_at FROM terminal_sessions WHERE namespace = $1 ORDER BY seq DESC`,
+		"ns-7").Scan(&plan)
+	if err != nil {
+		t.Fatalf("EXPLAIN: %v", err)
+	}
+	if !strings.Contains(plan, "terminal_sessions_namespace_seq_idx") {
+		t.Errorf("List's plan does not use the index:\n%s", plan)
+	}
+}

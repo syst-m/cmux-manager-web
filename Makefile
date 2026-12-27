@@ -151,19 +151,24 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 #   The `sha256:` prefix is kept because the golden was rendered with it. 30-deployment.yaml's
 #   template substitutes `__IMAGE_DIGEST__` into a *comment* as well as into the image ref, and
 #   render-manifests.py normalizes the ref (prefix stripped) but substitutes the comment slot
-#   raw. The roll passed the digest the way `make push-local` prints it — with the prefix — so
-#   the committed comment reads `sha256:607007e3…`, and a bare-hex default reproduces every line
+#   raw. The roll passes the digest the way `make push-local` prints it — with the prefix — so
+#   the committed comment reads `sha256:012dfa2d…`, and a bare-hex default reproduces every line
 #   except that one. The prefix is therefore not cosmetic here. (The wart underneath is the
 #   template's: a comment slot that renders a value means the golden depends on the *spelling*
 #   of an input. Fixing it means editing deploy/templates/**, which is a re-render-everything
 #   change and out of scope here — filed rather than forced.)
+#
+#   The value below is the 2026-12-27 roll's digest (bbc497d, `012dfa2d…`). The bbc497d roll
+#   moved the manifests past the previous default (`607007e3…`, the 2026-12-26 roll) without
+#   updating this line — the F129 trap 1 in its live form again — and a bare `make render-check`
+#   was red on the tree until `wp-deploy-sa` moved the default to match the committed manifests.
 #
 #   The v0.1.6 release digest is not lost by moving this: it stays where a release record
 #   belongs — docs/plan.md's v0.1.6 row, docs/deploy-log.md, and the `v0.1.6` tag. What this
 #   line is for is reproducing the golden files, and a pin that disagrees with the files it is
 #   supposed to reproduce is not a pin, it is a trap. Note docs/plan.md's v0.1.6 row still says
 #   `Makefile:103` pins this digest; that sentence is now stale and plan.md is not mine to edit.
-CMXW_IMAGE_DIGEST ?= sha256:607007e3bc033ab133d9e6eb3d3b3d83dd7491fd3d49abf1f41c041f328a2b80
+CMXW_IMAGE_DIGEST ?= sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
@@ -192,7 +197,7 @@ TOKENS := web/src/styles/tokens.css
 .PHONY: all build test cover vet lint fmt lint-go openapi openapi-check tidy-check sha-check \
         licenses licenses-check coverage-check doc-copies-check scripts-test shell-test web typecheck dist-check palette-check first-paint-check e2e \
         e2e-shots \
-        image push-local kaniko-job render render-check rules-check kustomize deploy verify \
+        image push-local kaniko-job render render-check rules-check kustomize deploy deploy-rbac verify \
         clean help
 
 all: build
@@ -253,7 +258,8 @@ push-local: kaniko-job
 	echo "  make render CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
 	echo "  git add -A && git commit"; \
 	echo "  make render-check CMXW_IMAGE=$(CMXW_IMAGE) CMXW_IMAGE_DIGEST=$$DIGEST"; \
-	echo "  make deploy && make verify"
+	echo "  make deploy && make verify   (RBAC is the operator's step: 'make deploy-rbac', cluster-admin)"; \
+	echo "                                a workload-only deploy exits 0; 00-rbac.yaml is never applied here"
 
 ## kaniko-job: render + submit just the kaniko Job object; push-local calls it
 kaniko-job:
@@ -679,13 +685,40 @@ kustomize:
 	@test -d deploy/kustomize || { echo "FAIL: deploy/kustomize missing — the deploy package (WP3) owns it this wave"; exit 1; }
 	kubectl kustomize deploy/kustomize --load-restrictor=LoadRestrictionsNone > /dev/null
 
-## deploy: apply deploy/plain-yaml/*.yaml into ade-sandbox, one file at a time, in §10's order
+## deploy: apply the workload manifests into ade-sandbox, one file at a time, in §10's order.
+## Exits 0 only when the workload converged; cluster-scoped RBAC is reported, never applied
+## silently — see the block below and `deploy-rbac`.
 #
 # What it does: `kubectl apply -f` each rendered manifest in filename order — the files are
 # numbered, so shell order *is* §10's apply order — waits for
 # `certificate/cmux-manager-web-tls` to be Ready before the workload (§10's #7, the one hard
 # dependency in that table), prints a per-file summary of what landed and what did not, and
 # exits non-zero if any step failed.
+#
+# The two-principal split (F135). One identity cannot do both halves of this deploy, and the
+# target now says so instead of pretending it can:
+#
+#   the workload — everything except 00-rbac.yaml — is the deploy target's job. `make deploy`
+#   applies those five files, and its exit code means exactly one thing: **the workload
+#   converged**. Zero on convergence, non-zero on any failure among them (including the
+#   Certificate wait, which stops the sequence). A script can rely on it.
+#
+#   the RBAC — 00-rbac.yaml: the ServiceAccount, and every cluster-scoped document — is a
+#   separate, operator-run step. Creating ClusterRoles needs cluster-admin, and the build host
+#   runs as `system:serviceaccount:ade-sandbox:cmux-dev`, a namespace-scoped ServiceAccount the
+#   API rejects with "attempting to grant RBAC permissions not currently held" (verified on this
+#   cluster 2026-12-27; F128's residual 1). `make deploy-rbac` is that step's target: it applies
+#   00-rbac.yaml in full and exits non-zero if it fails — run it as the cluster-admin operator,
+#   never from this environment.
+#
+# The RBAC half does not disappear. `make deploy` applies **no** part of 00-rbac.yaml — not even
+# the namespace-scoped ServiceAccount, because a partial file would leave a half-changed
+# principal set behind — and it probes whether the cluster-scoped documents are present, then
+# prints the probe's answer as a WARNING block naming `make deploy-rbac`. The warning does not
+# change the exit code: the exit code is about the workload, and a workload that converged is a
+# converged workload. What keeps the RBAC gap loud rather than quiet is that it is *printed
+# every time*, on every run, until it is closed. DEPLOY_RBAC_REQUIRED=1 turns the warning into a
+# failure for a context that does hold cluster-admin and treats the RBAC half as in scope.
 #
 # Why the files are applied individually and the kustomize build is not (F128, shape 1). The
 # piped form — `kubectl kustomize … | kubectl apply -f -` — had never succeeded, and the three
@@ -735,22 +768,41 @@ kustomize:
 # `system:serviceaccount:ade-sandbox:cmux-dev`, which the API rejects with "attempting to grant
 # RBAC permissions not currently held" — and the ClusterRoleBinding errors that follow are a
 # cascade of that, not independent failures: a binding whose roleRef names a ClusterRole that
-# was never created reports `NotFound`. Until an operator with cluster-admin applies that file,
-# `make deploy` reports it failed and exits non-zero. That is the honest answer.
+# was never created reports `NotFound` (measured on this cluster 2026-12-27, same shape F128
+# recorded). That is why 00-rbac.yaml moved out of this loop and into `deploy-rbac`: an apply
+# that cannot succeed here would report a failure that is not the workload's, and swallowing it
+# would hide the one file that genuinely needs a different principal. Neither failure mode is
+# acceptable; the split is the only honest route.
 DEPLOY_DRY_RUN ?= 0
+# DEPLOY_RBAC_REQUIRED=1 — a context that does hold cluster-admin, treating the RBAC half as in
+# scope: absence of the cluster-scoped documents becomes a FAIL (and exits non-zero) instead of
+# the default warning. 00-rbac.yaml is never applied by `deploy` under either setting; the flag
+# only changes what "RBAC half absent" means to the exit code.
+DEPLOY_RBAC_REQUIRED ?= 0
+# The cluster-scoped documents 00-rbac.yaml carries — the probe set for the RBAC warning. Pinned
+# by name here so the probe cannot silently pass on a file whose contents change shape; a
+# rename in deploy/templates/** must land here and in the kustomizations in the same commit.
+DEPLOY_CLUSTER_SCOPED ?= clusterrole/cmux-manager-web-namespaced clusterrole/cmux-manager-web-provisioner clusterrole/cmux-manager-web clusterrolebinding/cmux-manager-web clusterrolebinding/cmux-manager-web-provisioner
 deploy:
 	@test -d deploy/plain-yaml || { echo "FAIL: deploy/plain-yaml missing — run 'make render'"; exit 1; }
 	@set -uo pipefail; \
+	shopt -s nullglob; \
 	flags=""; \
 	if [ "$(DEPLOY_DRY_RUN)" = "1" ]; then flags="--dry-run=server"; fi; \
 	landed=""; failed=""; stopped=""; \
 	for f in deploy/plain-yaml/*.yaml; do \
+		if [ "$$f" = "deploy/plain-yaml/00-rbac.yaml" ]; then \
+			echo "==> skipping $$f — cluster-scoped RBAC, the operator's step: 'make deploy-rbac'"; \
+			continue; \
+		fi; \
 		echo "==> kubectl apply -n ade-sandbox $$flags -f $$f"; \
-		if kubectl apply -n ade-sandbox $$flags -f "$$f"; then \
+		rc=0; \
+		if kubectl apply -n ade-sandbox $$flags -f "$$f"; then rc=0; else rc=$$?; fi; \
+		if [ $$rc -eq 0 ]; then \
 			landed="$$landed $$f"; \
 		else \
 			failed="$$failed $$f"; \
-			echo "FAIL: $$f did not apply — kubectl's output above names the object"; \
+			echo "FAIL: $$f did not apply (kubectl exit $$rc) — kubectl's output above names the object"; \
 		fi; \
 		case "$$f" in \
 			*20-service.yaml) \
@@ -767,14 +819,68 @@ deploy:
 	echo "---"; \
 	echo "applied:$${landed:- none}"; \
 	echo "failed: $${failed:- none}"; \
+	rbac_missing=""; \
+	for o in $(DEPLOY_CLUSTER_SCOPED); do \
+		if ! kubectl get "$$o" >/dev/null 2>&1; then rbac_missing="$$rbac_missing $$o"; fi; \
+	done; \
+	if [ -n "$$rbac_missing" ]; then \
+		echo "WARNING: the cluster-scoped RBAC documents are ABSENT from the cluster:"; \
+		echo "  $${rbac_missing# }"; \
+		echo "  00-rbac.yaml's cluster-scoped half needs cluster-admin — the build host's identity"; \
+		echo "  (system:serviceaccount:ade-sandbox:cmux-dev) is rejected with 'attempting to grant"; \
+		echo "  RBAC permissions not currently held'. This deploy does NOT apply it and does not"; \
+		echo "  pretend it did: run 'make deploy-rbac' as the cluster-admin operator."; \
+		echo "  (DEPLOY_RBAC_REQUIRED=1 turns this warning into a failure.)"; \
+	fi; \
 	if [ -n "$$stopped" ]; then \
 		echo "FAIL: stopped at the Certificate wait — the manifests after it were not applied"; exit 1; \
 	fi; \
 	if [ -n "$$failed" ]; then \
-		echo "FAIL: the cluster is not converged — fix the files above and re-run 'make deploy'"; \
+		echo "FAIL: the workload did not converge — fix the files above and re-run 'make deploy'"; \
 		exit 1; \
 	fi; \
-	echo "ok: every manifest applied"
+	if [ -n "$$rbac_missing" ] && [ "$(DEPLOY_RBAC_REQUIRED)" = "1" ]; then \
+		echo "FAIL: DEPLOY_RBAC_REQUIRED=1 but the cluster-scoped RBAC documents are absent"; \
+		exit 1; \
+	fi; \
+	echo "ok: workload converged (every workload manifest applied)"; \
+	if [ -n "$$rbac_missing" ]; then \
+		echo "note: the RBAC half is NOT converged — see the warning above; 'make deploy-rbac'"; \
+	fi
+
+## deploy-rbac: apply deploy/plain-yaml/00-rbac.yaml in full — the OPERATOR step, cluster-admin only.
+## Not run by `make deploy`, and fails loudly here when the identity cannot.
+#
+# The other principal of the split documented above (F135). 00-rbac.yaml carries the manager's
+# ServiceAccount and every cluster-scoped document (three ClusterRoles, two ClusterRoleBindings);
+# creating those needs cluster-admin, so this file belongs to the operator's kubeconfig, not the
+# build host's. The whole file goes in one apply — including the ServiceAccount — because a
+# partial file would leave a half-changed principal set behind, and `roleRef` immutability means a
+# RoleBinding whose reference drifted cannot be migrated by apply at all: if the apply below fails
+# on `field is immutable`, that is F128's residual 2, and the migration (replace the binding or
+# delete and re-apply) is a person's decision, printed by kubectl, not this target's to make.
+#
+# A dry run is available the same way `deploy` takes one: DEPLOY_DRY_RUN=1. Under it this target
+# still proves the identity: the server-side dry-run of a ClusterRole create is itself an
+# authorization check, so a namespace-scoped identity gets the same
+# "attempting to grant RBAC permissions not currently held" rejection it would get for real —
+# which is the evidence the split exists, produced on demand.
+deploy-rbac:
+	@test -f deploy/plain-yaml/00-rbac.yaml || { echo "FAIL: deploy/plain-yaml/00-rbac.yaml missing — run 'make render'"; exit 1; }
+	@set -uo pipefail; \
+	flags=""; \
+	if [ "$(DEPLOY_DRY_RUN)" = "1" ]; then flags="--dry-run=server"; fi; \
+	echo "==> kubectl apply -n ade-sandbox $$flags -f deploy/plain-yaml/00-rbac.yaml"; \
+	echo "    identity in use: $$(kubectl auth whoami 2>/dev/null | sed -n 's/^Username[[:space:]]*//p' || echo unknown)"; \
+	if kubectl apply -n ade-sandbox $$flags -f deploy/plain-yaml/00-rbac.yaml; then \
+		echo "ok: 00-rbac.yaml applied (dry-run: nothing was written)"; \
+	else \
+		echo "FAIL: 00-rbac.yaml did not apply — kubectl's output above names the object."; \
+		echo "      Cluster-scoped RBAC needs cluster-admin. If the error is 'attempting to grant"; \
+		echo "      RBAC permissions not currently held' or 'field is immutable', this is the"; \
+		echo "      operator's step, not a workload bug (deployment.md §10, F135)."; \
+		exit 1; \
+	fi
 
 ## verify: the end-of-pipeline gate — the rendered Deployment pins a digest, the running
 ## cmxweb_build_info matches the rendered version/commit, and the Grafana dashboard JSON parses.
