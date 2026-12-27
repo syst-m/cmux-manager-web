@@ -540,3 +540,47 @@ func TestTerminalsForeignOwnerDenied(t *testing.T) {
 		t.Errorf("admin DELETEs another owner's row = %d, want 204: %s", rec.Code, truncate(rec.Body.String()))
 	}
 }
+
+// TestTerminalsRevokedGrantDeniesOwnedRow pins the namespace half of terminalRow's denial: the
+// grant set resolves per request (C3 — no in-process grant cache), so revoking a member's grant
+// on a namespace they still own a row in must 404 by id at once, and the list must stop answering
+// it. The owner check alone cannot catch this shape — the member IS the owner — which is why
+// terminalRow keeps both conditions: the grant set is the tenancy boundary, ownership the object
+// boundary inside it, and neither subsumes the other.
+func TestTerminalsRevokedGrantDeniesOwnedRow(t *testing.T) {
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "team-a")
+	row := createTerminal(t, f, `{"machine": "cmux-dev-0", "namespace": "team-a"}`)
+
+	// The grant is revoked mid-session; the row is still the member's.
+	if err := f.store.Namespaces().Delete(context.Background(), "tester", "team-a"); err != nil {
+		t.Fatalf("revoke the grant: %v", err)
+	}
+
+	rec := doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member GETs own row after the grant was revoked = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	before := len(f.exec.execCommands())
+	rec = doRequestJSON(f.router, http.MethodDelete, "/api/v1/terminals/"+row.ID, "", f.token)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("member DELETEs own row after the grant was revoked = %d, want 404: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	if after := len(f.exec.execCommands()); after != before {
+		t.Errorf("exec dialed %d time(s) for the revoked delete, want 0", after-before)
+	}
+	rec = doRequestJSON(f.router, http.MethodGet, "/api/v1/terminals", "", f.token)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /terminals after revocation = %d: %s", rec.Code, truncate(rec.Body.String()))
+	}
+	var body struct {
+		Items      []terminalBody `json:"items"`
+		TotalCount int64          `json:"totalCount"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	if body.TotalCount != 0 || len(body.Items) != 0 {
+		t.Errorf("list after revocation = %+v, want empty — the revoked namespace's rows must not answer", body)
+	}
+}

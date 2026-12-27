@@ -81,6 +81,9 @@ type execSession struct {
 	// mu guards the mutable half below. It is never held while acquiring wsExecHub.mu or
 	// wsStreams.mu: the registry is locked first (wsExecResolve) or not at all (the end path and
 	// abort release before or after taking this one, never both at once).
+	//
+	// (idle is armed twice now — adopt at creation, F5, and detach when the seat list empties —
+	// and disarmed by attach, abort, and the pump's end. Every arming site holds mu.)
 	mu        sync.Mutex
 	attached  []*execAttachment
 	stream    *kube.ExecStream
@@ -89,10 +92,19 @@ type execSession struct {
 	openErr   error  // the creator's failed dial, set by abort
 	release   func() // the §14 slot this session took at creation; called at end
 
+	// dropRow removes this session's ts_ row from the store; wsExecResolve sets it when the row's
+	// Put succeeds, and abort calls it (F4). A creation whose dial failed holds neither a slot, nor
+	// a registry entry, nor a row — a session that never opened is not a terminal anyone can name a
+	// delete with. It never fires for a LIVE session's row: the reaper's and the shell's end path
+	// deliberately leave the row (markTerminalSeen's ruling — it is DELETE's only handle to kill
+	// the tmux session with).
+	dropRow func()
+
 	// The two halves of F116's lifetime. ctx/cancel are the hub's own context: the stream is dialed
 	// on it, so cancelling it ends the stream the way the shell exiting does, through the pump's
 	// normal end path — never through a side channel that skips remove()/release(). idle is the
-	// timer detach arms when the last socket leaves, and reaping is the flag that says the timer
+	// timer adopt arms at creation (F5) and detach re-arms when the last socket leaves, and
+	// reaping is the flag that says the timer
 	// fired and the session is on its way out: a resolve that reads it mints a fresh session
 	// instead of handing back one that is already dead.
 	ctx    context.Context
@@ -355,13 +367,24 @@ func (s *execSession) resize(cols, rows uint16) error {
 func (s *execSession) adopt(stream *kube.ExecStream, r *Router) {
 	s.mu.Lock()
 	s.stream = stream
+	// F5: the countdown is armed here — at creation, the moment the stream exists — not only when
+	// a later detach empties the seat list. A session whose creator unwinds between this call and
+	// attach (a panic; net/http recovers per connection and stays alive) would otherwise hold its
+	// §14 slot, its registry entry, and its ExecStream for the life of the process — two of those
+	// lock the subject out of exec permanently, the F116 deadlock by a different door. The timer
+	// costs nothing on the normal path: attach disarms on the first viewer (a few statements after
+	// adopt, no I/O between), and abort disarms on a failed dial. Arming is also what makes any
+	// early return added in that window safe — the countdown is already running, so the trap the
+	// finding names (a silent immortal session no test fails) is closed.
+	s.armIdleLocked()
 	s.mu.Unlock()
 	close(s.ready)
 	go s.pump(r)
 }
 
 // abort unwinds a creation whose dial failed. The session was registered before the dial (a joiner
-// may already be waiting on ready), so abort takes it back out, gives its §14 slot back, and lets
+// may already be waiting on ready), so abort takes it back out, gives its §14 slot back, deletes
+// the row the creation wrote (F4 — a session that never opened leaves no orphan behind), and lets
 // the waiters learn the open failed.
 func (s *execSession) abort(err error) {
 	s.mu.Lock()
@@ -372,6 +395,9 @@ func (s *execSession) abort(err error) {
 		s.cancel() // the hub's own ctx has no stream to wait for and no one left to hold it open
 	}
 	wsExecHub.remove(s)
+	if s.dropRow != nil {
+		s.dropRow() // F4: the refused-or-failed creation's row goes with the slot and the entry
+	}
 	if s.release != nil {
 		s.release()
 	}
@@ -585,7 +611,11 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 			CreatedAt:  now(),
 			LastSeenAt: now(),
 		}
-		_ = r.deps.Store.TerminalSessions().Put(ctx, sess.row)
+		// The row is deliberately NOT written here (F4). It used to be, before the §14 slot below
+		// was taken — so every refused creation left a permanent ts_ row behind, and the SPA
+		// retries a 4409 every three seconds, so refused dials grew the index without bound (and
+		// GET /api/v1/terminals showed every one). The Put moved below, after the slot is accepted;
+		// dropRow is set with it, so abort can undo it if the dial fails.
 	} else {
 		sess.id = wsExecID()
 		sess.name = "term-" + sess.id[len("exec_"):]
@@ -596,17 +626,33 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	// two tabs on one terminal cost one slot and a third session costs the 4409.
 	release := wsAcquireStream(sub.ID, wsChannelExec, wsExecLimit)
 	if release == nil {
-		// Not registered — the limit refused the creation before it could leak an entry.
+		// Not registered — the limit refused the creation before it could leak an entry, and (F4)
+		// before it could leak a row: the Put below is the only writer, and it never ran.
 		wsExecHub.mu.Unlock()
 		return sess, true, true
 	}
 	sess.release = release
+	// F4: the row is written only once the hub has accepted the session. A failed Put is tolerated
+	// the way it always was — the session runs without its registry row, and markTerminalSeen's
+	// guard skips a touch — but dropRow is set unconditionally so abort's delete is a no-op
+	// (ErrNotFound) rather than a missing call on the success path.
+	if r.deps.Store != nil {
+		_ = r.deps.Store.TerminalSessions().Put(ctx, sess.row)
+		sess.dropRow = func() {
+			// The delete runs on a context of its own, not the request's: abort can fire after
+			// the handler that caused it has returned, and an orphan row is exactly what this
+			// closure exists to prevent. The error is ignored — the session is being unwound
+			// either way, and the reaper's row-retention ruling is about LIVE sessions, which
+			// this is not.
+			_ = r.deps.Store.TerminalSessions().Delete(context.Background(), sess.row.ID)
+		}
+	}
 	// F116: the stream's lifetime belongs to the hub, not to any one request. The ctx handed to
 	// ExecStream is one the hub owns and cancels — at the session's end, by the idle reaper or by
 	// abort — so the stream outlives the socket that dialed it (fd8eb9d's fix) *and* has an owner
 	// that can end it (this one). Creating it after the slot is taken keeps the limit-hit path from
 	// leaving a context behind, and the request context is still used above for the row's Put: the
-	// row is written at creation, which is a request-time act.
+	// row is written once the slot is accepted, which is a request-time act.
 	sess.ctx, sess.cancel = context.WithCancel(context.Background())
 	wsExecHub.byKey[key] = sess
 	wsExecHub.byToken[sess.token] = sess
@@ -644,7 +690,8 @@ func wsAppUser(sub auth.Subject) string {
 }
 
 // wsExecIdleAfter is how long an exec session may go with no socket attached before the hub ends it:
-// the countdown detach arms, and the only thing in the manager that ends a session on a timer.
+// the countdown adopt arms at creation (F5) and detach re-arms, and the only thing in the manager
+// that ends a session on a timer.
 //
 // The window comes from the in-repo precedent — wsLogsIdleAfter is five minutes for the same reason
 // — and it is a var for the same reason too, so a test can shrink it instead of waiting. Five
