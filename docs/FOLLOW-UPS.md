@@ -4752,13 +4752,11 @@ Filed while verifying the F137–F139 merges. None is a regression the fixes int
 boundary the sanctioned fix deliberately stopped at, recorded here so it is not mistaken for an
 oversight.
 
-1. **`/ws/live` projects pods unscoped — the same missing-scope shape as F137, a second instance.**
-   The live `sessions` and `drift` resources (`internal/api/ws.go`, the `wsLiveResource.items`
-   closures) call `ListPods()` with no scope, so a read-only member receives every watched
-   namespace's pod summaries where the REST list intersects the grant set. Info-level: no
-   data-plane access, but it is F137's defect one route over. Not fixed with the critical because the
-   closures take `(r, ctx)` and carry no request, so threading the caller's scope is a behaviour
-   change that deserves its own review rather than a bolt-on to a deployed critical.
+1. ~~**`/ws/live` projects pods unscoped**~~ — **CLOSED at `7d4e6f2`** (`wp-wslive-scope`), and it was the same missing-scope shape as F137, a second instance. The `sessions` and `drift` live resources called `ListPods()` with no filter, so a read-only member received every watched namespace's pod summaries where the REST list intersects the grant set. Scope is now threaded through the resource closure as a `*wsLiveState` field (the closures fire from the two-second poll, long after any request exists), `sessionScopeFor` is `sessionScope`'s ruling over a resolved subject so there is one ruling rather than two, and `drift` filters identically because a live resource broader than its REST twin is the one direction never allowed. **Filtering at the projection *is* the subscription filter here** — `wsLivePoll` re-runs the closure and diffs against the filtered index, so an out-of-scope pod emits no delta at all; `TestWSLiveScopeStreamIsFiltered` pins the stream and not merely the snapshot, because filtering the initial list while leaving the stream open would be a half-fix. Verified by mutation: `wsScopedInScope` → `return true` fails all three tests and names the leak. The remaining three items below are unchanged.
+   It was left out of the critical deliberately: the closures take `(r, ctx)` and carry no request,
+   so threading the caller's scope is a behaviour change that deserved its own review rather than a
+   bolt-on to a deployed critical. That review is what closed it. Info-level throughout — no
+   data-plane access, but a cross-tenant inventory of what machines exist.
 2. **F5's residual window.** `adopt` now arms the idle countdown, but a panic *inside* the
    `ExecStream` dial — between `wsExecResolve`'s registration and `adopt` — still leaves a
    registered session with no stream, no timer, and its §14 slot held. Closing it needs a reaper
@@ -4776,7 +4774,7 @@ oversight.
    F139(a) fixed those are at least scoped per member, but the retention is a state-modeling product
    question, not an authorization one.
 
-**Status: Open** — item 1 is a live leak of the same class as F137 and is the one to take next; items
+**Status: Open, narrowed** — item 1 closed at `7d4e6f2`; items
 2–4 are deliberate boundaries, recorded rather than deferred silently.
 
 ---
