@@ -69,11 +69,11 @@ spec:
       containers:
         - name: cmxweb
           # Pinned by digest on `main`; by tag on a PR build. `make render` fills this in.
-          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6` is the whole image ref (registry/repo@digest) — the contract
+          # `10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c` is the whole image ref (registry/repo@digest) — the contract
           # §11.2 states and 30-deployment.yaml.tmpl implements. Inlining the registry
-          # around a `sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6` placeholder — as §6.4's copy did before e04fbe8 —
+          # around a `sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c` placeholder — as §6.4's copy did before e04fbe8 —
           # is a second placeholder name for the same slot and renders nothing.
-          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:012dfa2d1d80ce82328a986e71217bd1fd74f7272e3d7741dfa221cad66937f6
+          image: 10.10.111.134:5000/ade-sandbox/cmux-manager-web@sha256:85f5d84fef80483fa65fea05baf81f303db55cf5cb3b8d9ff18078dd49a9e78c
           # --auth-metrics=none is required, not optional: §6.5's ServiceMonitor carries
           # no bearerTokenSecret, so a gated /metrics answers 401 and the target reads
           # down while the app is healthy (the CmuxManagerScrapeDown cause). It is safe
