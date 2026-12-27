@@ -9,8 +9,10 @@ package kube
 //
 //  1. the template is read from the embedded tree (the machinetemplates/ package — go:embed
 //     cannot cross `..`, which is why the mirror lives under the top level like api/ and web/);
-//  2. seven placeholders are substituted; any leftover __PLACEHOLDER__ fails the render rather
-//     than shipping a manifest with a hole in it;
+//  2. seven placeholders are substituted — six with the spec's values and __IMAGE__ with a fixed
+//     sentinel, because the caller's image never becomes YAML text (F2): it is set as a field on
+//     the typed StatefulSet in applyDocument, below; any leftover __PLACEHOLDER__ fails the render
+//     rather than shipping a manifest with a hole in it;
 //  3. every document is stamped: cmux.io/rendered-from carries the sha256 of the template's raw
 //     bytes, so an audit can say exactly which template produced a running machine, and
 //     cmux.io/owner names the user who asked for it (D8);
@@ -77,6 +79,30 @@ const (
 // shape scripts/render-manifests.py's LEFTOVER check fails on, at runtime.
 var leftoverPlaceholder = regexp.MustCompile(`__[A-Z0-9_]+__`)
 
+// imageTextSentinel is what stands in the template text where __IMAGE__ sits. F2: the caller's
+// image used to be substituted as raw text, and a value carrying a newline widened the scalar —
+// `securityContext` became a sibling key of `image` inside the container, and both templates carry
+// __IMAGE__ in their header comment too, so the payload also minted documents. The render now
+// substitutes this fixed, caller-independent scalar and the real image is set as a *field* on the
+// typed StatefulSet in applyDocument — the value never becomes text, so there is nothing to
+// inject. The sentinel is deliberately unresolvable (RFC 2606's .invalid): were the field-set
+// ever lost, the pod fails to pull rather than runs something unintended.
+const imageTextSentinel = "machine-image.invalid"
+
+// safeScalar is the character set every value that lands in the template *as text* may use:
+// letters, digits, dot, underscore, hyphen. No whitespace, no control characters, no YAML
+// structural characters — a value outside it cannot be steered out of its scalar context no
+// matter what the pipeline above does. validateMachine applies it to Name, Namespace, CPU, Memory
+// and Storage; Replicas is an int32 and Owner is stamped through the generic map (a YAML value,
+// never text), so neither needs a character gate.
+var safeScalar = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// imageRef is the same gate for the image, widened by the characters an OCI reference legitimately
+// carries (: and /). It is the kube layer's backstop — the API boundary answers the same shape
+// with §1.3's validation_failed before the request ever reaches here — and it applies to the
+// value applyDocument sets on the typed object, not to any text.
+var imageRef = regexp.MustCompile(`^[A-Za-z0-9._:@/-]+$`)
+
 // MachineSpec is one machine request: the name it gets, the namespace it lands in, the human who
 // owns it, which of D8's templates renders it (cmux or orca), the image it runs, and the shape of
 // its workload.
@@ -128,9 +154,15 @@ func (c *Client) machineDefaults(spec MachineSpec) MachineSpec {
 	return spec
 }
 
-// validateMachine is the four required fields and the template membership test. The template name
-// is checked against the embedded tree itself — a template that renders but is not in the embed is
-// a file the image build dropped, which is the failure this check is for.
+// validateMachine is the four required fields, the template membership test, and F2's scalar
+// gates. The template name is checked against the embedded tree itself — a template that renders
+// but is not in the embed is a file the image build dropped, which is the failure this check is
+// for. The scalar gates run last so the required-field and membership messages keep their place in
+// the history: a spec that is missing a field says so before one whose field is malformed.
+//
+// The gates are the seam's own contract, not a copy of the API boundary's: every value renderMachine
+// substitutes as text must be a bare scalar (safeScalar), and the image must be a bare OCI
+// reference (imageRef) — a spec built in Go with structural characters must not render either.
 func validateMachine(spec MachineSpec) error {
 	for _, req := range []struct{ field, value string }{
 		{"Name", spec.Name},
@@ -148,6 +180,22 @@ func validateMachine(spec MachineSpec) error {
 	}
 	for _, name := range known {
 		if spec.Template == name {
+			for _, req := range []struct{ field, value string }{
+				{"Name", spec.Name},
+				{"Namespace", spec.Namespace},
+				{"CPU", spec.CPU},
+				{"Memory", spec.Memory},
+				{"Storage", spec.Storage},
+			} {
+				if !safeScalar.MatchString(req.value) {
+					return fmt.Errorf("kube: machine %q: %s must be a bare scalar (letters, digits, . _ - only): %q",
+						spec.Name, req.field, req.value)
+				}
+			}
+			if !imageRef.MatchString(spec.Image) {
+				return fmt.Errorf("kube: machine %q: Image must be a bare reference (letters, digits, . _ : @ / - only): %q",
+					spec.Name, spec.Image)
+			}
 			return nil
 		}
 	}
@@ -165,10 +213,13 @@ func renderMachine(spec MachineSpec) (docs []map[string]any, renderedFrom string
 	sum := sha256.Sum256(raw)
 	renderedFrom = "sha256:" + hex.EncodeToString(sum[:])
 
+	// F2: __IMAGE__ takes the fixed sentinel, never the caller's value — the image is set on the
+	// typed StatefulSet in applyDocument, so no caller string ever becomes YAML text. The other
+	// six are gated by validateMachine's safeScalar/imageRef checks before the render runs.
 	text := strings.NewReplacer(
 		"__NAME__", spec.Name,
 		"__NAMESPACE__", spec.Namespace,
-		"__IMAGE__", spec.Image,
+		"__IMAGE__", imageTextSentinel,
 		"__REPLICAS__", fmt.Sprint(spec.Replicas),
 		"__CPU__", spec.CPU,
 		"__MEMORY__", spec.Memory,
@@ -263,7 +314,7 @@ func (c *Client) ApplyMachine(ctx context.Context, spec MachineSpec) (*MachineRe
 
 	result := &MachineResult{Name: spec.Name, Namespace: spec.Namespace, RenderedFrom: renderedFrom}
 	for _, doc := range docs {
-		ref, err := applyDocument(ctx, c, spec.Namespace, doc)
+		ref, err := applyDocument(ctx, c, spec, doc)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +327,7 @@ func (c *Client) ApplyMachine(ctx context.Context, spec MachineSpec) (*MachineRe
 // applyDocument decodes one generic document into its typed object and creates or updates it. The
 // kind decides the type: the bundle is StatefulSets and Services and nothing else, and a document
 // claiming another kind is a template bug the message names.
-func applyDocument(ctx context.Context, c *Client, namespace string, doc map[string]any) (string, error) {
+func applyDocument(ctx context.Context, c *Client, spec MachineSpec, doc map[string]any) (string, error) {
 	kind, _ := doc["kind"].(string)
 	meta, _ := doc["metadata"].(map[string]any)
 	name, _ := meta["name"].(string)
@@ -298,14 +349,21 @@ func applyDocument(ctx context.Context, c *Client, namespace string, doc map[str
 		if err := json.Unmarshal(asJSON, &sts); err != nil {
 			return "", fmt.Errorf("kube: %s %s: decode: %w", kind, name, err)
 		}
-		sts.Namespace = namespace
+		sts.Namespace = spec.Namespace
+		// F2: the image is set here — as a field on the typed object, the last point before the
+		// API server — replacing the sentinel renderMachine left in the text. The caller's value
+		// never passes through the template as YAML, so no shape of it can restructure the
+		// manifest; whatever it contains, this is the image the container runs.
+		for i := range sts.Spec.Template.Spec.Containers {
+			sts.Spec.Template.Spec.Containers[i].Image = spec.Image
+		}
 		return ref, applyStatefulSet(ctx, c, &sts)
 	case "Service":
 		var svc corev1.Service
 		if err := json.Unmarshal(asJSON, &svc); err != nil {
 			return "", fmt.Errorf("kube: %s %s: decode: %w", kind, name, err)
 		}
-		svc.Namespace = namespace
+		svc.Namespace = spec.Namespace
 		return ref, applyService(ctx, c, &svc)
 	default:
 		return "", fmt.Errorf("kube: apply %s: the document carries no kind a machine bundle knows", ref)

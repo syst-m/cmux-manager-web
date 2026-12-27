@@ -239,8 +239,15 @@ func TestTheSubstitutionSurfaceLandsEveryValue(t *testing.T) {
 		t.Fatalf("the StatefulSet carries %d containers, want 1", len(containers))
 	}
 	container, _ := containers[0].(map[string]any)
-	if got := fmt.Sprint(container["image"]); got != spec.Image {
-		t.Errorf("image = %v, want %q — __IMAGE__ did not land", container["image"], spec.Image)
+	// F2: the render no longer substitutes the caller's image into the text — the rendered
+	// document carries the fixed sentinel, and the caller's value lands as a field on the typed
+	// object in applyDocument (pinned by TestApplyMachineLandsTheImageOnTheTypedObject).
+	if got := fmt.Sprint(container["image"]); got != imageTextSentinel {
+		t.Errorf("rendered image = %v, want the sentinel %q — the caller's image must never "+
+			"become template text", container["image"], imageTextSentinel)
+	}
+	if got := fmt.Sprint(container["image"]); got == spec.Image {
+		t.Error("the rendered document carries the caller's image — the text substitution is back")
 	}
 	requests, _ := container["resources"].(map[string]any)["requests"].(map[string]any)
 	if got := fmt.Sprint(requests["cpu"]); got != spec.CPU {
@@ -295,9 +302,9 @@ func TestTheSubstitutionSurfaceLandsEveryValue(t *testing.T) {
 // form is fail-closed *by template position*, which is luck, not a guarantee; the fix below kills
 // the class regardless of where the placeholder sits.
 const (
-	injectionSiblingKey   = "nginx\n          securityContext:\n            privileged: true"
-	injectionWeaponized   = "nginx\n          securityContext:\n            privileged: true\n          apiVersion: v1\n          kind: Service\n          metadata:\n            name: evil-svc\n          #"
-	injectionSecondDoc = "nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: evil-svc\nspec:\n  ports:\n    - port: 9999\n"
+	injectionSiblingKey = "nginx\n          securityContext:\n            privileged: true"
+	injectionWeaponized = "nginx\n          securityContext:\n            privileged: true\n          apiVersion: v1\n          kind: Service\n          metadata:\n            name: evil-svc\n          #"
+	injectionSecondDoc  = "nginx\n---\napiVersion: v1\nkind: Service\nmetadata:\n  name: evil-svc\nspec:\n  ports:\n    - port: 9999\n"
 )
 
 // TestTheRenderNeverTurnsTheImageIntoText is F2's structural guarantee at the render layer: the

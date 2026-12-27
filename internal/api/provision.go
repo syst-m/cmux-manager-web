@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -70,6 +71,26 @@ var provisionApplier = func(r *Router) machineRenderer {
 	return nil
 }
 
+// F2's boundary gates. Both values are substituted into the machine bundle's YAML by
+// internal/kube/machine.go, so both are gated here at the door in §1.3's voice — and again by
+// kube.validateMachine, because the seam is a contract, not a favor.
+var (
+	// ociImageRef is the character set a legitimate image reference carries: the registry host
+	// (which may be an IP:port), the repository path, an optional :tag and an optional @digest.
+	// Whitespace, control characters and YAML structural characters are all outside it — a value
+	// matching it cannot restructure a manifest even if it reached the template as text. The
+	// render itself no longer puts the image in the text at all (F2's structural half lives in
+	// machine.go's sentinel + typed field-set); this is the honest 422 for a caller whose image
+	// is garbage rather than a kube error about a rendered machine.
+	ociImageRef = regexp.MustCompile(`^[A-Za-z0-9._:@/-]+$`)
+	// dnsLabel is what a Kubernetes namespace is by construction (DNS-1123 label). __NAMESPACE__
+	// is substituted into every document's metadata the same way __IMAGE__ was, and the grant-set
+	// check does not constrain an admin at all — so the namespace is the one substitution channel
+	// that was unvalidated for the role that can write anywhere. A namespace outside this grammar
+	// cannot exist in the cluster the manifest is applied to; the 422 says so before the render.
+	dnsLabel = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+)
+
 // handleSessionCreate is POST /api/v1/sessions/{id} (index row 44, M9): provision the machine
 // the {id} names.
 //
@@ -123,6 +144,13 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 		writeValidationFailed(w, req, []string{"namespace: required (a namespace the caller's grant set carries)"})
 		return
 	}
+	// F2: the namespace is substituted into the bundle's metadata as text, and an admin is
+	// unscoped — the grant check below constrains no one here — so the grammar is enforced at the
+	// door. A namespace is a DNS-1123 label; anything else cannot be one the manifest lands in.
+	if !dnsLabel.MatchString(ns) {
+		writeValidationFailed(w, req, []string{"namespace: must be a DNS label (lowercase letters, digits, hyphens, not starting or ending with a hyphen) — it names a Kubernetes namespace, not a template fragment"})
+		return
+	}
 	// F110: the image is required, and it is required *here*, at the boundary, in the shape every
 	// other required field of this body already answers in. It used to fall through to
 	// kube.validateMachine, which rejects a blank Image too — but by then the request is a
@@ -135,6 +163,14 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 	image := strings.TrimSpace(body.Image)
 	if image == "" {
 		writeValidationFailed(w, req, []string{"image: required (the container image the machine runs — no template ships a default)"})
+		return
+	}
+	// F2: the image must be a bare reference — no whitespace, no control characters, no YAML
+	// structure. The render no longer substitutes it as text at all (machine.go's sentinel), so
+	// this is the field's honest shape check rather than the injection firewall; the firewall is
+	// that the value only ever lands as a typed field on the StatefulSet.
+	if !ociImageRef.MatchString(image) {
+		writeValidationFailed(w, req, []string{"image: must be a bare image reference (letters, digits, and . _ : @ / - only — no whitespace or control characters)"})
 		return
 	}
 	scope := r.sessionScope(req)
