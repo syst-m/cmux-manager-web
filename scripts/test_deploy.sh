@@ -45,6 +45,9 @@
 #
 #   DEPLOY_SCRIPT=/path  run the suite against a copy of deploy.sh (e.g. one with the detection
 #                        removed or inverted) instead of scripts/deploy.sh.
+#   DEPLOY_STUB_OVERRIDE=/path  use this file as the stub instead of the generated one, to prove
+#                        the suite fails when the STUB regresses — the harness's own mutation
+#                        target, and the reason case 10 exists.
 #
 # The harness runs the script under `env -i` with a minimal environment and a fixture
 # deploy/ directory, so no real cluster is ever consulted and no real manifest is touched.
@@ -79,6 +82,15 @@ YAML
 
 STUB_DIR="$TMP/bin"
 mkdir -p "$STUB_DIR"
+# DEPLOY_STUB_OVERRIDE=/path — run the suite against a hand-written stub instead of the generated
+# one, the way the kaniko suite's WP98_STUB_OVERRIDE does. Its only use is proving the harness
+# cannot pass on a bad stub: pointed at a $1-only stub, case 10 below fails, because deploy.sh's
+# Certificate wait is `kubectl -n <ns> wait …` and a stub that reads only $1 sees `-n` as the verb
+# and answers nothing. The knob exists so that failure is reproducible rather than a claim.
+if [ -n "${DEPLOY_STUB_OVERRIDE:-}" ]; then
+  cp "$DEPLOY_STUB_OVERRIDE" "$STUB_DIR/kubectl"
+  chmod +x "$STUB_DIR/kubectl"
+else
 cat > "$STUB_DIR/kubectl" <<'STUB'
 #!/usr/bin/env bash
 # Stub kubectl, written by scripts/test_deploy.sh.
@@ -180,6 +192,7 @@ case "$verb" in
     ;;
 esac
 STUB
+fi
 chmod +x "$STUB_DIR/kubectl"
 
 # ---- tiny assertion framework -----------------------------------------------------------
