@@ -1068,7 +1068,14 @@ func (r *Router) handleWSLive(w http.ResponseWriter, req *http.Request) {
 	}
 	defer release()
 
-	state, resynced := wsLiveResume(sub, resume)
+	// F140: the scope is resolved per *connect*, the way grants are, and recorded on the state —
+	// the same reason the role is (a token resumes into a state that outlives the socket that
+	// minted it, so state is where a per-connection property that the projection closures need
+	// belongs). A resume keeps the scope it connected with, exactly as the state keeps the role it
+	// was created with; reconnecting re-resolves the subject, so a *new* connect after a revocation
+	// carries the narrower set and re-snapshots with it. sessionScope takes the request; the
+	// subject is already resolved here, so the shared sessionScopeFor does the ruling.
+	state, resynced := wsLiveResume(sub, r.sessionScopeFor(sub), resume)
 	_ = c.writeJSON(dto.WsHelloFrame{
 		WsFrame:     wsEnvelope("hello"),
 		Type:        "hello",
@@ -1179,7 +1186,23 @@ type wsLiveResource struct {
 	min  auth.Role
 	// items projects the resource into the same shape as its REST projection, as a map so the frame's
 	// `items` field (declared []map[string]any) can carry it without a per-resource switch.
-	items func(*Router, context.Context) ([]map[string]any, error)
+	//
+	// F140 gave the closure the state, not a request: the resource fires from the handler's initial
+	// snapshot loop, from a subscribe frame's, and from every 2 s poll — the last two have no request
+	// at all — so a request-shaped parameter could not carry the subject to a poll. What the
+	// projection needs of the caller is the scope recorded on the state at connect time, and that is
+	// what the state carries.
+	items func(*Router, *wsLiveState, context.Context) ([]map[string]any, error)
+}
+
+// wsScopedInScope reports whether pod is inside the scope a live projection may project. F140: this
+// is the row filter handleSessions runs (`scope != nil && !scope[pod.Namespace]`), at the one place
+// its `scope` variable used to be unreachable — a resource closure projecting a ListPods() result
+// with no caller in scope of any kind. The nil branch is sessionScope's own: nil *is* the unscoped
+// answer (an admin, an anonymous --auth off caller, or a test Router with no auth at all), and
+// every namespace is in scope there, so admins are not locked out and --auth off is unchanged.
+func (r *Router) wsScopedInScope(scope map[string]bool, pod *corev1.Pod) bool {
+	return scope == nil || scope[pod.Namespace]
 }
 
 // wsLiveResources is what /ws/live serves today.
@@ -1204,13 +1227,24 @@ var wsLiveResources = []wsLiveResource{
 	{
 		name: "sessions",
 		min:  auth.RoleReadOnly,
-		items: func(r *Router, _ context.Context) ([]map[string]any, error) {
+		// F140: ListPods returns every pod in every watched namespace — the F137 shape, one route
+		// over — so the projection filters with the scope recorded on the state, the same rule
+		// handleSessions runs on the REST list. Filtering here, at the projection, is what filters
+		// the *stream*: wsLivePoll re-runs items() every 2 s and diffs against the last filtered
+		// index, so an out-of-scope pod never appears as an add or an update delta, and a pod whose
+		// grant is revoked mid-connection leaves the set and is answered with a delete — the
+		// snapshot and the stream cannot disagree, because they are the same function.
+		items: func(r *Router, state *wsLiveState, _ context.Context) ([]map[string]any, error) {
 			pods, err := r.deps.Kube.ListPods()
 			if err != nil {
 				return nil, err
 			}
+			scope := state.grantScope()
 			items := make([]map[string]any, 0, len(pods))
 			for _, pod := range pods {
+				if !r.wsScopedInScope(scope, pod) {
+					continue
+				}
 				item, err := wsAsMap(r.sessionSummary(pod))
 				if err != nil {
 					return nil, err
@@ -1224,14 +1258,25 @@ var wsLiveResources = []wsLiveResource{
 		name: "drift",
 		// The §4.5 route is RoleReadOnly in auth's table, so a read-only subject may subscribe to the
 		// stream of it — the same permission the REST endpoint grades.
+		//
+		// F140: drift filters identically to sessions, on purpose rather than by symmetry. The
+		// drift report names the pod and compares it field-by-field against its owner template —
+		// more tenant-identifying, not less, than a summary — and the REST twin (handleSessionDrift
+		// → sessionPod) answers 404 for a session outside the caller's grant set. A resource that
+		// answered for pods the same caller's {id} routes refuse would make the socket strictly
+		// broader than REST, which is the one direction the scoping ruling never allows.
 		min: auth.RoleReadOnly,
-		items: func(r *Router, ctx context.Context) ([]map[string]any, error) {
+		items: func(r *Router, state *wsLiveState, ctx context.Context) ([]map[string]any, error) {
 			pods, err := r.deps.Kube.ListPods()
 			if err != nil {
 				return nil, err
 			}
+			scope := state.grantScope()
 			items := make([]map[string]any, 0, len(pods))
 			for _, pod := range pods {
+				if !r.wsScopedInScope(scope, pod) {
+					continue
+				}
 				report, err := r.driftReport(ctx, pod)
 				if err != nil {
 					return nil, err
@@ -1251,7 +1296,7 @@ var wsLiveResources = []wsLiveResource{
 	{
 		name: "audit",
 		min:  auth.RoleAdmin,
-		items: func(r *Router, ctx context.Context) ([]map[string]any, error) {
+		items: func(r *Router, _ *wsLiveState, ctx context.Context) ([]map[string]any, error) {
 			if r.deps.Store == nil {
 				return nil, fmt.Errorf("api: the live audit resource needs a Store")
 			}
@@ -1292,6 +1337,14 @@ type wsLiveState struct {
 	// resolved per request (api.md §2.3), so a resume can in principle arrive with a different one; the
 	// state keeps the role it was created with, which is the role its snapshots were built under.
 	role auth.Role
+	// scope is the caller's grant-set namespace set, resolved per connect by sessionScopeFor and nil
+	// for the unscoped populations (an admin, an --auth off caller). F140: it lives beside the role
+	// for the same reason and under the same rule — the projection closures fire from polls, which
+	// carry no request, so the scope has to outlive the connect that resolved it. A resume keeps the
+	// scope it connected with; a *new* connect (including one after a mid-connection revocation)
+	// resolves the current subject and re-snapshots under the narrower set, at which point the diff
+	// the next poll runs answers the pods that left with deletes.
+	scope map[string]bool
 
 	mu         sync.Mutex
 	subscribed []string
@@ -1300,11 +1353,13 @@ type wsLiveState struct {
 	seen       map[string]map[string]map[string]any
 }
 
-// wsLiveNewState builds the state for a fresh connection: every resource the subject's role allows.
-func wsLiveNewState(sub auth.Subject) *wsLiveState {
+// wsLiveNewState builds the state for a fresh connection: every resource the subject's role allows,
+// projected under the scope the connect resolved (nil = unscoped; see wsLiveState.scope).
+func wsLiveNewState(sub auth.Subject, scope map[string]bool) *wsLiveState {
 	state := &wsLiveState{
 		token:      wsNewResumeToken(),
 		role:       sub.Role,
+		scope:      scope,
 		seq:        make(map[string]int64),
 		rings:      make(map[string]*wsLiveRing),
 		seen:       make(map[string]map[string]map[string]any),
@@ -1389,11 +1444,23 @@ var wsLiveRegistry = struct {
 	states map[string]*wsLiveState
 }{states: make(map[string]*wsLiveState)}
 
+// grantScope reads the state's scope. No mutex, and that is deliberate: the field is written once
+// in wsLiveNewState and never again (a resume keeps the state as built — the same rule as the
+// role), and a state is published to other goroutines only through wsLiveRegistry.mu, whose
+// release/re-acquire is the happens-before edge the race detector needs. Locking s.mu here would
+// also self-deadlock: wsLivePoll holds s.mu across src.items, and the closures read the scope from
+// inside it.
+func (s *wsLiveState) grantScope() map[string]bool {
+	return s.scope
+}
+
 // wsLiveResume resolves a connect's resume token to its state. It returns the state and whether the
-// caller's snapshots must be flagged resynced.
-func wsLiveResume(sub auth.Subject, token string) (*wsLiveState, bool) {
+// caller's snapshots must be flagged resynced. A known token returns the state as it was built —
+// with the scope of the connect that built it, exactly as with the role: the resume leg re-issues
+// the same caller's frames, not a fresh authorization, and a *new* connect is what re-resolves.
+func wsLiveResume(sub auth.Subject, scope map[string]bool, token string) (*wsLiveState, bool) {
 	if token == "" {
-		return wsLiveNewState(sub), false
+		return wsLiveNewState(sub, scope), false
 	}
 	wsLiveRegistry.mu.Lock()
 	defer wsLiveRegistry.mu.Unlock()
@@ -1402,7 +1469,7 @@ func wsLiveResume(sub auth.Subject, token string) (*wsLiveState, bool) {
 	}
 	// Well-formed but unknown: the server restarted, or the buffer aged past §13.1's five minutes. The
 	// spec's answer is a fresh stream whose snapshots say resynced: true.
-	state := wsLiveNewState(sub)
+	state := wsLiveNewState(sub, scope)
 	state.token = token
 	wsLiveRegistry.states[token] = state
 	return state, true
@@ -1461,7 +1528,7 @@ func (r *Router) wsLiveSnapshot(ctx context.Context, state *wsLiveState, resourc
 	if !ok {
 		return dto.WsSnapshotFrame{}, fmt.Errorf("api: ws/live has no resource %q", resource)
 	}
-	items, err := src.items(r, ctx)
+	items, err := src.items(r, state, ctx)
 	if err != nil {
 		return dto.WsSnapshotFrame{}, err
 	}
@@ -1491,7 +1558,7 @@ func (r *Router) wsLivePoll(ctx context.Context, state *wsLiveState) ([]dto.WsDe
 		if !ok {
 			continue
 		}
-		items, err := src.items(r, ctx)
+		items, err := src.items(r, state, ctx)
 		if err != nil {
 			return nil, err
 		}

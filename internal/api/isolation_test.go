@@ -128,7 +128,7 @@ func TestWSRegistryIsolationResetsTheLiveRegistry(t *testing.T) {
 
 	saved := snapshotWSRegistries()
 	for round := range 2 {
-		_, resynced := wsLiveResume(sub, token)
+		_, resynced := wsLiveResume(sub, nil, token)
 		if !resynced {
 			t.Fatalf("round %d: token %q came back known, want unknown-and-resynced — the previous round "+
 				"left it registered", round, token)
