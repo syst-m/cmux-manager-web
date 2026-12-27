@@ -4919,6 +4919,69 @@ nothing. It is recorded here so the asymmetry reads as a decision rather than an
 
 ---
 
+### F143 — a Makefile recipe whose output nothing ran, and a hint that printed its own `echo`
+
+F142's own rewrite introduced this. `wp-deploy-detect` turned `push-local`'s closing hint into a
+four-`echo` continuation and left the second and third `echo`s ending in a bare `\` instead of
+`; \`. A Makefile continuation is **line-folding**, not a statement boundary, so the shell folded
+those two into the `echo` above and `echo` became an *argument* of it. The hint an operator reads
+at the end of a build — the interface between "the build finished" and "here are the next three
+commands", §11.1's short route — printed:
+
+```
+  make deploy && make verify   (exit 0 = workload converged)
+                                whether 00-rbac.yaml also lands depends on what the echo                                 authorizer says for the identity in use; where this echo                                 identity is refused, 'make deploy-rbac' is the step
+```
+
+`make -s lint` was green on that tree. So were both shell suites, 34 cases between them.
+
+The class is F78's — **a check nobody runs** — wearing a shape this register had not met: the
+unrun thing is a *Makefile recipe*, not a script. `scripts/test_deploy.sh` and
+`scripts/test_kaniko_build.sh` both stub `kubectl` around `scripts/*.sh`; neither ever executed a
+Makefile recipe, and `push-local`'s hint is Makefile-internal `echo` prose. The one gate that does
+look at the hint's text — F142's case 19, the pin on that stale RBAC guarantee, which this entry
+does not quote verbatim because quoting it trips the pin — is a **source-text** gate, and the text
+it graded was fine. The output was not.
+
+**Status: Closed** — `wp-roll-fix`, 2026-12-27.
+
+- Two `;`, and a paragraph in `push-local`'s docblock stating the rule: every continuing line of a
+  recipe ends `;`, not `\` alone.
+- `scripts/test_push_local_hint.sh` (new), `make push-local-test`, joined to the `lint` umbrella and
+  `.PHONY` the way `scripts-test:`, `shell-test:` and `deploy-test:` are. It runs the **real**
+  `make push-local` against a stub `kubectl` on PATH — `get pod`, `get job/…`, `apply -f -`,
+  `wait`, `logs` — with `VERSION`/`TAG`/`COMMIT`/`NODE`/`CMXW_IMAGE` pinned, so nothing touches a
+  cluster, a network or git, and the expected output can be written literally.
+- It grades the captured **stdout**: exit 0, the Job reached `apply` with the pinned `nodeName` (so
+  the harness cannot pass on a make that never ran the recipe), the digest on its own line, the
+  hint as eight separate lines byte for byte in order, and no standalone `echo` token anywhere in
+  the output.
+- **Why the gate is not a source-text grep**, which is the part worth keeping: `echo "a" \` and
+  `echo "a"; \` are one character apart in source and a whole folded line apart in output, so a
+  source gate has to reimplement make's continuation rules to say anything and then it is a second,
+  weaker implementation of the thing being graded. It is also satisfied by the fix and by nothing
+  else — it cannot tell whether the recipe still runs, still parses the digest, or still reaches
+  the hint. The precedent for grading the artefact rather than its generator's source is
+  `coverage-check`'s docblock: a wrong generator produces a stale-but-self-consistent artefact that
+  passes a diff forever.
+- Mutation-tested, each mutation grep-confirmed on the copy before the run: restoring the original
+  two bare `\` endings fails 2 cases; removing the `;` from the hint's *first* line instead fails
+  the same 2, which is why all eight lines are asserted and not only the tail three; and swapping
+  in the historical `$1`-only stub (`PUSHLOCAL_STUB_OVERRIDE`) fails 4.
+
+**Residual, open.** The gate grades `push-local`'s hint and nothing else in the `Makefile`. Every
+other recipe with a continuation is in the same position — `deploy`, `render-check`, `verify` and
+the rest fold the same way, and a missing `;` in any of them is invisible to every gate in the tree.
+A general answer needs the stub-`kubectl` harness to grow per-target worlds (a `verify` recipe needs
+a cluster with a running workload, a `render-check` needs a committed tree), which is a larger
+change than this roll could carry; what is closed here is the precedent and the one target whose
+output an operator reads before every roll. The cheaper half that is *not* done: `bash -n` parses
+every `scripts/*.sh` but nothing parses the Makefile's recipes for continuation hygiene — `make -n`
+over all phony targets would at least prove each recipe assembles, though it would not have caught
+this one either, since the folded form is valid shell. Recorded rather than forced.
+
+---
+
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the

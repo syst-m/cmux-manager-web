@@ -2162,7 +2162,14 @@ make verify        # the running binary's build_info against the rendered manife
 ```
 
 `make push-local` prints steps 2–4 itself with the digest filled in, which is the short route
-through this sequence. Recovering the digest by hand, if the target's copy is gone: kaniko
+through this sequence. **That hint is graded by running the target, not by reading it** —
+`make push-local-test` (`scripts/test_push_local_hint.sh`, F143) runs `make push-local` against a
+stub `kubectl` and asserts the eight hint lines come out as eight lines with no folded `echo`
+token in any of them. The hint printed literal `echo`es for one roll because every continuation
+line must end `; \` and not `\` alone, and neither shell suite saw it: both stub `kubectl` around
+`scripts/*.sh`, and neither ever ran a Makefile recipe.
+
+Recovering the digest by hand, if the target's copy is gone: kaniko
 writes `Pushed <registry>/<repo>@sha256:<hex>`, so the delimiter between the repository and the
 digest is an `@`, not whitespace — a sed that accepts only whitespace matches nothing and reports
 "no digest parsed" from a build that pushed cleanly.
