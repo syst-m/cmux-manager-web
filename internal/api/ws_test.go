@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1247,14 +1248,20 @@ func TestWSInboundFrameLimitClosesTheSocket(t *testing.T) {
 	if err := conn.WriteMessage(websocket.BinaryMessage, oversized); err != nil {
 		t.Fatalf("write the oversized frame: %v", err)
 	}
-	// The server refuses the frame and ends the socket: the next read must fail (a close frame or
-	// an EOF), not sit there. On the unfixed tree the frame is accepted as stdin and this read
-	// times out — the failure is the 5 s deadline, which is the point.
+	// The server refuses the frame and ends the socket: the next read must fail with a close or an
+	// EOF. A *timeout* is the unfixed tree's signature — the frame was accepted as stdin, nothing
+	// bounded the read, and the deadline is the only thing ending it — so the timeout is the
+	// failure, not an acceptable error.
 	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatalf("set read deadline: %v", err)
 	}
-	if _, _, err := conn.ReadMessage(); err == nil {
+	_, _, err := conn.ReadMessage()
+	if err == nil {
 		t.Fatal("the oversized frame was accepted — ReadLimit is not set on the upgraded connection")
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		t.Fatal("the read timed out: the server accepted the oversized frame and said nothing — the limit is not in force")
 	}
 }
 
