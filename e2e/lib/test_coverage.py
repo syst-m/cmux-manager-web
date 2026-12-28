@@ -196,5 +196,210 @@ class TestReservedSegmentAgreement(unittest.TestCase):
                                 f"reserved segment {seg!r} maps to {page}, which web/src has no file for")
 
 
+# ——— the three axes F145 asked for —————————————————————————————————————————————
+#
+# The route table above guards the mapping the *old* grader got wrong. These guard the three
+# axes the rewrite added, and every one of them is written as a mutation the suite must catch:
+# `coverage-check` diffs a generated file against the tree that generated it, so a wrong
+# generator produces a stale-but-self-consistent COVERAGE.md and passes its own diff forever.
+
+class TestMechanicalFixes(unittest.TestCase):
+    """The two false negatives F145 names, as pairs."""
+
+    def test_a_tag_token_selector_in_a_string_is_a_selector(self):
+        """`aside.sidebar` was invisible: the guard read the dot as member access."""
+        for src, want in (
+            ("await expect(page.locator('aside.sidebar')).toBeVisible();", "sidebar"),
+            ("await expect(page.locator('table.table tbody tr')).toHaveCount(3);", "table"),
+            ("await page.click('button.btn');", "btn"),
+            ("await expect(trend.locator('svg.spark')).toHaveCount(2);", "spark"),
+        ):
+            with self.subTest(src=src):
+                self.assertIn(want, cov.spec_class_tokens(src))
+
+    def test_optional_chaining_is_still_not_a_selector(self):
+        """The guard the fix must not break: `body.error?.code` is not `.code`."""
+        self.assertNotIn("code", cov.code_class_tokens("const c = body.error?.code;"))
+        self.assertNotIn("code", cov.code_class_tokens("const c = row!.code;"))
+
+    def test_prose_abbreviations_do_not_become_class_tokens(self):
+        """`e.g. ade-sandbox` is prose, and a `.g` token would be evidence of nothing."""
+        self.assertNotIn("g", cov.selector_class_tokens("const hint = 'e.g. ade-sandbox';"))
+
+    def test_lib_files_are_evidence(self):
+        """`session.ts:190` is the assertion 16 of 21 legs make on the shell."""
+        g = cov.Grader()
+        g.inventory(); g.harness(); g.specs()
+        lib = [ls for ls in g.lib_specs if ls["name"] == "session.ts"][0]
+        hits = [r for r in lib["recs"] if "sidebar" in r.tokens and r.matcher == "toBeVisible"]
+        self.assertTrue(hits, "session.ts's `expect(page.locator('aside.sidebar')).toBeVisible()` "
+                              "is not parsed — the lib side of the evidence is invisible again")
+
+
+class TestAxis1Reachability(unittest.TestCase):
+    def setUp(self):
+        self.g = cov.Grader()
+        self.g.inventory(); self.g.harness()
+
+    def test_topology_maps_each_base_url_to_its_profile(self):
+        self.assertEqual(
+            self.g.consts, {"BASE_URL": "local", "OFF_BASE_URL": "off", "OIDC_BASE_URL": "oidc"}
+        )
+
+    def test_three_profiles_are_started_and_more_are_accepted(self):
+        """The 3-of-6 topology is the finding, not a rounding error."""
+        self.assertEqual(self.g.started, ["local", "off", "oidc"])
+        self.assertIn("both", self.g.unstarted)
+        self.assertEqual(sorted(self.g.accepted), ["both", "local", "none", "off", "oidc", "token"])
+
+    def test_projects_claim_files_by_match_and_ignore(self):
+        names = {p["name"]: p for p in self.g.projects}
+        self.assertEqual(cov.spec_projects("16-oidc-login.spec.ts", self.g.projects), ["chromium-oidc"])
+        self.assertEqual(cov.spec_projects("17-tenancy.spec.ts", self.g.projects), ["chromium-tenancy"])
+        self.assertEqual(cov.spec_projects("01-login.spec.ts", self.g.projects), ["chromium"])
+
+    def test_an_absolute_operand_only_leg_is_not_credited_with_the_project_profile(self):
+        """14 and 15 navigate exclusively to OFF_BASE_URL; calling them local legs is how a
+        component covered only where its defect cannot appear reads as covered."""
+        self.g.specs()
+        by_name = {s["name"]: s for s in self.g.leg_specs}
+        self.assertEqual(by_name["14-login-form.spec.ts"]["profiles"], {"off"})
+        self.assertEqual(by_name["15-logout.spec.ts"]["profiles"], {"off"})
+        self.assertEqual(by_name["01-login.spec.ts"]["profiles"], {"local"})
+        # 17 is both: relative navigations resolve against the local server, and one leg walks
+        # the issuer by absolute URL.
+        self.assertEqual(by_name["17-tenancy.spec.ts"]["profiles"], {"local", "oidc"})
+
+    def test_a_skip_gated_file_is_not_coverage(self):
+        self.g.specs()
+        by_name = {s["name"]: s for s in self.g.leg_specs}
+        self.assertTrue(all(l["skip_gated"] for l in by_name["16-oidc-login.spec.ts"]["legs"]))
+        self.assertFalse(any(l["skip_gated"] for l in by_name["01-login.spec.ts"]["legs"]))
+
+
+class TestAxis2Interaction(unittest.TestCase):
+    def test_a_multiline_expect_is_one_record_and_order_survives(self):
+        src = """
+await loc.click();
+await expect(
+  page.locator('.x'),
+  'because',
+).toHaveText('done');
+await expect(page).toHaveCount(0);
+"""
+        recs = cov.parse_records(src)
+        self.assertEqual([r.kind for r in recs], ["action", "assert", "assert"])
+        self.assertEqual(recs[1].matcher, "toHaveText")
+        self.assertEqual(recs[1].expected, "done")
+
+    def test_a_locator_built_in_one_statement_resolves_in_the_next(self):
+        """`const confirm = confirmOf(page); … await confirm.click();` — without the
+        variable table the click carries no locator and every guarded write reads untested."""
+        src = """
+const confirm = page.locator('.dialog-actions > button').nth(1);
+await confirm.click();
+"""
+        recs = cov.parse_records(src)
+        self.assertIn("dialog-actions", recs[-1].tokens)
+
+    def test_a_regex_literal_is_a_label(self):
+        self.assertEqual(cov.label_key("^Restart$"), "restart")
+        self.assertEqual(cov.label_key("Revoke ${ns}"), "revoke")
+        self.assertIsNone(cov.label_key("·"))
+
+    def test_an_assertion_repeated_after_an_action_is_not_a_consequence(self):
+        """13-confirm-dialog: the leg asserts the state label, clicks Confirm, and asserts
+        the same label again. That passes whether or not the pod restarted."""
+        g = cov.Grader(); g.inventory(); g.harness(); g.specs(); g.grade_interaction()
+        before = cov.Rec("assert", 1, "x"); before.matcher = "toHaveText"; before.tokens = {"dot"}; before.expected = "m.stateLabel"
+        after = cov.Rec("assert", 9, "y"); after.matcher = "toHaveText"; after.tokens = {"dot"}; after.expected = "m.stateLabel"
+        self.assertTrue(g._vacuous(after, [before]))
+        self.assertFalse(g._vacuous(after, []))
+
+    def test_the_tree_reports_type_to_confirm_as_two_of_four_gate_only(self):
+        """The audit's claim, re-derived: Machines' and NamespaceGrantPanel's guards are
+        driven to completion (18 and 17), ConfigAndKeys' two stop at `toBeEnabled()`."""
+        g = cov.Grader().build()
+        ttc = [c for c in g.components if c["name"] == "TypeToConfirm"][0]
+        verdicts = sorted(cs["verdict"] for cs in ttc["sites"])
+        self.assertEqual(verdicts.count("gate-only"), 2, verdicts)
+        self.assertEqual(verdicts.count("driven"), 2, verdicts)
+
+    def test_the_tree_reports_a_control_clicked_without_a_consequence(self):
+        g = cov.Grader().build()
+        md = [c for c in g.components if c["name"] == "MachineDetail"][0]
+        by_key = {ct["key"]: ct for ct in md["controls"]}
+        self.assertIn("restart", by_key)
+        self.assertNotEqual(by_key["restart"]["verdict"], "driven",
+                            "Restart reads as driven: the vacuity rule stopped working")
+        for key in ("pause", "resume", "rollout"):
+            self.assertEqual(by_key[key]["verdict"], "not driven", key)
+
+
+class TestAxis3Content(unittest.TestCase):
+    def test_a_tone_class_is_read_from_class_names_only(self):
+        """`key={`a-${k}`}` is a React key; `className={`chip chip-${tone}`}` is a tone."""
+        self.assertIn("chip", [n for n in cov._tone_names("x className={`chip chip-${tone}`}")])
+        self.assertNotIn("a", cov._tone_names("x key={`a-${k}`}"))
+
+    def test_a_data_attribute_is_observed_by_its_full_name(self):
+        specs = ["const s = await row.getAttribute('data-stream');"]
+        self.assertTrue(cov.encoding_observed("attribute", "stream", specs))
+        self.assertFalse(cov.encoding_observed("attribute", "stream", ["const s = 1;"]))
+
+    def test_a_react_key_is_not_a_tone_family_in_the_generated_matrix(self):
+        """The scoping has to survive into `build()`, not just the helper: reading tone
+        families from the whole body invents `a` and `b` out of Audit's diff-row keys, and
+        a grader that reports two fake tone gaps is a grader nobody reads."""
+        g = cov.Grader().build()
+        titles = " | ".join(gap["title"] for gap in g.gaps)
+        self.assertNotIn("tone class `a`", titles)
+        self.assertNotIn("tone class `b`", titles)
+        self.assertIn("tone class `chip`", titles)
+        self.assertIn("tone class `dot`", titles)
+        self.assertIn("tone class `lv`", titles)
+
+    def test_a_tone_family_has_to_be_named_by_the_spec(self):
+        """`toHaveClass` existing somewhere in the suite is not evidence about `lv-`."""
+        self.assertFalse(cov.encoding_observed("class", "lv", ["await expect(x).toHaveClass(/chip/);"]))
+        self.assertTrue(cov.encoding_observed("class", "lv", ["await expect(x).toHaveClass(/lv-error/);"]))
+
+    def test_the_tree_reports_meter_and_tone_classes_unasserted(self):
+        g = cov.Grader().build()
+        meter = [c for c in g.components if c["name"] == "Meter"][0]
+        self.assertFalse(any(e["observed"] for e in meter["encodings"]))
+        logrow = [c for c in g.components if c["name"] == "LogRow"][0]
+        by_name = {e["name"]: e for e in logrow["encodings"]}
+        self.assertTrue(by_name["stream"]["observed"], "05 reads data-stream; the grader lost it")
+        self.assertFalse(by_name["lv"]["observed"], "no spec names the level tone family")
+
+
+class TestAxis1Branches(unittest.TestCase):
+    def test_the_three_arms_the_suite_never_reaches(self):
+        """A collection arm the fixtures cannot produce, a failure arm no leg forces, and a
+        subject arm no leg renders as that subject."""
+        g = cov.Grader().build()
+        titles = " | ".join(gap["title"] for gap in g.gaps)
+        self.assertIn("containers.length > 1", titles)      # Logs' picker, one-container fixtures
+        self.assertIn("session.status === 'error'", titles)  # App's error arm, never forced
+        self.assertIn("read-only arm", titles)               # NamespaceGrantPanel's member arm
+
+    def test_the_skip_gated_file_is_reported_as_a_gap(self):
+        """A file whose legs skip is not coverage — and the report has to say so, or the
+        flag being computed is not the same thing as the grader using it."""
+        g = cov.Grader().build()
+        named = [gap["title"] for gap in g.gaps if "16-oidc-login" in gap["title"]]
+        self.assertTrue(named, "16-oidc-login.spec.ts's skip-gated legs are not reported")
+        self.assertIn("skip-gated", named[0])
+
+    def test_a_benign_status_arm_is_not_reported_as_a_failure(self):
+        """The shell's `anon` arm renders on every leg's first paint. Calling it untested is
+        the noise that makes a gap list unreadable."""
+        g = cov.Grader().build()
+        titles = " | ".join(gap["title"] for gap in g.gaps)
+        self.assertNotIn("session.status === 'anon'", titles)
+        self.assertNotIn("session.status === 'checking'", titles)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
