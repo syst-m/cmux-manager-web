@@ -11,11 +11,15 @@ re-derivation** followed on `wp-g12-matrix` — the wizard-correctness (`da47efd
 (`ed9be75`) merges moved every figure, both open gaps, and the rows that quoted them, again in the
 direction of understatement.
 
-**The counts, re-measured on `wp-g12-matrix` on 2026-12-26:** 40 vitest files / **339** tests
-(`npx vitest run`, every file `passed`, `Type Errors  no errors`), **72** Playwright tests across
-**20** legs (`npx playwright test --list` → "Total: 72 tests in 20 files"; by project, 60
+**The counts, re-measured on `wp-login-reach` on 2026-12-28:** 40 vitest files / **339** tests,
+**76** Playwright tests across **21** legs (`make e2e` → "76 passed"; by project, 64
+`[chromium]`, 7 `[chromium-tenancy]`, 5 `[chromium-oidc]`) — the delta is leg
+**21-login-form-auth-on** (4 tests), the auth-on login-form leg G4's re-scoped closure could never
+have had. The previous measurement — on `wp-g12-matrix`, 2026-12-26: 40 vitest files / **339**
+tests (`npx vitest run`, every file `passed`, `Type Errors  no errors`), **72** Playwright tests
+across **20** legs (`npx playwright test --list` → "Total: 72 tests in 20 files"; by project, 60
 `[chromium]`, 7 `[chromium-tenancy]`, 5 `[chromium-oidc]`), plus the Go suite (`make cover` →
-**79.6%**, gate 70%). The previous measurement — 337 tests, 70 Playwright tests across 19 legs,
+**79.6%**, gate 70%). The one before that — 337 tests, 70 Playwright tests across 19 legs,
 79.4% — was right for `8832d76`, its own base, and is the previous entry in the same aging curve.
 
 **What moved since `8832d76`.** Two merges landed underneath the last re-derivation.
@@ -97,24 +101,24 @@ does *not* claim: it does not claim these figures hold on whatever commit merges
 |---|---|---|---|
 | `go test ./internal/...` (`make test`, `make cover`) | Go only | handlers, auth, the kube projections, the DTOs | anything about rendering |
 | vitest + jsdom (`cd web && npm test`) — 40 files, 339 tests | `web/src/**/*.test.ts(x)` | component logic, the fetch contract in `api/client.ts`, the DOM the components produce | the built bundle, CSS, asset paths, real fetch, real navigation |
-| Playwright (`make e2e`) — `e2e/journeys/*.spec.ts`, 20 legs, 72 tests, across three browser projects | a real Chromium on the real `bin/cmxweb` | the embedded bundle, the CSS token system surviving a build, real HTTP against the fixture cluster, cross-checking rendered values against `e2e/fixtures/kube.json` | a state the fixture cluster cannot produce (see the gaps register) |
+| Playwright (`make e2e`) — `e2e/journeys/*.spec.ts`, 21 legs, 76 tests, across three browser projects | a real Chromium on the real `bin/cmxweb` | the embedded bundle, the CSS token system surviving a build, real HTTP against the fixture cluster, cross-checking rendered values against `e2e/fixtures/kube.json` | a state the fixture cluster cannot produce (see the gaps register) |
 
 The matrix's core column is the **bug class only the third layer catches**: a page that renders fine but
 shows the wrong number. A component test asserts a component against a fixture the test itself wrote; the
 journey asserts the same page against the data the *server* derived from the same file the spec reads.
 
-**The 20 legs are not one project, and the split is about TLS, not about auth.**
-`e2e/playwright.config.ts` declares three projects. **`[chromium]`** — 60 tests over 18 files — is
+**The 21 legs are not one project, and the split is about TLS, not about auth.**
+`e2e/playwright.config.ts` declares three projects. **`[chromium]`** — 64 tests over 19 files — is
 everything except 16 and 17, which it `testIgnore`s. **`[chromium-oidc]`** — 5 tests, `16-oidc-login.spec.ts`
 alone — carries its own `baseURL` (`OIDC_BASE_URL`) and `ignoreHTTPSErrors`, because mid-flow the
 browser stops on the issuer's pages and the issuer's certificate is signed by the freeidp CA the
 Chromium profile does not trust; `ignoreHTTPSErrors` is a *context* setting, so the file that visits
-the issuer carries it and the eighteen that do not keep their TLS honestly. **`[chromium-tenancy]`** —
+the issuer carries it and the nineteen that do not keep their TLS honestly. **`[chromium-tenancy]`** —
 7 tests, `17-tenancy.spec.ts` alone — is the same trick for the same reason at lower cost: same engine,
 same device, the top-level `baseURL` (the local server, which is 17's subject), plus `ignoreHTTPSErrors`
 and `trace: 'off'`, because 17's seventh test walks the authorization-code flow and so visits the issuer.
-The consequence for this matrix is that a leg number does not identify an environment: 72 tests across 20
-files are not 72 tests against one server, and 16's five tests never load the app under the origin the
+The consequence for this matrix is that a leg number does not identify an environment: 76 tests across 21
+files are not 76 tests against one server, and 16's five tests never load the app under the origin the
 other legs use.
 
 ### Legend for the state columns

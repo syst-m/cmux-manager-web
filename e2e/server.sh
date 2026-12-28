@@ -26,10 +26,11 @@
 #   E2E_AUTH        the app group's auth mode for this instance — the profile (default `local`).
 #                   `local` is the suite's original profile: the app group is gated and the legs log
 #                   in through the API. `off` is the second profile WP50 added (matrix G4): the app
-#                   group serves the SPA unauthenticated, which is the only mode in which the login
-#                   *form* is fillable in a browser — the SPA's loadSession renders it on a 401 from
-#                   /api/v1/me, and off is the only mode that answers 401 to an anonymous read while
-#                   still serving `/`. `oidc` is the third WP78 added: the app group is gated like
+#                   group itself serves unauthenticated. Historically off was *the* profile on which
+#                   the login *form* was fillable in a browser — until wp-login-reach's spaGate made
+#                   every mode's `/` answer an anonymous HTML navigation with the shell, so the form
+#                   is fillable everywhere now (leg 21 fills it on `local`, leg 14 still grades off).
+#                   `oidc` is the third WP78 added: the app group is gated like
 #                   local, but its users come from the real issuer — this is the profile 16-oidc-login
 #                   walks through the live authorization-code flow. Any value api.md §2.1 names
 #                   (oidc|local|token|both|off|none) is accepted; the three the harness is built

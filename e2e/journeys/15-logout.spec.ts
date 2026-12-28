@@ -8,9 +8,10 @@
  * control in the Topbar. This leg proves both halves of that sentence from a real browser.
  *
  * Why the off profile, as in 14-login-form: the sign-out control lives in the authenticated shell,
- * and on the **local** profile an anonymous GET / answers the 401 envelope (lib/session's header
- * names the rule), so the form that mints the session to sign out of is fillable only on the off
- * profile. Every navigation here is the absolute `OFF_BASE_URL` URL for the same reason leg 14 uses
+ * and when this leg was written an anonymous GET / on the **local** profile answered the 401
+ * envelope, so the form that mints the session to sign out of was fillable only on the off
+ * profile. (wp-login-reach's spaGate made the form fillable in every auth mode since; the off
+ * profile remains this leg's subject, and 21 covers the auth-on form.) Every navigation here is the absolute `OFF_BASE_URL` URL for the same reason leg 14 uses
  * it: `page.goto('/…')` would resolve against the local server's baseURL, and the cookie the off
  * server issues is host-scoped — a jar polluted by the wrong server is exactly what the logout
  * assertions would then grade.
