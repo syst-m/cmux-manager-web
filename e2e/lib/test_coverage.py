@@ -347,6 +347,18 @@ class TestAxis3Content(unittest.TestCase):
         self.assertTrue(cov.encoding_observed("attribute", "stream", specs))
         self.assertFalse(cov.encoding_observed("attribute", "stream", ["const s = 1;"]))
 
+    def test_a_react_key_is_not_a_tone_family_in_the_generated_matrix(self):
+        """The scoping has to survive into `build()`, not just the helper: reading tone
+        families from the whole body invents `a` and `b` out of Audit's diff-row keys, and
+        a grader that reports two fake tone gaps is a grader nobody reads."""
+        g = cov.Grader().build()
+        titles = " | ".join(gap["title"] for gap in g.gaps)
+        self.assertNotIn("tone class `a`", titles)
+        self.assertNotIn("tone class `b`", titles)
+        self.assertIn("tone class `chip`", titles)
+        self.assertIn("tone class `dot`", titles)
+        self.assertIn("tone class `lv`", titles)
+
     def test_a_tone_family_has_to_be_named_by_the_spec(self):
         """`toHaveClass` existing somewhere in the suite is not evidence about `lv-`."""
         self.assertFalse(cov.encoding_observed("class", "lv", ["await expect(x).toHaveClass(/chip/);"]))
@@ -371,6 +383,14 @@ class TestAxis1Branches(unittest.TestCase):
         self.assertIn("containers.length > 1", titles)      # Logs' picker, one-container fixtures
         self.assertIn("session.status === 'error'", titles)  # App's error arm, never forced
         self.assertIn("read-only arm", titles)               # NamespaceGrantPanel's member arm
+
+    def test_the_skip_gated_file_is_reported_as_a_gap(self):
+        """A file whose legs skip is not coverage — and the report has to say so, or the
+        flag being computed is not the same thing as the grader using it."""
+        g = cov.Grader().build()
+        named = [gap["title"] for gap in g.gaps if "16-oidc-login" in gap["title"]]
+        self.assertTrue(named, "16-oidc-login.spec.ts's skip-gated legs are not reported")
+        self.assertIn("skip-gated", named[0])
 
     def test_a_benign_status_arm_is_not_reported_as_a_failure(self):
         """The shell's `anon` arm renders on every leg's first paint. Calling it untested is
