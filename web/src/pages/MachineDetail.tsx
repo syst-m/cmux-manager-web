@@ -16,14 +16,18 @@ import type {
   DriftReport,
   DryRunResponse,
   K8sEvent,
+  MachineOwnerResponse,
   MetricsPoint,
   SessionActionResult,
   SessionDetail,
   SessionMetrics,
   SessionStats,
+  User,
   WriteResult,
 } from '../api/types';
 import { isDryRun } from '../api/types';
+import { sessionStore, toast } from '../state/app';
+import { useStore } from '../state/store';
 import { Card, CardHead } from '../components/Card';
 import { StatusDot, STATE_LABEL, uiState } from '../components/StatusDot';
 import { Meter, MeterRow } from '../components/Meter';
@@ -32,6 +36,7 @@ import { ConfirmDialog, type PlanLine, type PlanState } from '../components/Conf
 import { DegradedPanel, ErrorPanel } from '../components/EmptyState';
 import { SkelRows } from '../components/Skeleton';
 import { Fingerprint } from '../components/Fingerprint';
+import { TypeToConfirm } from '../components/TypeToConfirm';
 import { displayValue, gib, humanQuantity, parseQuantity, relTime } from '../lib/format';
 
 type ActionKind = 'restart' | 'rollout' | 'scale';
@@ -75,10 +80,24 @@ function planFromResult(r: SessionActionResult): PlanLine[] {
 
 export function MachineDetail() {
   const { name = '' } = useParams<{ name: string }>();
+  const me = useStore(sessionStore).me;
+  // Reachability and owner reassignment are the admin surface's leg of machine
+  // access: the user list they derive from is `x-role: admin` (§9.1), so a member
+  // visitor issues neither read and sees neither control.
+  const isAdmin = me?.role === 'admin';
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [drift, setDrift] = useState<DriftReport | null>(null);
   const [stats, setStats] = useState<SessionStats | null>(null);
   const [metrics, setMetrics] = useState<SessionMetrics | null>(null);
+  const [owner, setOwner] = useState<MachineOwnerResponse | null>(null);
+  const [accounts, setAccounts] = useState<User[] | null>(null);
+  // The owner reassignment form's state. Declared up here with the rest: the
+  // page's two early returns (error, not-yet-loaded) sit between this block and
+  // the handlers below, and a hook may not live after a conditional return.
+  const [ownerChanging, setOwnerChanging] = useState(false);
+  const [ownerDraft, setOwnerDraft] = useState('');
+  const [ownerConfirm, setOwnerConfirm] = useState('');
+  const [ownerBusy, setOwnerBusy] = useState(false);
   const [err, setErr] = useState<Error | null>(null);
   const [pending, setPending] = useState<PendingAction | null>(null);
 
@@ -87,20 +106,26 @@ export function MachineDetail() {
     setDetail(null);
     try {
       // Independent loads: a degraded metrics proxy must not take the page down.
-      const [d, dr, st, mt] = await Promise.all([
+      const [d, dr, st, mt, ow, us] = await Promise.all([
         api.getSession(name),
         api.sessionDrift(name).catch(() => null),
         api.sessionStats(name).catch(() => null),
         api.sessionMetrics(name, '1h', '60s').catch(() => null),
+        api.sessionOwner(name).catch(() => null),
+        // Admin-only read, issued only for an admin: the reachability card derives
+        // from it, and a member must never probe the user list from a machine page.
+        isAdmin ? api.listUsers().catch(() => null) : Promise.resolve(null),
       ]);
       setDetail(d);
       setDrift(dr);
       setStats(st);
       setMetrics(mt);
+      setOwner(ow);
+      setAccounts(us?.users ?? null);
     } catch (e) {
       setErr(e instanceof Error ? e : new Error(String(e)));
     }
-  }, [name]);
+  }, [name, isAdmin]);
 
   useEffect(() => {
     void load();
@@ -143,6 +168,29 @@ export function MachineDetail() {
       // The failure rides the toast queue; the page reloads its truth.
       window.dispatchEvent(new CustomEvent('cmx-toast', { detail: errorName(e) }));
       void load();
+    }
+  };
+
+  // ——— owner reassignment (index row 51): the §1.7 pair, one key ———
+  const reassignOwner = async (): Promise<void> => {
+    if (ownerBusy || !ownerDraft.trim() || ownerConfirm.trim() !== detail.id) return;
+    setOwnerBusy(true);
+    const key = newIdempotencyKey();
+    const body = { owner: ownerDraft.trim() };
+    try {
+      // The pair NamespaceGrantPanel established: write under the key, replay
+      // with ?confirm=true under the same key if the gate answers the plan.
+      let result: WriteResult<MachineOwnerResponse> = await api.setSessionOwner(detail.id, body, { idempotencyKey: key });
+      if (isDryRun(result)) result = await api.setSessionOwner(detail.id, body, { idempotencyKey: key, confirm: true });
+      setOwnerChanging(false);
+      setOwnerDraft('');
+      setOwnerConfirm('');
+      toast(isDryRun(result) ? 'Owner change planned (dry run)' : `Owner is now ${body.owner}`);
+      void load();
+    } catch (e) {
+      toast(errorName(e), 'error');
+    } finally {
+      setOwnerBusy(false);
     }
   };
 
@@ -270,9 +318,56 @@ export function MachineDetail() {
             <span className="v">{detail.node ?? '—'}</span>
           </div>
           <div className="access-row">
-            <span className="k">owner</span>
+            <span className="k">controller</span>
             <span className="v">{(detail.ownerRefs ?? []).map((o) => `${o.kind}/${o.name}`).join(', ') || '—'}</span>
           </div>
+          <div className="access-row">
+            <span className="k">owner</span>
+            <span className="v" data-testid="machine-owner">
+              {owner?.owner ?? '—'}
+              {isAdmin && (
+                <button
+                  className="btn btn-sm"
+                  style={{ marginLeft: 'var(--s-2)' }}
+                  onClick={() => setOwnerChanging((c) => !c)}
+                >
+                  {ownerChanging ? 'cancel' : 'change…'}
+                </button>
+              )}
+            </span>
+          </div>
+          {isAdmin && ownerChanging && (
+            <div className="owner-change" style={{ marginTop: 'var(--s-3)' }}>
+              <div className="field">
+                <label htmlFor="owner-new">New owner (the cmux.io/owner stamp)</label>
+                <input
+                  id="owner-new"
+                  value={ownerDraft}
+                  spellCheck={false}
+                  autoComplete="off"
+                  placeholder="e.g. alice"
+                  onChange={(e) => setOwnerDraft(e.target.value)}
+                />
+              </div>
+              <div style={{ marginTop: 'var(--s-2)' }}>
+                <TypeToConfirm
+                  word={detail.id}
+                  value={ownerConfirm}
+                  onChange={setOwnerConfirm}
+                  hint="Reassignment moves the stamp only — access is the grant set (§9.2), unchanged."
+                />
+              </div>
+              <div style={{ marginTop: 'var(--s-3)', display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={reassignOwner}
+                  disabled={!ownerDraft.trim() || ownerConfirm.trim() !== detail.id || ownerBusy}
+                >
+                  Reassign owner
+                </button>
+              </div>
+            </div>
+          )}
           {/* M1: SecretRef is {name, fingerprint, byteLength?, lastModified?} — no keys[]. */}
           {(detail.secretRefs ?? []).map((sr) => (
             <div className="access-row" key={sr.name}>
@@ -283,6 +378,8 @@ export function MachineDetail() {
             </div>
           ))}
         </Card>
+
+        {isAdmin && <ReachabilityCard namespace={detail.namespace} accounts={accounts} />}
 
         <Card>
           <CardHead title="Lifecycle" />
@@ -370,6 +467,64 @@ async function dryPlan(call: Promise<WriteResult<SessionActionResult>>): Promise
     if (e instanceof ApiError && e.code === 'dry_run_required') return { status: 'ready', lines: planFrom(e) };
     return { status: 'failed', message: errorName(e) };
   }
+}
+
+/**
+ * ReachabilityCard — who can reach this machine, and why. A **read over existing
+ * data**, never a second ACL: it reproduces `sessionScope`'s ruling (internal/api
+ * sessions.go) from the same inputs it rules on — a subject is unscoped iff
+ * admin, and every other subject is admitted iff their §9.2 grant set names the
+ * machine's namespace. The accounts come from `GET /api/v1/users` (§9.1), which
+ * is admin-only by the route's own `x-role`, so the derivation cannot leak a
+ * machine outside a member's grant set: a member never issues the read, and the
+ * card is not rendered for them at all.
+ */
+function ReachabilityCard({ namespace, accounts }: { namespace?: string; accounts: User[] | null }) {
+  const granted = (accounts ?? []).filter((u) => (u.namespaces ?? []).includes(namespace ?? ''));
+  return (
+    <Card>
+      <CardHead title="Reachability" />
+      {accounts === null ? (
+        <p className="hint">
+          The user list is unavailable — reachability is derived from it (§9.1) and cannot be shown without it.
+        </p>
+      ) : (
+        <>
+          <div className="reach-row" data-testid="reach-admins" style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--s-3)' }}>
+            <span>
+              <strong>every admin</strong>
+            </span>
+            <span className="hint">unscoped — sessionScope returns nil for admins</span>
+          </div>
+          {granted.length === 0 ? (
+            <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
+              No account's grant set names <code style={{ fontFamily: 'var(--font-mono)' }}>{namespace ?? '—'}</code> — only
+              admins reach this machine.
+            </p>
+          ) : (
+            granted.map((u) => (
+              <div
+                className="reach-row"
+                key={u.id ?? u.username}
+                data-testid={`reach-${u.username}`}
+                data-namespace={namespace}
+                style={{ display: 'flex', justifyContent: 'space-between', gap: 'var(--s-3)', marginTop: 'var(--s-2)' }}
+              >
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--fs-sm)' }}>{u.username}</span>
+                <span className="hint">
+                  {u.role ?? '—'} · grant: <code style={{ fontFamily: 'var(--font-mono)' }}>{namespace}</code>
+                </span>
+              </div>
+            ))
+          )}
+          <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
+            Derived from the same predicate sessionScope enforces per request: admins unscoped, everyone else admitted iff
+            their grant set names the machine's namespace. Change access in Users — not here.
+          </p>
+        </>
+      )}
+    </Card>
+  );
 }
 
 function EventsList({ name }: { name: string }) {

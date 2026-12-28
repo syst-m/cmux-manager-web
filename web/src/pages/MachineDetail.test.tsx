@@ -13,7 +13,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
 import { MachineDetail } from './MachineDetail';
 import * as fx from '../test/fixtures';
-import { click, mount, res, resetStores, tableWith, text } from '../test/harness';
+import { click, mount, res, resetStores, setValue, tableWith, text } from '../test/harness';
+import { toastStore } from '../state/app';
 // The third source: the collector allowlist grades the metric names this page asks for,
 // so the page is checked against the Go and not merely against itself (WP38's Tests note).
 import machineDetailSrc from './MachineDetail.tsx?raw';
@@ -51,6 +52,8 @@ describe('MachineDetail', () => {
         `GET /api/v1/sessions/${fx.SESSION}/drift`,
         `GET /api/v1/sessions/${fx.SESSION}/events?limit=20`,
         `GET /api/v1/sessions/${fx.SESSION}/metrics?range=1h&step=60s`,
+        // Index row 50 — the owner read rides the page's loads (wp-users-rbac).
+        `GET /api/v1/sessions/${fx.SESSION}/owner`,
         `GET /api/v1/sessions/${fx.SESSION}/stats`,
       ].sort(),
     );
@@ -203,5 +206,75 @@ describe('MachineDetail', () => {
     expect(text(dialog)).toContain('Scaled back up on its committed spec.');
     expect(dialog.querySelector('.pause-note')).toBeNull();
     expect(text(dialog)).not.toContain('tmux sessions');
+  });
+
+  // ——— wp-users-rbac: owner + reachability ———
+
+  it('a member sees the owner stamp but no reachability card and never reads the user list', async () => {
+    // fx.user is a member: the admin-only read (§9.1) must not be issued from
+    // this page, and the derived card must not render.
+    const m = mount(`/machines/${fx.SESSION}`, page);
+    await m.load();
+    expect(m.calls.some((c) => c.url.startsWith('/api/v1/users'))).toBe(false);
+    expect(m.container.querySelector('[data-testid="machine-owner"]')?.textContent).toContain('sam');
+    expect(m.container.querySelector('[data-testid="reach-admins"]')).toBeNull();
+    expect(text(m.container)).not.toContain('Reachability');
+    expect(text(m.container)).not.toContain('change…');
+  });
+
+  it('an admin sees who can reach the machine and why, derived from the grant set', async () => {
+    resetStores({ ...fx.user, role: 'admin' });
+    const m = mount(`/machines/${fx.SESSION}`, page);
+    await m.load();
+    // The derivation's source: the admin-only list, issued because the caller is admin.
+    expect(m.calls.some((c) => c.url === '/api/v1/users')).toBe(true);
+    // The two rows the fixture predicts: every admin (unscoped), and sam — whose
+    // grant set names the machine's namespace (cmux-u-sam).
+    expect(m.container.querySelector('[data-testid="reach-admins"]')).toBeTruthy();
+    const row = m.container.querySelector('[data-testid="reach-sam"]') as HTMLElement;
+    expect(row).toBeTruthy();
+    expect(row.getAttribute('data-namespace')).toBe('cmux-u-sam');
+    expect(text(row)).toContain('grant: cmux-u-sam');
+    // The derivation is stated, not implied: the card says which predicate it mirrors.
+    expect(text(m.container)).toContain('sessionScope');
+  });
+
+  it('the owner reassignment walks the TypeToConfirm + §1.7 pair and lands the write (B4)', async () => {
+    resetStores({ ...fx.user, role: 'admin' });
+    const m = mount(`/machines/${fx.SESSION}`, page);
+    await m.load();
+
+    const change = [...m.container.querySelectorAll('button')].find((b) => b.textContent === 'change…');
+    click(change as Element);
+    // The form opens guarded: nothing can submit until the machine name is typed.
+    const draft = m.container.querySelector('#owner-new') as HTMLInputElement;
+    const reassign = [...m.container.querySelectorAll('button')].find((b) => b.textContent === 'Reassign owner') as HTMLButtonElement;
+    expect(reassign.hasAttribute('disabled')).toBe(true);
+    setValue(draft, 'alice');
+    expect(reassign.hasAttribute('disabled')).toBe(true); // the confirm word is still missing
+    const confirmInput = m.container.querySelector('.owner-change input[placeholder]') as HTMLInputElement;
+    // The TypeToConfirm input is the one whose placeholder is the machine name.
+    const word = [...m.container.querySelectorAll('.owner-change input')].find((i) => i.getAttribute('placeholder') === fx.SESSION) as HTMLInputElement;
+    expect(word).toBeTruthy();
+    expect(confirmInput).toBeTruthy();
+    setValue(word, fx.SESSION);
+    expect(reassign.hasAttribute('disabled')).toBe(false);
+
+    const before = m.calls.length;
+    click(reassign);
+    await m.load();
+
+    const put = m.calls[before];
+    expect(put.method).toBe('PUT');
+    expect(put.url.split('?')[0]).toBe(`/api/v1/sessions/${fx.SESSION}/owner`);
+    expect(JSON.parse(put.body ?? '{}')).toEqual({ owner: 'alice' });
+    // §2.5 and §1.7: the marker and one key for the operation.
+    expect(put.headers['x-cmxweb']).toBe('1');
+    expect(put.headers['idempotency-key']).toBeTruthy();
+    // The form closes; the consequence rides the toast queue — the page
+    // dispatches into the store, the shell renders it, so the assertion reads
+    // the store (the Toasts region lives in App, not in this page's container).
+    expect(m.container.querySelector('.owner-change')).toBeNull();
+    expect(toastStore.get().map((t) => t.msg)).toContain('Owner is now alice');
   });
 });

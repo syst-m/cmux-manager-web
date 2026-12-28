@@ -632,6 +632,24 @@ export interface NamespaceListResponse {
   totalCount: number;
 }
 
+// ─── Machine owner (index rows 50–51, wp-users-rbac) — the D8 stamp ────────
+
+/**
+ * `MachineOwnerResponse` — the `cmux.io/owner` annotation off the machine's
+ * StatefulSet. Nullable because the absence is a real state: a fixture machine,
+ * or one created before the stamp existed, answers `{"owner": null}`.
+ */
+export interface MachineOwnerResponse {
+  owner?: string | null;
+}
+
+/** `MachineOwnerChangeRequest` — the body of `PUT /api/v1/sessions/{id}/owner`; `owner` required. */
+export interface MachineOwnerChangeRequest {
+  owner: string;
+  /** Feeds the audit entry. */
+  message?: string;
+}
+
 // ─── M10: terminal sessions (index rows 46–49) — the ts_ rows ──────────────
 
 /**
