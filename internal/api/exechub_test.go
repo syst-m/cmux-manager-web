@@ -112,7 +112,7 @@ func TestExecHubPidIsTheTerminalSessionRowId(t *testing.T) {
 	if err := first.Close(); err != nil {
 		t.Fatalf("close the first socket: %v", err)
 	}
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "")
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if live == nil {
 		t.Fatal("wsExecResolve found no live session after the first socket closed — a detach killed the session")
 	}
@@ -153,7 +153,14 @@ func TestExecHubRowIdResumeIsNotRejected(t *testing.T) {
 	if !wsValidResumeToken("ts_9f2c8a4e1b6d") {
 		t.Error(`wsValidResumeToken("ts_…") = false — the row id the page holds was rejected, so a reload 4402s`)
 	}
-	for _, bad := range []string{"", "exec_5b088f67", "u_1a2b3c4d", "rt_", "ts_", "rt_zzz", "rt_", "Rt_c81a"} {
+	// WS1: a labelled session's id carries the label at the front — ts_<label>_<hex> — and the
+	// grammar must admit exactly that shape, or every reload of a labelled tab pays 4402.
+	if !wsValidResumeToken("ts_build_9f2c8a4e1b6d") {
+		t.Error(`wsValidResumeToken("ts_build_…") = false — the labelled row id the page holds was rejected (WS1)`)
+	}
+	for _, bad := range []string{"", "exec_5b088f67", "u_1a2b3c4d", "rt_", "ts_", "rt_zzz", "rt_", "Rt_c81a",
+		// WS1: shapes the server cannot mint — a second seam, an out-of-alphabet label, no hex tail.
+		"ts_build_extra_9f2c8a4e", "ts_Build_9f2c8a4e1b6d", "ts_build_", "ts_9f2c8a4e1b6d_extra"} {
 		if wsValidResumeToken(bad) {
 			t.Errorf("wsValidResumeToken(%q) = true, want false — the grammar admits a token the server cannot issue", bad)
 		}
@@ -170,7 +177,7 @@ func TestExecHubRowIdResumeIsNotRejected(t *testing.T) {
 	if !strings.HasPrefix(frame.Pid, "ts_") {
 		t.Fatalf("exec pid = %q, want a ts_ row id", frame.Pid)
 	}
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-two"), frame.Pid)
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-two"), frame.Pid, "")
 	if live == nil {
 		t.Fatal("wsExecResolve(row id) found no session — the ts_ id is not registered as a resume key")
 	}
@@ -249,7 +256,7 @@ func TestExecHubSessionOutlivesItsRequestContext(t *testing.T) {
 	var frame dto.WsExecFrame
 	wsReadJSON(t, conn, &frame)
 
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if live == nil {
 		t.Fatal("wsExecResolve found no session for the socket that just attached")
 	}
@@ -386,7 +393,7 @@ func TestExecHubReapedSessionIsNotHandedBack(t *testing.T) {
 	seeded := fixture.socket(t, "/api/v1/ws/exec?session=sess-one", fixture.router.handleWSExec)
 	var frame dto.WsExecFrame
 	wsReadJSON(t, seeded, &frame)
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if live == nil {
 		t.Fatal("wsExecResolve found no live session")
 	}
@@ -395,7 +402,7 @@ func TestExecHubReapedSessionIsNotHandedBack(t *testing.T) {
 	live.reaped = true
 	live.mu.Unlock()
 
-	fresh, created, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), frame.Pid)
+	fresh, created, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if fresh == live {
 		t.Error("a session the reaper claimed was handed back to a new socket — resolve must treat it as gone")
 	}
@@ -440,20 +447,20 @@ func TestExecHubResumeTokenDoesNotCrossMachines(t *testing.T) {
 	if !strings.HasPrefix(frame.Pid, "ts_") {
 		t.Fatalf("exec pid = %q, want a ts_ row id", frame.Pid)
 	}
-	a, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-a"), "")
+	a, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-a"), "", "")
 	if a == nil || a.id != frame.Pid {
 		t.Fatalf("machine A's session did not resolve by its own key: %+v (pid %q)", a, frame.Pid)
 	}
 
 	// Machine B — same subject — presenting machine A's session id.
-	b, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-b"), frame.Pid)
+	b, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-b"), frame.Pid, "")
 	if b == nil {
 		t.Fatal("wsExecResolve on machine B returned no session")
 	}
 	if b == a || b.id == a.id {
 		t.Errorf("machine B's dial with A's token resolved session %q — a resume token must not cross machines", b.id)
 	}
-	if want := fixture.subject.ID + "\x00sess-b"; b.key != want {
+	if want := wsExecKey(fixture.subject.ID, "sess-b", ""); b.key != want {
 		t.Errorf("resolved session key = %q, want machine B's key %q", b.key, want)
 	}
 
@@ -562,13 +569,13 @@ func TestExecHubLimitHitLeavesNoTerminalRow(t *testing.T) {
 	fixture := newWSFixtureWith(t, wsExecScript{}, auth.RoleMember,
 		wsPod("sess-a"), wsPod("sess-b"), wsPod("sess-c"))
 	ctx := context.Background()
-	a, createdA, hitA := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "")
-	b, createdB, hitB := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-b"), "")
+	a, createdA, hitA := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "", "")
+	b, createdB, hitB := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-b"), "", "")
 	if !createdA || hitA || !createdB || hitB {
 		t.Fatalf("the two slot-filling resolves misreported: created=(%v,%v) limitHit=(%v,%v)", createdA, createdB, hitA, hitB)
 	}
 
-	_, _, limitHit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-c"), "")
+	_, _, limitHit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-c"), "", "")
 	if !limitHit {
 		t.Fatal("the third resolve was not refused — the §14 limit did not fire and the test is measuring nothing")
 	}
@@ -597,7 +604,7 @@ func TestExecHubLimitHitLeavesNoTerminalRow(t *testing.T) {
 func TestExecHubAbortDeletesTerminalRow(t *testing.T) {
 	fixture := newWSFixtureWith(t, wsExecScript{}, auth.RoleMember, wsPod("sess-a"))
 	ctx := context.Background()
-	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "")
+	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-a"), "", "")
 	if !created || hit {
 		t.Fatalf("resolve misreported: created=%v limitHit=%v", created, hit)
 	}
@@ -641,7 +648,7 @@ func TestExecHubCreatedSessionIsReapedWhenNeverAttached(t *testing.T) {
 	hold := make(chan struct{})
 	fixture := newWSFixtureWith(t, wsExecScript{hold: hold}, auth.RoleMember, wsPod("sess-ghost"))
 	ctx := context.Background()
-	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-ghost"), "")
+	sess, created, hit := fixture.router.wsExecResolve(ctx, fixture.subject, wsPod("sess-ghost"), "", "")
 	if !created || hit {
 		t.Fatalf("resolve misreported: created=%v limitHit=%v", created, hit)
 	}

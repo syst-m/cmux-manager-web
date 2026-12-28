@@ -686,6 +686,10 @@ type WsExecFrame struct {
 	Type      string    `json:"type,omitempty"`
 	Pid       string    `json:"pid,omitempty"`
 	StartedAt Timestamp `json:"startedAt,omitempty"`
+	// Tab is WS1's ?tab= label echoed back — the terminal identity the frame's session belongs to.
+	// Absent on the legacy keyless dial (omitempty: the bare shape on the wire is unchanged).
+	// The SPA keeps tabs alive by label; the id alone cannot name a *tab*, only a terminal.
+	Tab string `json:"tab,omitempty"`
 }
 
 type WsResizeFrame struct {
@@ -717,6 +721,9 @@ type TerminalSession struct {
 	Owner      string    `json:"owner"`
 	CreatedAt  Timestamp `json:"createdAt"`
 	LastSeenAt Timestamp `json:"lastSeenAt"`
+	// Label is WS1's ?tab= identity, derived from the row id (ts_<label>_<mint>); absent
+	// (omitempty) on rows the hub minted without a tab label. See terminalDTO.
+	Label string `json:"label,omitempty"`
 }
 
 type TerminalSessionList struct {

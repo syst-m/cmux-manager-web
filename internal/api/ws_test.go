@@ -841,7 +841,7 @@ func TestWSExecReconnectKeepsOutputAndPid(t *testing.T) {
 	}
 
 	// The token the hub minted for the session — what a client echoes back on reconnect.
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "")
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if live == nil {
 		t.Fatal("wsExecResolve found no live session after the first socket closed — a detach killed the session")
 	}

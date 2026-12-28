@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/syst-m/cmux-manager-web/internal/api/dto"
@@ -165,7 +166,7 @@ func (r *Router) handleTerminalsList(w http.ResponseWriter, req *http.Request) {
 		err   error
 	)
 	if scope != nil && nsParam == "" {
-		rows, total, err = r.listTerminalsScoped(ctx, scope, limit(req))
+		rows, total, err = r.listTerminalsScoped(ctx, scope, limit(req), req.URL.Query().Get("cursor"))
 	} else {
 		rows, total, err = r.deps.Store.TerminalSessions().List(ctx, nsParam, limit(req), req.URL.Query().Get("cursor"))
 	}
@@ -188,14 +189,25 @@ func (r *Router) handleTerminalsList(w http.ResponseWriter, req *http.Request) {
 // grant or owner argument, so the intersection happens here: collect the whole index through the
 // store's own cursor, drop the rows outside the caller's grant set, and page what remains in
 // memory — the collect-then-page shape handleSessions runs over the pod cache, for the same
-// reason. Like handleSessions, the in-memory page answers the first `limit` rows and ignores the
-// request's cursor; a member paging beyond the first page gets the first page again, which is
-// the sessions list's existing behaviour restated, not a new one.
-func (r *Router) listTerminalsScoped(ctx context.Context, scope map[string]bool, n int) ([]store.TerminalSession, int, error) {
+// reason.
+//
+// WS1 made the cursor load-bearing: with tabs the index answers N rows per user per machine, and
+// the in-memory page used to answer the first `limit` rows and IGNORE the request's cursor — a
+// member paging past the first page got the first page again, forever. The cursor (an offset,
+// the store's own encoding) is now honoured: rows[offset:offset+n]. Two honesty caveats, both
+// stated rather than papered over:
+//
+//   - totalCount is the store's unfiltered count (a LOWER BOUND on the granted total, never an
+//     overcount). The granted rows were paged through anyway; knowing the granted total would mean
+//     walking the whole index on every page. cursor() derives nextCursor from the requested limit
+//     and the number returned, so the lower bound only ever ends pagination EARLY at worst —
+//     a page whose rows ran out because the filtered set did, not because the bound said so.
+//   - the walk is bounded by maxLimit-page steps over the store, unchanged from before.
+func (r *Router) listTerminalsScoped(ctx context.Context, scope map[string]bool, n int, cursorParam string) ([]store.TerminalSession, int, error) {
 	var matching []store.TerminalSession
-	offset := ""
+	walk := ""
 	for {
-		page, tot, err := r.deps.Store.TerminalSessions().List(ctx, "", maxLimit, offset)
+		page, tot, err := r.deps.Store.TerminalSessions().List(ctx, "", maxLimit, walk)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -208,11 +220,25 @@ func (r *Router) listTerminalsScoped(ctx context.Context, scope map[string]bool,
 		if next == nil {
 			break
 		}
-		offset = *next
+		walk = *next
 	}
 	total := len(matching)
-	if total > n {
-		matching = matching[:n]
+	skip := 0
+	if cursorParam != "" {
+		// The store encodes the cursor as an offset; a malformed one is the caller's error and
+		// answers as an empty page rather than a store failure — same shape page() answers it.
+		if parsed, perr := strconv.Atoi(cursorParam); perr == nil && parsed > 0 {
+			skip = parsed
+		}
+	}
+	offset := skip
+	if offset >= total {
+		return nil, total, nil
+	}
+	if end := offset + n; end < total {
+		matching = matching[offset:end]
+	} else {
+		matching = matching[offset:]
 	}
 	return matching, total, nil
 }
@@ -325,6 +351,12 @@ func terminalKillCommand(row store.TerminalSession) []string {
 }
 
 // terminalDTO projects a store row onto the wire shape the family answers with.
+//
+// WS1: Label is the ?tab= identity the row's session was created under — the first segment of a
+// ts_<label>_<mint> row id (wsExecLabelSuffix), empty on every other row (a bare dial's, a
+// POST-minted one's). It is rendered for the UI's benefit: the list intersects the grant set
+// and now answers N rows per user per machine, so a row the SPA renders has to be able to say
+// which tab it belongs to. Purely derivable, so no schema change (the id already carries it).
 func terminalDTO(row store.TerminalSession) dto.TerminalSession {
 	return dto.TerminalSession{
 		ID:         row.ID,
@@ -335,5 +367,6 @@ func terminalDTO(row store.TerminalSession) dto.TerminalSession {
 		Owner:      row.Owner,
 		CreatedAt:  rfc3339(row.CreatedAt),
 		LastSeenAt: rfc3339(row.LastSeenAt),
+		Label:      wsExecLabelSuffix(row.ID),
 	}
 }

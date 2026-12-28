@@ -66,6 +66,7 @@ const (
 	wsCloseAuthFailed     = 4401 // auth failed
 	wsCloseResumeRejected = 4402 // resume token rejected
 	wsCloseRoleDenied     = 4403 // role denied
+	wsCloseBadTab         = 4400 // WS1: ?tab= label outside the [a-z0-9-]{1,16} shape
 	wsCloseStreamLimit    = 4409 // per-user stream limit hit (§14)
 	// wsCloseNormal is the standard 1000, used for the two ends §13 gives no custom code for: a
 	// live client silent past §13.1's 90 s, and an exec whose shell exited.
@@ -393,10 +394,10 @@ func (r *Router) wsSessionPod(w http.ResponseWriter, req *http.Request, asked st
 // Kubernetes gives four multiplexed streams where xterm expects one merged byte stream.
 //
 // M10 gave the pipe a session (exechub.go): what this handler attaches is a wsExecHub session — one
-// tmux, one ExecStream, one output fan — and the socket is one viewer of it. The subject and the
-// machine name it names, plus the ?resume= token it may carry, say which session; first contact
-// dials the stream through wsExecCommand, and every later contact attaches to whatever is already
-// running. Detach — this socket closing — drops one viewer and nothing more: the session outlives
+// tmux, one ExecStream, one output fan — and the socket is one viewer of it. The subject, the
+// machine name it names, the optional ?tab= label (WS1 — the third half of the terminal identity),
+// and the ?resume= token it may carry say which session; first contact dials the stream through
+// wsExecCommand, and every later contact attaches to whatever is already running. Detach — this socket closing — drops one viewer and nothing more: the session outlives
 // its sockets, and the pump reports the end the one way it can, with the `exit` frame and a 1000
 // close on every remaining socket.
 //
@@ -449,19 +450,36 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	// The resume token: the shape check §13.1 turns 4402 on, serving exec alongside live. A
-	// well-formed token the hub knows rejoins its session; a well-formed one it does not is simply
-	// a fresh connect (resolve mints its own token); anything else was not issued by this server,
-	// and the spec's instruction is to close rather than guess.
+	// well-formed ts_ token the hub knows rejoins its session; anything else that is not a
+	// well-formed token was not issued by this server, and the spec's instruction is to close
+	// rather than guess.
 	if resume := query.Get("resume"); resume != "" && !wsValidResumeToken(resume) {
 		c.closeCode(wsCloseResumeRejected, "resume token is not a well-formed rt_ token")
 		return
 	}
+	// WS1: ?tab= is the terminal identity's third half — see wsExecResolve. Validated here, before
+	// anything is derived from it (F138's class): the label reaches a registry key (the row id), so
+	// a closed alphabet and a length bound are the gate, not a sanitize-and-continue. The empty
+	// label is the legacy bare dial; anything else outside the shape is refused post-upgrade with
+	// 4400 — the handler owns the socket from here on, and 4400 is a code the SPA does not
+	// retry, so the rejection is terminal rather than a reconnect loop.
+	tab := query.Get("tab")
+	if tab != "" && !wsExecLabelOK(tab) {
+		c.closeCode(4400, "tab must be 1-16 characters of [a-z0-9-]")
+		return
+	}
 	container := wsContainerName(pod, query.Get("container"))
-	sess, created, limitHit := r.wsExecResolve(req.Context(), sub, pod, query.Get("resume"))
+	sess, created, limitHit := r.wsExecResolve(req.Context(), sub, pod, query.Get("resume"), tab)
 	if limitHit {
 		// §14, re-read by M10: the limit counts SESSIONS — "more means a leaked terminal is a
 		// leaked fleet" — so this is a third session for the subject, not a third socket. Sockets
 		// attaching to a counted session consume nothing and cannot trigger this close.
+		//
+		// WS1: with tabs a 4409 can also mean "you have two terminals open and asked for a third",
+		// which no retry will fix — the SPA prints the reason once and stops rather than looping
+		// (Terminal.tsx's F99 branch). The bare re-dial a client falls back to resolves the
+		// keyless terminal, which is the same two-slot wall from the other side: the label
+		// narrows which terminal, the budget is per subject across all of them.
 		c.closeCode(wsCloseStreamLimit,
 			fmt.Sprintf("the per-subject limit of %d concurrent exec sessions is reached", wsExecLimit))
 		return
@@ -549,6 +567,9 @@ func (r *Router) handleWSExec(w http.ResponseWriter, req *http.Request) {
 	r.markTerminalSeen(req.Context(), sess)
 	_ = c.writeJSON(dto.WsExecFrame{
 		WsFrame: wsEnvelope("exec"), Type: "exec", Pid: sess.id, StartedAt: rfc3339(sess.started),
+		// WS1: the label the tab dialled under, so a client keeping N tabs open can pair
+		// each frame's session with the tab that asked for it. Absent on a bare dial.
+		Tab: sess.label,
 	})
 	// F123: the exec frame is out — open the seat's gate so the frames the session queued for this
 	// socket (output, and the end frames if the shell already died) flow behind it, in order. A
@@ -1502,13 +1523,45 @@ func wsValidResumeToken(token string) bool {
 	return false
 }
 
-// wsValidResumeBody is the half both prefixes share: 8..64 hex characters and nothing else. It takes
-// the token's body so the prefix dispatch above stays a dispatch, and the length and alphabet rules
-// live in one place rather than being restated per prefix.
+// wsValidResumeBody is the half both prefixes share: 8..64 characters of [0-9a-fA-F] plus — for a
+// ts_ token only — WS1's label seam. A labelled session's id is ts_<label>_<mint>, and the label
+// is [a-z0-9-] (wsExecLabelOK): the label's own dashes would otherwise fail a hex-only grammar and
+// every reload of a labelled tab would pay 4402 and fall back to the key join, the F97 defect
+// wearing a new shape. So the body is hex with an optional single dash-separated prefix segment
+// validated by the same gate the dial is refused with — the check admits exactly what the server
+// mints and nothing a client could invent that the hub cannot resolve.
 func wsValidResumeBody(body string) bool {
 	if len(body) < 8 || len(body) > 64 {
 		return false
 	}
+	if strings.ContainsRune(body, '_') {
+		// Exactly one seam: wsExecResolve minted ts_<label>_<hex>, so the label is the
+		// first _-separated segment and the rest must be pure hex with no second seam.
+		label, rest, found := strings.Cut(body, "_")
+		return found && wsExecLabelOK(label) && !strings.ContainsRune(rest, '_') && wsExecHex(rest)
+	}
+	return wsExecHex(body)
+}
+
+// wsExecHex reports whether s is 8..64 characters of hex — the alphabet wsNewResumeToken and
+// store.NewID mint from.
+func wsExecHex(s string) bool {
+	if len(s) < 8 || len(s) > 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] >= '0' && s[i] <= '9':
+		case s[i] >= 'a' && s[i] <= 'f':
+		case s[i] >= 'A' && s[i] <= 'F':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func unusedResumeBodyRemnant(body string) bool {
 	for i := 0; i < len(body); i++ {
 		switch {
 		case body[i] >= '0' && body[i] <= '9':
