@@ -158,9 +158,9 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 #   of an input. Fixing it means editing deploy/templates/**, which is a re-render-everything
 #   change and out of scope here — filed rather than forced.)
 #
-#   The value below is the 2026-12-27 hint-fix roll's digest (`wp-roll-fix` off `af8f80d`,
-#   `1b4ec2cc…`) — the image carrying the push-local hint fix and its output gate, on top of the
-#   F137/F138/F139 security fixes and `wp-deploy-detect`. Moved in the same commit as the
+#   The value below is the 2026-12-27 login-reach roll's digest (`wp-login-reach` off `f3af747`,
+#   `c7b3ef38…`) — the image carrying the anonymous-browser shell fix (F144), on top of the hint
+#   gate, `wp-deploy-detect` and the F137/F138/F139 security fixes. Moved in the same commit as the
 #   manifests, which is §10.2's rule and the one the bbc497d roll broke: it moved the manifests past
 #   the old default (`012dfa2d…`) without moving this line, and a bare `make render-check` and
 #   `doc-copies-check` were both red on that tree for four commits before `wp-deploy-sa` synced
@@ -171,7 +171,7 @@ CMXW_IMAGE        ?= $(IMAGE_REPO)
 #   line is for is reproducing the golden files, and a pin that disagrees with the files it is
 #   supposed to reproduce is not a pin, it is a trap. Note docs/plan.md's v0.1.6 row still says
 #   `Makefile:103` pins this digest; that sentence is now stale and plan.md is not mine to edit.
-CMXW_IMAGE_DIGEST ?= sha256:1b4ec2cca6e51df2d7ad57884ac2c340dfbcc9bd5701df4c73a5af0e4c7931ca
+CMXW_IMAGE_DIGEST ?= sha256:c7b3ef38d19fb0f13f5162558c70d41415a3df77b31f85920ee633a8179660b2
 # §6.5's Certificate SAN — the manager's own address from pool serv-net, not cmux-dev's
 # LB (10.10.111.139, a different Service). Wave-1's WP2 defaulted this to .139 and WP25 moved
 # it to .143, which is not ours either; MetalLB assigned this Service .144 and left the cert's
