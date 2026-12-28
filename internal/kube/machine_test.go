@@ -448,10 +448,22 @@ func TestApplyMachineDefaultsTheImageToTheTemplateNewest(t *testing.T) {
 		Namespaces: []string{DefaultNamespace, testSecondNamespace},
 	})
 	ctx := context.Background()
+	// The pinned values, spelled out: the map is the default's source, so a test that
+	// only reads DefaultMachineImage grades the wiring and would bless a retyped tag.
+	// These literals are the ask — the newest registry images as of 2026-12-28 — and
+	// the web page test pins the same references on its side.
+	pinned := map[string]string{
+		"cmux": "10.10.111.134:5000/ade-sandbox/cmux:v1.0.2",
+		"orca": "10.10.111.134:5000/ade-sandbox/orca:v1.0.0",
+	}
 	for _, tmpl := range []string{"cmux", "orca"} {
 		want, ok := DefaultMachineImage(tmpl)
 		if !ok {
 			t.Fatalf("DefaultMachineImage(%q) has no entry — the template and the default map disagree", tmpl)
+		}
+		if want != pinned[tmpl] {
+			t.Errorf("the %s default is %q, want the pinned %q — bumping the default is a deliberate change, and this literal is where it is confirmed",
+				tmpl, want, pinned[tmpl])
 		}
 		if !imageRef.MatchString(want) {
 			t.Errorf("the pinned %s default %q fails validateMachine's own imageRef gate", tmpl, want)
