@@ -5155,6 +5155,49 @@ grader produced; they are tracked there rather than duplicated here, and the reg
 entry that matters is the one that keeps the numbers honest.
 
 ---
+### F147 — the coverage grader's component terminator does not handle `} as const;`, so its count moves on unrelated edits
+
+`e2e/lib/coverage.py:98`:
+
+```python
+END_RE = re.compile(r"^(?:\}|\};|\);|\)\s*;)\s*$", re.M)
+```
+
+It matches `}`, `};`, `);` and `) ;`. It does **not** match TypeScript's
+`} as const;`, which is how `web/src/pages/CreateMachine.tsx` terminates
+`TEMPLATE_DEFAULTS` on `main`. `split_components` uses `END_RE` to find where a
+top-level declaration ends (`:109`, `:839`), so a declaration closed with
+`} as const;` never terminates and the scan runs on into whatever follows.
+
+**The symptom, observed rather than reasoned:** `wp-image-defaults` added a plain
+object const (`DEFAULT_IMAGES`, terminated with a plain `};`) to that same file
+and made no other change to it, and the grader's headline moved
+**47 → 46 components found**. Nothing was added to the tree and nothing was
+removed. A count that moves when an unrelated const is inserted nearby is not
+counting components.
+
+**A correction to the report that produced this.** `wp-image-defaults` attributed
+the change to *"the lost row is `TEMPLATE_DEFAULTS`"* and said its own `};` line
+"correctly terminated it". Neither half holds up: `TEMPLATE_DEFAULTS` is **not** a
+row in `e2e/COVERAGE.md` (I grepped it — it is absent), and the branch did not
+touch its terminator (`} as const;` is unchanged in the diff). The agent's
+observation that something was wrong is right; its explanation of what was wrong is
+not, and recording that distinction matters because the explanation would send the
+next person to fix a row that does not exist.
+
+The agent also did the right thing in *not* reshaping the source to satisfy the
+regex — the temptation was there and resisted. The fix belongs in `END_RE` and in
+requiring a declaration to be JSX-bearing before it counts as a component, which
+the Method section already claims but the code does not enforce: a plain object
+const is not a component by the definition the file itself states.
+
+**Status: Open** — small fix, but it invalidates any coverage number produced before
+it, which is the reason it is filed rather than fixed in passing. Every "components
+found" figure in this register's history, including the 47 that shipped behind the
+login defect, was produced by a terminator that cannot see half of TypeScript's
+object-literal spellings.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
