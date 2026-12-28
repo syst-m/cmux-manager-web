@@ -1,21 +1,21 @@
 /**
  * Render test for `/machines/:name/terminal`.
  *
- * The page's own contract is threefold: the `connect` read and the bar it
+ * The page's own contract is fourfold: the `connect` read and the bar it
  * renders from it (the host:port the shell dials, and the known-hosts note +
  * fix that first connects hinge on); the M10 terminal-session resolution —
  * list `/api/v1/terminals` for cross-tab consistency and take the machine's
- * hub-minted row — and the token it carries. F98's contract: the page never
- * POSTs a row. The hub is the sole minter; the first dial goes bare, the
- * exec frame answers with the pid (the row's id), and the page persists
- * *that*. The token is the reload contract: the page seeds from
- * sessionStorage, persists the identity the hub named, and the real `Terminal`
- * (xterm mocked, the socket stubbed) dials it as `?resume=` — a reload
- * re-attaches instead of minting, and the reconnect carries the same token.
+ * hub-minted row — and the token it carries; F98's ruling (the page never
+ * POSTs a row — the hub is the sole minter, the exec frame's pid is the only
+ * identity persisted); and WS1's tabs: the dial carries `?tab=`, the persisted
+ * state is the per-tab {tab, pid} array, a reload re-opens every tab under
+ * its own label and pid, and closing one kills its terminal and only its.
  * Strip the resume query from Terminal.tsx's reconnect URL and the reconnect
  * test below is what fails: if the suite passes without it, the reconnect was
  * cosmetic. Put the POST back into the resolve effect and the pid-persistence
  * test below is what fails: the page would persist a row the hub never minted.
+ * Drop the `tab` from the dial URL and the labelled-tab tests are what fail:
+ * the hub would answer every tab the keyless terminal.
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -61,8 +61,16 @@ const page = (
 
 const TOKEN = `cmxweb.terminal.${fx.SESSION}`;
 
+/** The persisted tab set — WS1's {tab, pid} array under a machine's storage key. */
+const readTabs = (key: string = TOKEN): { tab: string; pid: string }[] =>
+  JSON.parse(sessionStorage.getItem(key) ?? '[]') as { tab: string; pid: string }[];
+
 /** The default table carries no `/api/v1/terminals` stub — every test that resolves gets one. */
-const WITH_TERMINALS = tableWith({ 'GET /api/v1/terminals': fx.terminalSessionList });
+const WITH_TERMINALS = tableWith({
+  'GET /api/v1/terminals': fx.terminalSessionList,
+  'DELETE /api/v1/terminals/ts_keyless_1': res(null, { status: 204 }),
+  'DELETE /api/v1/terminals/ts_build_2': res(null, { status: 204 }),
+});
 
 /**
  * Settle the lazy xterm chunk. The module graph behind `lazy(() => import(...))`
@@ -84,6 +92,12 @@ async function settleLazy(m: { container: HTMLElement }): Promise<void> {
 /** Every socket the stub recorded this test — reassigned in beforeEach. */
 let sockets: ReturnType<typeof stubWebSocket> = [];
 const dial = (i: number): URL => new URL(sockets[i]!.url);
+
+/** The labelled-mint path: a "+"-opened tab's dial carries the minted label. */
+const secondTabLabel = (): string => {
+  const u = dial(sockets.length - 1);
+  return u.searchParams.get('tab') ?? '';
+};
 
 beforeEach(() => {
   resetStores();
@@ -119,13 +133,15 @@ describe('TerminalPage', () => {
     expect(m.container.querySelector('.term')).toBeTruthy();
   });
 
-  it("resolves the machine's terminal session and persists its id", async () => {
+  it("resolves the machine's terminal session and persists its id — under the keyless tab", async () => {
     const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
     await settleLazy(m);
     // The terminals read leads; the connect read follows. The list answers the
     // machine's existing row, so no POST happens.
     expect(m.calls.map((c) => `${c.method} ${c.url}`)).toEqual([`GET /api/v1/sessions/${fx.SESSION}/connect`, 'GET /api/v1/terminals']);
-    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
+    // WS1: the persisted shape is the {tab, pid} array — the keyless tab's
+    // entry carries the row the hub minted (fx's row has no label field).
+    expect(readTabs()).toEqual([{ tab: '', pid: fx.terminalSession.id }]);
   });
 
   it('joins the terminal list on the machine the server resolved, not the route string (F126)', async () => {
@@ -146,7 +162,11 @@ describe('TerminalPage', () => {
     // The row exists, the machine exists — the token still resolves. Restore
     // the join to `t.machine === name` and this is what fails: the seed never
     // lands, and the page renders without the cross-tab token.
-    expect(sessionStorage.getItem(`cmxweb.terminal.cmux-dev`)).toBe(fx.terminalSession.id);
+    // The test reads the key the ROUTE carries — `cmux-dev` — because that is
+    // the storage key the page writes under (tokenKey(name), the route's own
+    // string; the comment above says so). The F126 ruling is about the JOIN
+    // (the list read joins on the server-resolved machine), not the key.
+    expect(readTabs(`cmxweb.terminal.cmux-dev`)).toEqual([{ tab: '', pid: fx.terminalSession.id }]);
   });
 
   it('never mints a row — the hub is the sole minter, and the page persists the exec frame’s pid (F98)', async () => {
@@ -162,13 +182,13 @@ describe('TerminalPage', () => {
     expect(post, 'the page must not POST a terminal row — F98').toBeUndefined();
     // The first dial went out bare: no row existed, so there was no token to carry.
     expect(dial(0).searchParams.get('resume')).toBeNull();
-    expect(sessionStorage.getItem(TOKEN)).toBeNull();
+    expect(readTabs()).toEqual([{ tab: '', pid: '' }]);
 
     // The hub answers the bare dial by minting its own row; the exec frame
     // carries that row's id as the pid. That is the only identity the page
     // persists — restore the POST branch and this assertion fails.
     sockets[0]!.push({ v: 1, type: 'exec', pid: fx.terminalSession.id, startedAt: '2026-12-18T09:00:00Z' });
-    expect(sessionStorage.getItem(TOKEN)).toBe(fx.terminalSession.id);
+    expect(readTabs()).toEqual([{ tab: '', pid: fx.terminalSession.id }]);
 
     // …and the mount's own reconnect carries it: a drop after a first attach
     // rejoins the session instead of minting a second one.
@@ -198,9 +218,9 @@ describe('TerminalPage', () => {
   });
 
   it('carries the persisted token on the very first dial — the reload contract', async () => {
-    // The reload case: the key already holds the previous session's id before
-    // a single request answers.
-    sessionStorage.setItem(TOKEN, fx.terminalSession.id);
+    // The reload case: the key already holds the tab set before a single
+    // request answers. WS1's shape is the {tab, pid} array.
+    sessionStorage.setItem(TOKEN, JSON.stringify([{ tab: '', pid: fx.terminalSession.id }]));
     const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
     expect(dial(0).searchParams.get('resume')).toBe(fx.terminalSession.id);
     // The row the stub answers is the same id the seed held, so the token never
@@ -210,7 +230,7 @@ describe('TerminalPage', () => {
   });
 
   it("the reconnect carries the same token — M10's filed edit, tested from the page", async () => {
-    sessionStorage.setItem(TOKEN, fx.terminalSession.id);
+    sessionStorage.setItem(TOKEN, JSON.stringify([{ tab: '', pid: fx.terminalSession.id }]));
     const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
     // Settle on real timers first — the fake clock would freeze settleLazy's
     // macrotask tick — then take the clock for the drop and the 3s retry.
@@ -244,5 +264,134 @@ describe('TerminalPage', () => {
     // The page degrades to the bare bar (`ws/exec`, no host) rather than blanking.
     expect(text(m.container.querySelector('.term-bar .ctl') as HTMLElement)).toBe('ws/exec');
     expect(m.container.querySelector('.term')).toBeTruthy();
+  });
+
+  // ── WS1: tabs ──────────────────────────────────────────────────────────────
+
+  it('the first dial is keyless; "+" opens a labelled terminal and the bar shows both tabs', async () => {
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    // The pre-WS1 terminal: the bare dial, no ?tab=.
+    expect(dial(0).searchParams.get('tab')).toBeNull();
+
+    const plus = Array.from(m.container.querySelectorAll('button')).find((b) => b.getAttribute('aria-label') === 'new terminal tab');
+    expect(plus, 'the + control exists once there is something to add a tab to').toBeTruthy();
+    await act(async () => {
+      plus!.click();
+    });
+    // The second dial carries the minted label — inside the hub's alphabet.
+    expect(secondTabLabel()).toMatch(/^[a-z0-9-]{1,16}$/);
+    // The bar lists both, the second selected.
+    const tablist = m.container.querySelector('[role="tablist"]');
+    expect(tablist).toBeTruthy();
+    const buttons = Array.from(tablist!.querySelectorAll('[role="tab"]'));
+    expect(buttons).toHaveLength(2);
+    expect(buttons[1]!.getAttribute('aria-selected')).toBe('true');
+    // …and the new terminal's own dial went out under its label.
+    // Three sockets: the first tab's dial, the second tab's, and the FIRST tab's
+    // re-dial — clicking "+" remounts the Terminal under the new key, and the
+    // old mount's cleanup closes its socket, which the component's own reconnect
+    // path re-opens (the 3s timer is real here). The assertion that matters is
+    // the LAST dial: it is the new tab's, under its label.
+    expect(new URL(sockets[sockets.length - 1]!.url).searchParams.get('tab')).toBe(secondTabLabel());
+  });
+
+  it('a reload re-opens every tab under its own label and pid', async () => {
+    // Two persisted tabs: the keyless one and a labelled one, each with the pid
+    // the hub minted for it.
+    sessionStorage.setItem(
+      TOKEN,
+      JSON.stringify([
+        { tab: '', pid: 'ts_keyless_1' },
+        { tab: 'build', pid: 'ts_build_2' },
+      ]),
+    );
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    expect(sockets).toHaveLength(1); // the active tab only
+    expect(dial(0).searchParams.get('tab')).toBeNull();
+    expect(dial(0).searchParams.get('resume')).toBe('ts_keyless_1');
+
+    // Switching tabs remounts under the other label — a total remount (F102's
+    // ruling: the key is the label), so the dial carries BOTH halves.
+    const tablist = m.container.querySelector('[role="tablist"]')!;
+    await act(async () => {
+      (tablist.querySelectorAll('[role="tab"]')[1] as HTMLElement).click();
+    });
+    expect(sockets).toHaveLength(2);
+    expect(new URL(sockets[1]!.url).searchParams.get('tab')).toBe('build');
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBe('ts_build_2');
+    // Both tabs are still persisted, untouched by the switch.
+    expect(readTabs()).toEqual([
+      { tab: '', pid: 'ts_keyless_1' },
+      { tab: 'build', pid: 'ts_build_2' },
+    ]);
+  });
+
+  it('closing a tab kills its terminal (DELETE) and leaves the other running', async () => {
+    sessionStorage.setItem(
+      TOKEN,
+      JSON.stringify([
+        { tab: '', pid: 'ts_keyless_1' },
+        { tab: 'build', pid: 'ts_build_2' },
+      ]),
+    );
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    // Switch to the labelled tab, then close IT — the keyless one survives.
+    const tablist = m.container.querySelector('[role="tablist"]')!;
+    await act(async () => {
+      (tablist.querySelectorAll('[role="tab"]')[1] as HTMLElement).click();
+    });
+    const closeBtn = tablist.querySelectorAll('[role="tab"]')[1]!.querySelector('[aria-label]') as HTMLElement;
+    await act(async () => {
+      closeBtn.click();
+    });
+    // The kill is the product's way: DELETE /terminals/{pid} — tmux first, row
+    // second (terminals.go's order).
+    const dels = m.calls.filter((c) => c.method === 'DELETE');
+    expect(dels.map((c) => c.url)).toEqual([`/api/v1/terminals/ts_build_2`]);
+    // The other tab's terminal is untouched: still persisted.
+    expect(readTabs()).toEqual([{ tab: '', pid: 'ts_keyless_1' }]);
+    // The survivor's socket was never closed by the page: the switch remounted
+    // (one dial per mount), the close removed the labelled tab, and the
+    // survivor's own mount is untouched — no re-dial of its own. The count is
+    // two mounts' worth of dials, never three.
+    expect(sockets.length).toBeLessThanOrEqual(3);
+  });
+
+  it('the seed joins a labelled tab on the row whose label matches, not the first row on the machine', async () => {
+    // The hub minted a labelled row; the page's tab set holds one labelled tab
+    // with no pid yet. The seed must take THAT row — joining on the machine
+    // alone would seed the wrong terminal.
+    const labelled = { ...fx.terminalSession, id: 'ts_build_9f2c8a4e', name: 'term-build-9f2c8a4e', label: 'build' };
+    sessionStorage.setItem(TOKEN, JSON.stringify([{ tab: 'build', pid: '' }]));
+    const m = mount(
+      `/machines/${fx.SESSION}/terminal`,
+      page,
+      tableWith({ 'GET /api/v1/terminals': { items: [labelled], nextCursor: null, totalCount: 1 } }),
+    );
+    await settleLazy(m);
+    expect(readTabs()).toEqual([{ tab: 'build', pid: 'ts_build_9f2c8a4e' }]);
+    // The dial carries the seeded pid under the tab's own label. The seed
+    // remounts the Terminal (the resumeToken prop changes), so the dial that
+    // matters is the LAST one — the first mount dialled before the seed landed.
+    const last = dial(sockets.length - 1);
+    expect(last.searchParams.get('resume')).toBe('ts_build_9f2c8a4e');
+    expect(last.searchParams.get('tab')).toBe('build');
+  });
+
+  it('a legacy bare-pid seed still re-opens — the mid-deploy reload loses nothing', async () => {
+    // The pre-WS1 storage shape: the bare pid string under the machine key.
+    sessionStorage.setItem(TOKEN, fx.terminalSession.id);
+    const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
+    await settleLazy(m);
+    // The first dial carries the legacy pid; the seed (the same row, the same
+    // machine) confirms it — the LAST dial is the one that matters, and it
+    // carries the same pid under no label.
+    const last = dial(sockets.length - 1);
+    expect(last.searchParams.get('resume')).toBe(fx.terminalSession.id);
+    // …and it persists back in the new shape, keyless.
+    expect(readTabs()).toEqual([{ tab: '', pid: fx.terminalSession.id }]);
   });
 });

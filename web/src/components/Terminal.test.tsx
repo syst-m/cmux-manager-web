@@ -252,6 +252,44 @@ describe('Terminal', () => {
     expect(term().typed).not.toContain('pid');
   });
 
+  it('the tab label rides every dial — the terminal identity third half (WS1)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} tab="build" resumeToken="ts_build_9f2c8a4e" />);
+    // The first dial names the terminal: session + tab + resume, all three.
+    const first = new URL(sockets[0]!.url);
+    expect(first.searchParams.get('session')).toBe(fx.SESSION);
+    expect(first.searchParams.get('tab')).toBe('build');
+    expect(first.searchParams.get('resume')).toBe('ts_build_9f2c8a4e');
+
+    // …and so does the reconnect: a drop rejoins the SAME terminal, not the
+    // machine's keyless one. Strip `tab` from the dial URL and this is what
+    // fails — the re-dial would land on the bare terminal.
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2);
+    const retry = new URL(sockets[1]!.url);
+    expect(retry.searchParams.get('tab')).toBe('build');
+    expect(retry.searchParams.get('resume')).toBe('ts_build_9f2c8a4e');
+  });
+
+  it('the exec frame tab is reported with the pid — the page pairs frame to tab (WS1)', () => {
+    const seen: Array<[string, string | undefined]> = [];
+    renderAt('/x', <Terminal session={fx.SESSION} tab="build" onSession={(pid, tab) => seen.push([pid, tab])} />);
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_build_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z', tab: 'build' } as unknown as ExecFrame);
+    expect(seen).toEqual([['ts_build_9f2c8a4e', 'build']]);
+  });
+
+  it('4400 — a hostile tab label — stops the retry like the other verdicts (WS1)', async () => {
+    vi.useFakeTimers();
+    renderAt('/x', <Terminal session={fx.SESSION} tab="bad" />);
+    sockets[0]!.close(4400, 'tab must be 1-16 characters of [a-z0-9-]');
+    await vi.advanceTimersByTimeAsync(3_000);
+    // One socket, one verdict: no reconnect loop against a label the hub refuses.
+    expect(sockets).toHaveLength(1);
+    expect(term().typed).toContain('not retrying');
+  });
+
   it('the reconnect carries the resume token the page handed it (M10)', async () => {
     vi.useFakeTimers();
     renderAt('/x', <Terminal session={fx.SESSION} resumeToken="ts_9f2c8a4e" />);
