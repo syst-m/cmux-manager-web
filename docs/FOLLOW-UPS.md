@@ -4982,6 +4982,106 @@ this one either, since the folded form is valid shell. Recorded rather than forc
 
 ---
 
+### F144 — the login form is unreachable in every gated profile, and the shipped auth mode is started by no test at all
+
+Two defects, one cause, found because a user opened the live URL and got raw JSON.
+
+**(a) The product defect.** `internal/auth/routes.go:88` puts `/` in `GroupApp`, and
+`Table.Lookup`'s second pass resolves every unclaimed deep link to that same row, so the entire SPA
+shell is gated. An unauthenticated browser at `/` receives the 401 envelope instead of `index.html`.
+`internal/api/login.go:36`'s `handleLogin` 302s to the issuer unconditionally whenever
+`Auth.OIDC != nil`, so no server path hands a browser the local form. `web/src/App.tsx:118` —
+`onLogin = location.pathname === '/login' || session.status === 'anon'` — **already renders `<Login />`
+for an anonymous session**; the client is built for exactly this case and the server never lets it
+load. There is no `Accept` content-negotiation branch anywhere in `internal/auth` or `internal/api`.
+
+The deployed configuration makes it worse rather than better: `auth.mode: both` with
+`local_enabled: true`, whose manifest comment calls local auth *"the bootstrap floor: works when
+freeidp is down"*. That floor is unreachable whenever OIDC is configured — always, here. Combined
+with **F61** (a real Chromium cannot complete a sign-in through this issuer), a browser has **no path
+in at all**.
+
+**(b) The test defect, which is the reason (a) survived.** The suite never starts the profile the
+product ships. `e2e/server.sh:112-116` accepts six `E2E_AUTH` modes — `oidc|local|token|both|off|none`
+— and `e2e/playwright.config.ts:253-316` starts three: `local`, `off`, `oidc`. **`both` is started by
+nothing.** The two legs that exercise the login *form* (`14-login-form`, `15-logout`) run against `off`
+by absolute URL, and `off` is a test-only mode: the form renders there because there is no auth to
+redirect through. So the suite tests the local form where the defect cannot appear, and the OIDC leg
+against a profile that is not deployed either.
+
+**(c) The suite then pinned the defect as the contract.** `01-login.spec.ts:31-38`'s first test is
+named *"an anonymous GET / is the 401 envelope the docs promise, not the SPA"* and asserts
+`GET /` → 401 `unauthenticated`, with the comment *"If `/` ever moves to the open group, this fails
+and the matrix's G4 row has to be rewritten."* `16-oidc-login.spec.ts:261-264` asserts the same on
+the oidc profile. A fix therefore breaks two green tests, which is precisely how a defect gets
+entrenched.
+
+**(d) And the gaps register had already named it, then closed it.** `docs/testing/matrix.md:330`'s
+**G4** reads, verbatim: *"The login **form** is unreachable in a browser in every auth mode except
+`off`: `internal/auth` serves the OIDC redirect for a logged-out browser, so Playwright cannot fill
+the form."* That is this bug, described precisely, **status: closed** — closed on the grounds that
+WP55 wrote a leg exercising the form on the `off` profile, which re-scopes "reachable" to "reachable
+where there is no auth". The entry hands the remainder to nobody (*"the fix is `internal/auth`'s to
+make"*) and §5 declares **"0 gaps are open."** The register diagnosed its own failure mode — §5's own
+prose records a prior cycle of *"filed open, closed by the packages the register pointed at, and stale
+in the file that filed them before anyone marked it"* — and repeated it.
+
+**Status: Open** — (a) is being fixed on `wp-login-reach`; (b), (c) and (d) are the durable half and
+are what this entry exists for. A fix to (a) alone leaves a suite that cannot see the next instance of
+this class.
+
+---
+
+### F145 — the e2e coverage grader measures selector presence, not behaviour, and has no configuration axis
+
+`e2e/COVERAGE.md` reports **47 components found, 47 asserted by e2e, 0 asserted by nothing**. It is
+wrong, and its own Method section explains why: *"A spec asserts a component when one of three evidence
+kinds hits inside the component's body: a `.class-token` selector, an `aria-label`/`placeholder`/
+`title` literal, or a JSX text node, matched against the spec's string literals."*
+
+That is evidence a **string appears**, not that a journey mounts a component, interacts with it, and
+observes a consequence. `e2e/lib/coverage.py` contains no reference to `click`, `fill(`, `press(` or
+`locator(` — the word "interaction" does not appear in the file. Measured consequences:
+
+- **False negatives that hide real evidence.** `spec_class_tokens`' guard at `coverage.py:312`
+  (`(?&lt;![\w$.?!])\.`) does not recognise a selector written as `tag.token`, so the twenty such
+  selectors in the suite are invisible — `aside.sidebar` (14 files), `table.table` (6), `button.btn`
+  (3) among them. `04:189`'s `svg.spark` is exactly this, which is why `Sparkline`'s only real
+  assertion is uncounted.
+- **Evidence it never reads.** `coverage.py:379` scans `e2e/journeys/*.spec.ts` only. `e2e/lib/session.ts`
+  is never scanned, so `session.ts:190` — `expect(page.locator('aside.sidebar')).toBeVisible()`, which
+  16 of 20 legs make on the shell — is invisible, and `Sidebar` is credited on the brand text
+  `"cmxweb"` instead.
+- **Credit on unrelated text.** `Sparkline` is credited to `04` on the substring `"Trend"`, which
+  matches a *card heading*; `ConfigAndKeys` — twelve handlers, three API writes — is credited on one
+  hit against its own page heading.
+- **No configuration axis.** The grader cannot express "this spec runs against the `off` server", so a
+  component covered only where its defect cannot appear reads as covered. This is F144's cause.
+- **No skip blindness.** A spec file counts as evidence regardless of whether its tests skipped.
+
+The audit that produced this entry also found **three claims in `docs/testing/matrix.md` that are false
+on today's tree**: `:212` says `08` produces a toast (it asserts `.toast-msg` has count **0** — the
+reveal endpoint answers 200, so no test anywhere asserts a toast renders); `:337`'s G11 says
+`TypeToConfirm` has *"four call sites, four legs"* when `07`'s two gates stop at `toBeEnabled()` and
+never submit; and `:359`'s *"0 gaps are open"*.
+
+**The predicted gap list is the acceptance bar for the rewrite.** The audit enumerated 17 gaps it
+expects an upgraded grader to report — login unreachable on every gated profile; `both` unstarted;
+`Sidebar`/`Tabbar` navigation never clicked; `Toasts` never rendered; `ConfigAndKeys`' three writes
+never submitted; `MachineDetail` Pause and Rollout confirmed writes never executed and Restart's
+consequence vacuous (`13:319-327` asserts the state label is *unchanged*, which passes whether or not
+the pod restarted); `TypeToConfirm` 2 of 4 call sites gate-only; the `Logs` container picker
+unreachable on single-container fixtures; `App`'s error branch never rendered; `NamespaceGrantPanel`'s
+member read-only arm never rendered; the `oidc` profile mounting 2 of 12 pages; and visual encoding —
+colour classes, bar width, path geometry, `aria-valuenow` — unasserted in e2e for `StatusDot`,
+`Chip`, `LogRow`, `Meter` and `Sparkline`. **A rewrite reporting 47/47 or "0 gaps" has not been
+upgraded; one reporting fewer than ~12 of those 17 has inherited a blind spot rather than closed it.**
+
+**Status: Open** — the grader upgrade and the 17 gaps are a package of their own. Filing the prediction
+separately is deliberate: it is the only checkable statement in the entry, and it is what stops the
+rewrite from reporting a clean number and calling it done.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
