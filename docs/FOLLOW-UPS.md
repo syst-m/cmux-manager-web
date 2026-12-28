@@ -5090,6 +5090,49 @@ separately is deliberate: it is the only checkable statement in the entry, and i
 rewrite from reporting a clean number and calling it done.
 
 ---
+### F146 — the reachability record has no provenance, so `--reach` can grade a tree that has since changed
+
+`e2e/lib/coverage.py --reach` prints the observed reachability matrix by reading
+`e2e/test-results/reachability.json` — a **per-run artifact** written by
+`00-reachability-probe.spec.ts`, and gitignored. It carries no commit SHA, no build
+stamp and no tree hash.
+
+I found this by trying to verify the grader rather than by reading it. I reverted
+`isShellRow` in `internal/api/spa.go` to `return false` — the pre-fix behaviour that
+made the login form unreachable — and ran `--reach`. It printed:
+
+```
+OK: every started profile hands an anonymous browser the login card
+```
+
+and exited 0, on a tree where the form was unreachable. The cause is benign: `--reach`
+grades the *last recorded run*, and I had regressed the source without re-running the
+probe. My test was invalid. But the weakness is not benign in general — `make e2e`
+followed by an edit to `spa.go` followed by `coverage.py --reach` yields a confident
+verdict about code that no longer exists.
+
+**That is this register's recurring defect in a new costume.** F132's pin passed on a
+commented-out `CREATE INDEX` because `strings.Contains` cannot tell prose from DDL;
+F129's digest default claimed to reproduce manifests it could not reproduce; F134's CI
+never ran the tests it advertised. Here a check reads a stale artefact and reports
+green, and nothing in the artefact says how old it is or what it observed.
+
+**The real gate is sound, and this is not a claim that it is not.** Leg 00's own
+assertions run inside `make e2e` against a freshly started server, and I proved that
+bidirectionally: with `isShellRow` reverted, leg 00 failed on `local` and `oidc` and
+passed only on `off` — the correct shape, since `off` renders the form regardless of
+the gate — and after restoring, all three passed. The probe observes; it does not
+infer. What is missing is only the binding between an observation and the tree it
+observed.
+
+**Status: Open** — the fix is small and worth doing: stamp the record with
+`git rev-parse HEAD` plus a dirty flag at write time, and have `--reach` refuse to
+print a verdict (or print it marked STALE) when the stamp disagrees with the working
+tree. Separately, the 32 gaps in `e2e/COVERAGE.md` are the substantive backlog this
+grader produced; they are tracked there rather than duplicated here, and the register
+entry that matters is the one that keeps the numbers honest.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
