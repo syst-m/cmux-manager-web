@@ -458,6 +458,15 @@ type ScaleRequest struct {
 	Replicas int64 `json:"replicas"`
 }
 
+type MachineOwnerResponse struct {
+	Owner *string `json:"owner"`
+}
+
+type MachineOwnerChangeRequest struct {
+	Owner   string `json:"owner"`
+	Message string `json:"message,omitempty"`
+}
+
 type DryRunResponse struct {
 	DryRun        bool           `json:"dryRun"`
 	Action        string         `json:"action"`

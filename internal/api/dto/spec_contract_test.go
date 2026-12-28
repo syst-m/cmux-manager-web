@@ -501,6 +501,8 @@ func dtoTypeTable() []dtoEntry {
 		{"LoginLocalRequest", reflect.TypeOf(LoginLocalRequest{})},
 		{"LoginResult", reflect.TypeOf(LoginResult{})},
 		{"MachineCreateRequest", reflect.TypeOf(MachineCreateRequest{})},
+		{"MachineOwnerChangeRequest", reflect.TypeOf(MachineOwnerChangeRequest{})},
+		{"MachineOwnerResponse", reflect.TypeOf(MachineOwnerResponse{})},
 		{"NamespaceGrant", reflect.TypeOf(NamespaceGrant{})},
 		{"NamespaceGrantRequest", reflect.TypeOf(NamespaceGrantRequest{})},
 		{"NamespaceListResponse", reflect.TypeOf(NamespaceListResponse{})},

@@ -5,8 +5,8 @@
 // M2's bar for this package is the contract's: "Handlers may return `not implemented` bodies, but the
 // routes must all exist and match api/openapi.yaml's paths." (The quote carried the count "45" —
 // WP6's number, still true when WP6 wrote it; it was stale from WP8's /me onward and read as a live
-// claim by WP40. The count itself now lives in openapi.yaml's header: 54 paths carrying 61
-// operations, over 60 unique mux patterns — :revoke and :rotate collapse into one pattern each, and
+// claim by WP40. The count itself now lives in openapi.yaml's header: 55 paths carrying 63
+// operations, over 61 unique mux patterns — :revoke and :rotate collapse into one pattern each, and
 // the M9/M10 routes WP106 added (index rows 44–49) are six of each.)
 // So every route is registered and
 // reachable today, the ones whose data already exists (probes, version, the OpenAPI bytes, the SPA,
@@ -31,6 +31,7 @@
 //	config.go      the namespace config surface (api.md §4.9-4.11)
 //	leases.go      the v1.1 lease endpoints (api.md §8.2)
 //	users.go       users and API tokens (api.md §9), and §2.7's whoami
+//	owners.go      the machine-owner pair (wp-users-rbac, index rows 50–51)
 //	audit.go       the audit log (api.md §10)
 //	query.go       the Prometheus proxy (api.md §11)
 //	ws.go          the three WebSocket streams (api.md §13)
@@ -290,19 +291,23 @@ func (r *Router) rawHandlers() map[string]http.HandlerFunc {
 		"GET /api/v1/version": r.handleVersion,
 
 		// sessions.go — api.md §4's 17 session paths
-		"GET /api/v1/sessions":                            r.handleSessions,
-		"GET /api/v1/sessions/{id}":                       r.handleSession,
-		"GET /api/v1/sessions/{id}/events":                r.handleSessionEvents,
-		"GET /api/v1/sessions/{id}/containers":            r.handleSessionContainers,
-		"GET /api/v1/sessions/{id}/stats":                 r.handleSessionStats,
-		"GET /api/v1/sessions/{id}/metrics":               r.handleSessionMetrics,
-		"GET /api/v1/sessions/{id}/connect":               r.handleSessionConnect,
-		"GET /api/v1/sessions/{id}/drift":                 r.handleSessionDrift,
-		"GET /api/v1/sessions/{id}/config":                r.handleSessionConfig,
-		"GET /api/v1/sessions/{id}/logs":                  r.handleSessionLogs,
-		"POST /api/v1/sessions/{id}/restart":              r.handleSessionRestart,
-		"POST /api/v1/sessions/{id}/rollout":              r.handleSessionRollout,
-		"POST /api/v1/sessions/{id}/scale":                r.handleSessionScale,
+		"GET /api/v1/sessions":                 r.handleSessions,
+		"GET /api/v1/sessions/{id}":            r.handleSession,
+		"GET /api/v1/sessions/{id}/events":     r.handleSessionEvents,
+		"GET /api/v1/sessions/{id}/containers": r.handleSessionContainers,
+		"GET /api/v1/sessions/{id}/stats":      r.handleSessionStats,
+		"GET /api/v1/sessions/{id}/metrics":    r.handleSessionMetrics,
+		"GET /api/v1/sessions/{id}/connect":    r.handleSessionConnect,
+		"GET /api/v1/sessions/{id}/drift":      r.handleSessionDrift,
+		"GET /api/v1/sessions/{id}/config":     r.handleSessionConfig,
+		"GET /api/v1/sessions/{id}/logs":       r.handleSessionLogs,
+		"POST /api/v1/sessions/{id}/restart":   r.handleSessionRestart,
+		"POST /api/v1/sessions/{id}/rollout":   r.handleSessionRollout,
+		"POST /api/v1/sessions/{id}/scale":     r.handleSessionScale,
+		// owners.go — wp-users-rbac's machine-owner pair (index rows 50–51): the
+		// cmux.io/owner stamp, read and reassigned.
+		"GET /api/v1/sessions/{id}/owner":                 r.handleSessionOwner,
+		"PUT /api/v1/sessions/{id}/owner":                 r.handleSessionOwnerSet,
 		"GET /api/v1/sessions/{id}/keys":                  r.handleSessionKeys,
 		"PUT /api/v1/sessions/{id}/keys/authorized":       r.handleSessionKeysAuthorized,
 		"POST /api/v1/sessions/{id}/keys/host:regenerate": r.handleSessionHostKeyRegenerate,

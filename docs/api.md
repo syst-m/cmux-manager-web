@@ -389,6 +389,16 @@ Role: `R` read-only · `M` member · `A` admin. Group per §2.1.
 | 47 | GET | `/api/v1/terminals` | list terminal sessions (M10) | M | app | v1 |
 | 48 | GET | `/api/v1/terminals/{id}` | one terminal session (M10) | M | app | v1 |
 | 49 | DELETE | `/api/v1/terminals/{id}` | kill the tmux session, then remove its row (M10) | M | app | v1 |
+| 50 | GET | `/api/v1/sessions/{id}/owner` | who the `cmux.io/owner` stamp names | R | app | v1 |
+| 51 | PUT | `/api/v1/sessions/{id}/owner` | reassign the owner stamp | A | app | v1 |
+
+Rows 50–51 are wp-users-rbac's — the machine-owner pair: the D8 `cmux.io/owner`
+stamp as a read/write surface, appended on the same convention. No new permission
+model rides them: the grant set (§9.2) stays the single source of access, and both
+routes sit behind §4.1's by-id ruling — a scoped caller outside the machine's
+namespace answers **404**, never 403. The read is a read (R); the write is
+administrative (A) because reassignment belongs to the users surface beside rows
+30–32 and 41–43, not to the machine's own lifecycle.
 
 Rows 44–49 are WP106's — M9's provisioning pair and M10's terminal family (D6's
 `/api/v1/terminals/*`, C5's correction) — appended on the same WP8/WP61/WP101 convention:
@@ -576,6 +586,25 @@ The config **as this session sees it**: `ade-agent-env`'s 6 keys (`ANTHROPIC_BAS
 three `ade-agent-files` blobs, and the Secret refs (`ade-agent-keys`, `cmux-ssh-key`) as
 **names + fingerprints only**. Global writes live in §7; this is the read the drift view and
 detail page share.
+
+### 4.9 `GET`/`PUT …/owner` — the D8 owner stamp [v1, index rows 50–51]
+
+The `cmux.io/owner` annotation the machine's StatefulSet carries — stamped at create
+time (D8) and readable as `{"owner": "alice"}`; `null` while a machine carries no stamp
+(a fixture machine, or one created before the stamp existed). `PUT` takes
+`{"owner": "alice", "message": "…"}` and rewrites the annotation through a
+strategic-merge patch: **metadata only — nothing restarts**, and the grant set is
+untouched, because reassignment moves the label, not the access ruling. The grant
+set (§9.2) remains the single permission model for machines; this pair exists so an
+admin can see and correct who a machine belongs to.
+
+Both rows answer through §4.1's by-id ruling: the machine is resolved by either
+spelling (bare name, ordinal-0 pod), a scoped caller outside the machine's namespace
+gets **404 `session_not_found`** — never 403, so a probe cannot walk the cluster
+through a denial — and a session with no owning StatefulSet answers 422
+(`validation_failed`), the same shape §4.7's actions give. `PUT` is `x-role: admin`
+(it belongs to the users surface, rows 30–32 and 41–43) and supports §1.7's `?dryRun`
+probe; `GET` is a read, open to any role that may read the machine.
 
 ---
 
