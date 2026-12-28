@@ -298,68 +298,65 @@ func TestProvisionCreateConflicts(t *testing.T) {
 	}
 }
 
-// TestProvisionCreateRequiresAnImage pins F110's chosen contract: **the image is required and
-// there is no default**, so a create whose image is blank — absent, or present and whitespace —
-// answers 422 `validation_failed` naming the field, and nothing is applied or audited.
-//
-// The finding offered the mirror-image resolution too — default the image so the old
-// "empty takes the template's default" hint became true — and this test is written against the
-// one that was chosen, with the positive leg asserting *why* the other was rejected: the 201
-// carries back exactly the image the caller sent, never a value the server invented. Drop the
-// boundary check and the absent-image case falls through to kube.validateMachine's "Image is
-// required", which is a different status and a message naming no fixable field.
-func TestProvisionCreateRequiresAnImage(t *testing.T) {
+// TestProvisionCreateDefaultsTheBlankImage pins F110's boundary contract, the second and final
+// resolution: **the image is optional and a blank one takes the template's default** — the pinned
+// newest registry tag in kube.defaultMachineImages, read here through the same exported
+// DefaultMachineImage the handler applies, so this test grades the wiring and not a second copy
+// of the value. A create whose image is blank — absent, empty, whitespace, explicit null —
+// answers 201, applies the default, and the plan's After["image"] carries that same value: the
+// dry-run must not preview "" while the apply lands a tag. The default is per-template — an
+// orca body takes the orca default, not the cmux one — and a supplied image still wins: the 201
+// carries back exactly the trimmed value the caller sent, never the default.
+func TestProvisionCreateDefaultsTheBlankImage(t *testing.T) {
 	f := newProvisionFixture(t, auth.RoleAdmin)
 	seedProvisionGrants(t, f.store, "tester", "scratch")
 	applier := stubProvisionApplier(t)
 
-	for _, tc := range []struct{ name, body string }{
-		{"no image at all", `{"namespace": "scratch"}`},
-		{"empty string", `{"namespace": "scratch", "image": ""}`},
-		{"whitespace only", `{"namespace": "scratch", "image": "   "}`},
+	wantCmux, ok := kube.DefaultMachineImage("cmux")
+	if !ok {
+		t.Fatal("kube.DefaultMachineImage(\"cmux\") has no entry — the template and the default map disagree")
+	}
+	wantOrca, ok := kube.DefaultMachineImage("orca")
+	if !ok {
+		t.Fatal("kube.DefaultMachineImage(\"orca\") has no entry — the template and the default map disagree")
+	}
+	if wantCmux == wantOrca {
+		t.Errorf("the cmux and orca defaults are both %q — the default map is not per-template", wantCmux)
+	}
+
+	for _, tc := range []struct{ name, body, want string }{
+		{"no image at all", `{"namespace": "scratch"}`, wantCmux},
+		{"empty string", `{"namespace": "scratch", "image": ""}`, wantCmux},
+		{"whitespace only", `{"namespace": "scratch", "image": "   "}`, wantCmux},
 		// An explicit null is a blank, not a value: encoding/json decodes it to "" and
 		// the field is still missing. (`{}` with neither field is not this arm — the
 		// namespace check runs first, and a body naming no namespace answers on that.)
-		{"image: null", `{"namespace": "scratch", "image": null}`},
+		{"image: null", `{"namespace": "scratch", "image": null}`, wantCmux},
+		// The default follows the template: an orca body takes the orca default.
+		{"orca template", `{"namespace": "scratch", "template": "orca"}`, wantOrca},
 	} {
 		rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0", tc.body, f.token)
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Errorf("%s = %d, want 422: %s", tc.name, rec.Code, truncate(rec.Body.String()))
+		if rec.Code != http.StatusCreated {
+			t.Errorf("%s = %d, want 201: %s", tc.name, rec.Code, truncate(rec.Body.String()))
 			continue
 		}
-		code, _ := provisionError(t, rec)
-		if code != "validation_failed" {
-			t.Errorf("%s: code = %q, want validation_failed", tc.name, code)
-			continue
+		// The plan's After carries the image that will actually be applied — the defaulted
+		// value, never the empty string the body carried.
+		var result struct {
+			After map[string]any `json:"after"`
 		}
-		// The issue names the field, the way every other required field's does.
-		var body struct {
-			Error struct {
-				Details map[string]any `json:"details"`
-			} `json:"error"`
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("%s: decode the create result: %v (%s)", tc.name, err, truncate(rec.Body.String()))
 		}
-		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-			t.Fatalf("%s: decode the error envelope: %v", tc.name, err)
-		}
-		issues, _ := body.Error.Details["issues"].([]any)
-		found := false
-		for _, raw := range issues {
-			s, _ := raw.(string)
-			if strings.HasPrefix(s, "image:") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("%s: no issue names `image` — details = %v", tc.name, body.Error.Details)
+		if got, _ := result.After["image"].(string); got != tc.want {
+			t.Errorf("%s: After[\"image\"] = %q, want the template default %q", tc.name, got, tc.want)
 		}
 	}
-	if len(applier.applied) != 0 || len(applier.ensured) != 0 {
-		t.Errorf("applied/ensured = %v/%v, want none — a rejected body renders nothing", applier.applied, applier.ensured)
+	if got := applier.applied[len(applier.applied)-1]; got.Image != wantOrca {
+		t.Errorf("applied spec image = %q, want the orca default %q", got.Image, wantOrca)
 	}
 
-	// The positive leg: the image the caller sent travels into the spec and into the plan's
-	// After verbatim. `After["image"]` carrying the caller's value — and not a defaulted one —
-	// is the contract the finding asked to be pinned.
+	// A supplied image still wins: the default never overrides an explicit choice.
 	rec := doRequestJSON(f.router, http.MethodPost, "/api/v1/sessions/cmux-wiz-0",
 		`{"namespace": "scratch", "image": "  registry/cmux-dev:1.4.2  "}`, f.token)
 	if rec.Code != http.StatusCreated {
@@ -375,7 +372,7 @@ func TestProvisionCreateRequiresAnImage(t *testing.T) {
 		t.Fatalf("decode the create result: %v (%s)", err, truncate(rec.Body.String()))
 	}
 	if got, _ := result.After["image"].(string); got != "registry/cmux-dev:1.4.2" {
-		t.Errorf("After[\"image\"] = %q, want the caller's trimmed image — no default is invented", got)
+		t.Errorf("After[\"image\"] = %q, want the caller's trimmed image — the default must not override it", got)
 	}
 }
 

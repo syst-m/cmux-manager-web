@@ -151,19 +151,19 @@ func (r *Router) handleSessionCreate(w http.ResponseWriter, req *http.Request) {
 		writeValidationFailed(w, req, []string{"namespace: must be a DNS label (lowercase letters, digits, hyphens, not starting or ending with a hyphen) — it names a Kubernetes namespace, not a template fragment"})
 		return
 	}
-	// F110: the image is required, and it is required *here*, at the boundary, in the shape every
-	// other required field of this body already answers in. It used to fall through to
-	// kube.validateMachine, which rejects a blank Image too — but by then the request is a
-	// rendered-machine error travelling through WriteAuthError, so the caller got a 400-ish
-	// "kube: machine …: Image is required" rather than §1.3's validation_failed naming the field
-	// they can fix. The alternative reading of F110 — default the image so the old hint became
-	// true — was rejected on purpose: neither D8 template states an image (both carry a bare
-	// __IMAGE__ placeholder and nothing else), so a default would be a registry reference this
-	// repo invented rather than one any template committed to. The promise is made honest instead.
+	// F110, closed the second time and the opposite way: the image is *optional*, and a blank one
+	// takes the template's default — kube.defaultMachineImages' pinned newest registry tag,
+	// resolved through the exported DefaultMachineImage so the boundary applies the same value
+	// the apply will land and the plan's After["image"] below carries the real image, not "".
+	// F110's first resolution (this field required, the promise retracted) was the honest reading
+	// of a repo that named no image anywhere; the registry has since acquired real machine
+	// repositories, so the default the wizard and the spec always promised now exists — pinned,
+	// in one place, in the kube layer. The template is validated cmux-or-orca above, so the
+	// lookup cannot miss; the ociImageRef gate below still runs over the defaulted value as a
+	// backstop, and kube.machineDefaults applies the same default independently for Go callers.
 	image := strings.TrimSpace(body.Image)
 	if image == "" {
-		writeValidationFailed(w, req, []string{"image: required (the container image the machine runs — no template ships a default)"})
-		return
+		image, _ = kube.DefaultMachineImage(template)
 	}
 	// F2: the image must be a bare reference — no whitespace, no control characters, no YAML
 	// structure. The render no longer substitutes it as text at all (machine.go's sentinel), so

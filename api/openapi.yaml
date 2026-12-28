@@ -3378,22 +3378,24 @@ components:
       type: object
       description: >-
         POST /api/v1/sessions/{id}'s body. The machine's name rides in the
-        path; this carries what the render needs. Two of the four are required
-        and two are not, and the split is the one the handler enforces:
-        `namespace` and `image` answer validation_failed (422) when blank,
-        `template` defaults to cmux and `owner` to the actor.
-      # F110: `image` was described as "empty takes the template's default" in
-      # three places and defaulted nowhere — neither D8 template states an image,
-      # both carry a bare __IMAGE__ placeholder, and validateMachine rejects a
-      # blank one. The schema now says what the handler does. `namespace` joins it
-      # for the same reason: it was already required in provision.go and never
-      # declared here, so leaving it out would have swapped one disagreement for
-      # another in the very block being corrected.
-      required: [namespace, image]
+        path; this carries what the render needs. Only `namespace` is required
+        and answers validation_failed (422) when blank; `template` defaults to
+        cmux, `owner` to the actor, and `image` to the template's default — the
+        pinned newest registry tag for cmux or orca
+        (internal/kube/machine.go's defaultMachineImages), which is also what
+        the dry-run plan's `after.image` carries.
+      # F110, closed the second time: the original promise ("empty takes the
+      # template's default") was retracted when no image existed anywhere in the
+      # repo to default to; the registry has since acquired real machine
+      # repositories, so the default now exists — pinned per template in
+      # kube.defaultMachineImages, applied by provision.go and machineDefaults
+      # alike. `namespace` stays required: it was already required in
+      # provision.go and is declared here to match.
+      required: [namespace]
       properties:
         namespace: {type: string, description: Target namespace — one the caller's grant set carries (M9).}
         template: {type: string, enum: [cmux, orca], default: cmux, description: The D8 machine template.}
-        image: {type: string, description: The container image the machine runs. Required — no template ships a default, so a blank image is a 422 naming `image`.}
+        image: {type: string, description: The container image the machine runs. Optional — empty takes the template's default, the pinned newest registry tag for the chosen template.}
         owner: {type: string, description: Who the cmux.io/owner stamp names; empty takes the actor.}
 
     TerminalSession:

@@ -7,7 +7,9 @@
  *   - name      → POST /api/v1/sessions/{id}
  *   - namespace → body.namespace — one the caller's grant set carries (M9)
  *   - runtime   → body.template — cmux or orca
- *   - image     → body.image — required; no D8 template ships a default (F110)
+ *   - image     → body.image — optional; empty takes the template's default
+ *                 (F110, closed: the default is the pinned newest registry tag,
+ *                 DEFAULT_IMAGES below)
  *   - owner     → body.owner — empty takes the actor
  *
  * Resources, storage size and key are the machine template's committed values
@@ -41,6 +43,21 @@ const TEMPLATE_DEFAULTS = {
 } as const;
 
 /**
+ * The template's default image — the newest tag each machine repo carried in the
+ * internal registry when the default was pinned (2026-12-28). This mirrors
+ * internal/kube/machine.go's defaultMachineImages, which is the server's single
+ * source: a blank field takes the template's default there, and this pre-fills the
+ * same value here so the user sees what a blank field would provision. Update the
+ * two together when a newer version is pushed — resolve the newest tag against the
+ * registry (tag → digest → config.created), then change both. Pinned, deliberately
+ * not `latest` and not a registry lookup at create time — see machine.go's comment.
+ */
+const DEFAULT_IMAGES: Record<'cmux' | 'orca', string> = {
+  cmux: '10.10.111.134:5000/ade-sandbox/cmux:v1.0.2',
+  orca: '10.10.111.134:5000/ade-sandbox/orca:v1.0.0',
+};
+
+/**
  * F103: the name's client-side grammar — a DNS label, the shape a StatefulSet
  * (and therefore a machine) can be named. The server's `dnsNameish` is looser;
  * this is stricter on purpose, so the round trip is not the first place a typo
@@ -61,7 +78,9 @@ export function CreateMachine() {
   const [name, setName] = useState('');
   const [namespace, setNamespace] = useState(me?.namespaces?.[0] ?? '');
   const [template, setTemplate] = useState<'cmux' | 'orca'>('cmux');
-  const [image, setImage] = useState('');
+  // Pre-filled with the template's default (F110): the user sees what a blank field
+  // would provision, and clearing the field takes that default — the server's own rule.
+  const [image, setImage] = useState<string>(DEFAULT_IMAGES.cmux);
   const [owner, setOwner] = useState(me?.username ?? '');
   const [busy, setBusy] = useState(false);
   // F103: the whole error, not its name. The grant panel hands the ApiError to
@@ -70,6 +89,18 @@ export function CreateMachine() {
   // The id the failed submit named — the 409 link points at the machine that
   // exists, not at whatever the name field holds after the error.
   const [errName, setErrName] = useState('');
+
+  /**
+   * The runtime toggle, and the one field it moves with it: while the image still
+   * holds the outgoing runtime's default, the field follows the toggle to the new
+   * runtime's default — a blank-or-default field means "I want the default", and
+   * the default of *this* runtime is what the user asked for. A typed value is a
+   * choice and stays.
+   */
+  const pickTemplate = (next: 'cmux' | 'orca'): void => {
+    if (image === DEFAULT_IMAGES[template]) setImage(DEFAULT_IMAGES[next]);
+    setTemplate(next);
+  };
 
   const submit = async (ev: FormEvent): Promise<void> => {
     ev.preventDefault();
@@ -117,25 +148,11 @@ export function CreateMachine() {
       setErr(new ApiError({ code: 'validation_failed', message: 'The target namespace is required — one the caller’s grant set carries (M9).', requestId: 'client' }, 422));
       return;
     }
-    // F110: the image is required, and it is required here for the same reason the
-    // name and the namespace are (F103's ruling) — a blank one is a guaranteed
-    // `validation_failed`, so the round trip buys the user nothing but a wait. No D8
-    // template ships a default image, which is why the field cannot be left empty the
-    // way `template` and `owner` can.
-    if (!image.trim()) {
-      setErrName(id);
-      setErr(
-        new ApiError(
-          {
-            code: 'validation_failed',
-            message: 'The container image is required — neither D8 template ships a default, so there is nothing for a blank field to fall back to.',
-            requestId: 'client',
-          },
-          422,
-        ),
-      );
-      return;
-    }
+    // F110: the image is no longer required — a blank field takes the template's
+    // default (the pinned newest registry tag), the server's own rule, and the
+    // field is pre-filled with that default so the blank only ever arrives when
+    // the user clears it deliberately. There is nothing to catch here the way the
+    // name and the namespace have something to catch.
     setBusy(true);
     setErr(null);
     const key = newIdempotencyKey();
@@ -191,10 +208,10 @@ export function CreateMachine() {
         <div className="field">
           <label>Runtime</label>
           <div className="seg" role="group" aria-label="Runtime">
-            <button type="button" aria-pressed={template === 'cmux'} onClick={() => setTemplate('cmux')}>
+            <button type="button" aria-pressed={template === 'cmux'} onClick={() => pickTemplate('cmux')}>
               cmux
             </button>
-            <button type="button" aria-pressed={template === 'orca'} onClick={() => setTemplate('orca')}>
+            <button type="button" aria-pressed={template === 'orca'} onClick={() => pickTemplate('orca')}>
               orca
             </button>
           </div>
@@ -208,11 +225,14 @@ export function CreateMachine() {
             value={image}
             spellCheck={false}
             autoComplete="off"
-            placeholder="e.g. 10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2"
+            placeholder={`e.g. ${DEFAULT_IMAGES.cmux}`}
             style={{ fontFamily: 'var(--font-mono)' }}
             onChange={(e) => setImage(e.target.value)}
           />
-          <span className="hint">Container image the machine runs — required; no template ships a default.</span>
+          <span className="hint">
+            The image the machine runs — pre-filled with the {template} default, the newest tag in the
+            registry; clear it to take the template's default.
+          </span>
         </div>
 
         <div className="field">

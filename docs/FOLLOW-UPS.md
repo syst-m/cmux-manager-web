@@ -3195,6 +3195,28 @@ the 201's `After["image"]` carries the caller's trimmed value and no invented on
 test asserts the hint promises no default and the blank never posts; `client.test-d.ts` now has to
 carry an image, so a future omission fails to compile rather than 422.
 
+**Addendum — reopened and closed again, the opposite way** (`wp-image-defaults`). The first
+resolution's premise was "no image exists anywhere in the repo to default to". That premise expired:
+the registry now carries the real machine images, and the ask was to make the newest one the
+default. The default exists now, in one place — `internal/kube/machine.go`'s `defaultMachineImages`
+(`cmux:v1.0.2`, `orca:v1.0.0`, the newest tags as of 2026-12-28, resolved tag → digest →
+`config.created`, not by trusting tag names) — pinned to explicit version tags on purpose: `latest`
+would silently change what "new machine" means on every push, and a registry lookup at create time
+would add a network dependency and a failure mode to provisioning. Enforcement, not promise:
+`machineDefaults` fills a blank `Image` before `validateMachine` runs; `provision.go` applies the
+same value through the exported `DefaultMachineImage` so the dry-run's `After["image"]` carries the
+image that will actually land; `CreateMachine.tsx` pre-fills the field from a mirror of the map
+(`DEFAULT_IMAGES`, the comment names both sides) and follows the runtime toggle while the field
+still holds the default. The F110 claims now agree: `openapi.yaml` declares `image` optional with
+the default described, `types.ts`'s comment says the same, and the wizard's hint promises the
+default instead of denying it. The default rides F138's typed path — `applyDocument` sets it as a
+field on the StatefulSet, never as template text — and
+`TestApplyMachineDefaultsTheImageToTheTemplateNewest` asserts the applied object through the fake
+cluster for both templates, plus that a supplied image still wins.
+`TestProvisionCreateRequiresAnImage` became `TestProvisionCreateDefaultsTheBlankImage`: absent,
+empty, whitespace and explicit-null bodies now answer 201 with the per-template default in the
+plan, and the wizard's pre-fill is pinned with the literal spelled out in the page test.
+
 ---
 
 ### F111 — the postgres bulk read's ordering is pinned by nothing, so the two drivers can diverge silently
