@@ -2,15 +2,16 @@
  * session.ts — how a spec gets an authenticated page, and why it is not a form fill.
  *
  * The obvious version — goto('/'), type the credentials, click Sign in — is what the component layer
- * does against a stubbed api client, and it cannot run against the real server in `auth.mode: local`.
- * auth/routes.go:84 puts `/` in GroupApp and auth.go's `authenticate` returns ErrUnauthenticated for
- * ModeLocal with no cookie, so an anonymous GET / answers with the error envelope
- *   {"error":{"code":"unauthenticated","message":"auth: unauthenticated",…}}
- * instead of index.html — there is no form to fill until a session exists. That is api.md §3's
- * contract ("app: `/` (embedded SPA), `/assets/*`, /api/v1/** — cookie session *or* Bearer token"),
- * and the consequence is worth stating plainly: the login form is unreachable in a browser in every
- * mode but `off`, so its client-side rules belong to the component test and this layer tests the
- * endpoint behind it instead. docs/testing/matrix.md carries the row as gap G4.
+ * does against a stubbed api client. These helpers log in through the API instead: the POST is the
+ * one the route actually answers, and the Set-Cookie lands in a real browser jar.
+ *
+ * History, because the suite's shape encodes it: this helper was written when an anonymous GET /
+ * answered the 401 envelope in every auth mode but `off` (`/` sat in GroupApp with no negotiation),
+ * so the form was unreachable in a browser and only the endpoint behind it was testable — matrix gap
+ * G4. That defect (a locked-out user on a live deployment) is fixed: `/`'s gate now content-
+ * negotiates (internal/api/spa.go's spaGate), so an HTML navigation reaches the shell and the form
+ * in every auth mode. The form-filling legs are 14 (off profile) and 21-login-form-auth-on (auth
+ * on); the helpers below remain the faster path for the legs that just need a session, not the form.
  *
  * So the login goes through the API, inside the browser's own context. That choice buys two things a
  * component test can never have: the POST is the one the route actually answers (the route 405-ing in

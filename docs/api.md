@@ -185,6 +185,18 @@ header. Open paths here are the declared set, not the complement.
 mirrors exist so the SPA can read health before login and scripts have one base path; they
 serve the same handlers and are declared open in the table.
 
+**The app group's two SPA rows content-negotiate for anonymous callers** (`wp-login-reach`): an
+anonymous `GET`/`HEAD` that is a document navigation — `Accept` naming `text/html` on `/` (and
+the client-side deep links the table resolves to it), any `Accept` on `/assets/*`, whose script
+and stylesheet tags send `*/*` — receives the static shell and bundle without a credential. Both
+rows' payloads are the embedded, tenant-free files, so serving them unauthenticated leaks nothing,
+and it is what makes the login form reachable in a browser in every auth mode: an anonymous browser
+loads the shell, the SPA's own `/api/v1/me` read 401s, and the shell renders the login form.
+Everything else in the app group is unchanged — every `/api/v1/**` path still answers the §1.3
+`unauthenticated` envelope to an anonymous caller, and an `Accept: application/json` (or `*/*`)
+call to `/` keeps the 401. The implementation is `internal/api/spa.go`'s `spaGate`; the browser-
+level contract is graded by `e2e/journeys/21-login-form-auth-on.spec.ts`.
+
 ### 2.2 Login: OIDC against freeidp (primary)
 
 Authorization-code flow with **PKCE S256** against freeidp (verified: issuer `https://10.10.111.140`,

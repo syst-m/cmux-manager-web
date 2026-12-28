@@ -8,12 +8,10 @@
  * commit 3ef5c9b, with a green web suite over it, and the fix (9191011/5142de1) was about seeding the
  * token store from the auth Secret the fixtures now carry.
  *
- * The form itself is not fillable here, and the first test says why: auth/routes.go:84 puts `/` in
- * GroupApp, so in `auth.mode: local` an anonymous GET / answers the 401 envelope instead of
- * index.html — there is no form to fill until a session exists. The form's client-side rules (disabled
- * button, the friendly string, the SSO link's href) are the component test's job and are recorded as
- * gap G4 in docs/testing/matrix.md; what this leg tests instead is the HTTP contract behind the form,
- * the cookie it mints, and the shell that cookie unlocks.
+ * This leg grades the HTTP contract behind the form: the content-negotiated `/` (first test), the
+ * error codes the form's client-side rules derive from, the cookie the endpoint mints, and the
+ * shell that cookie unlocks. The form's *fillable* legs live elsewhere: 14 on the off profile,
+ * 21-login-form-auth-on on this profile — the auth-on server a real deployment runs.
  */
 
 import { expect, test } from '@playwright/test';
@@ -28,10 +26,22 @@ const OIDC_ISSUER = 'https://10.10.111.140';
 const OIDC_CLIENT_ID = 'cmux-manager-web';
 
 test.describe('01-login', () => {
-  test('an anonymous GET / is the 401 envelope the docs promise, not the SPA', async ({ page }) => {
-    // The reason this suite logs in through the API (see lib/session.ts): the app group is gated, so
-    // index.html — and with it the login form — is served only to a request that already proves who it
-    // is. If `/` ever moves to the open group, this fails and the matrix's G4 row has to be rewritten.
+  test('an anonymous GET / is content-negotiated: an HTML navigation gets the shell, an API caller gets the 401 envelope', async ({
+    page,
+  }) => {
+    // This test used to assert the opposite half only — "an anonymous GET / is the 401 envelope the
+    // docs promise, not the SPA" — which codified the defect: the envelope was the *only* answer, so
+    // a browser could never reach the login form on an auth-on server (the deployed lockout, and the
+    // reason 21-login-form-auth-on now exists). The contract is now the pair, and both halves are
+    // asserted here; 21 grades the browser-side consequence of the first.
+    //
+    // Half one: a document navigation (Accept: text/html, what every browser sends) reaches the shell.
+    const nav = await page.request.fetch('/', { headers: { Accept: 'text/html' }, maxRedirects: 0 });
+    expect(nav.status(), 'anonymous HTML navigation to / must be the shell').toBe(200);
+    expect(nav.headers()['content-type'] ?? '').toContain('text/html');
+
+    // Half two: an API caller (client.ts sends Accept: application/json) still gets the envelope —
+    // the shell rows negotiate, the gate itself is untouched.
     const { status, body } = await callApi<{ error?: { code?: string } }>(page.request, '/');
     expect(status).toBe(401);
     expect(body.error?.code).toBe('unauthenticated');
