@@ -416,9 +416,11 @@ export const CONFIG_MAP_FILES = 'ade-agent-files';
 /**
  * POST /api/v1/sessions/{id}'s body — dto.MachineCreateRequest. The name rides the URL path; the
  * wizard renders more fields (resources, storage, key) than the body carries — the four below are
- * what travels. `namespace` and `image` are required — provision.go answers validation_failed
- * for a blank one of either, and no D8 template ships a default image (F110) — while an empty
- * `owner` takes the actor and an empty `template` takes cmux.
+ * what travels. `namespace` is required — provision.go answers validation_failed for a blank
+ * one — while an empty `owner` takes the actor, an empty `template` takes cmux, and (F110,
+ * closed) an empty `image` takes the template's default, the pinned newest registry tag in
+ * internal/kube/machine.go. This interface keeps `image` required: every journey fills it
+ * explicitly, so the fixture stays stricter than the wire.
  */
 export interface MachineCreateBody {
   namespace: string;

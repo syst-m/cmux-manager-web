@@ -49,16 +49,16 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 
 | Measure | Count |
 |---|---|
-| components found | 47 |
-| interactive (incl. both) | 31 |
+| components found | 46 |
+| interactive (incl. both) | 30 |
 | legs parsed | 74 (6 skip-gated) |
 | harness profiles started | 3 of 6 (local, off, oidc) |
 | call sites graded | 26 |
 |   … driven to a consequence | 11 |
 |   … gate-only | 3 |
 |   … written, no consequence | 0 |
-| mutating controls | 14 |
-|   … driven | 6 |
+| mutating controls | 13 |
+|   … driven | 5 |
 |   … never clicked | 6 |
 |   … clicked, no consequence | 2 |
 | content encodings | 17 (8 asserted) |
@@ -103,7 +103,6 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx` | both | local | not driven | not driven | asserted | yes |
 | FilesTab | `web/src/pages/ConfigAndKeys.tsx` | both | local | gate-only | not driven | — | yes |
 | KeysTab | `web/src/pages/ConfigAndKeys.tsx` | both | local | not driven | not driven | asserted | yes |
-| TEMPLATE_DEFAULTS | `web/src/pages/CreateMachine.tsx` | both | local | — | driven | — | yes |
 | CreateMachine | `web/src/pages/CreateMachine.tsx` | both | local | — | driven | — | yes |
 | Login | `web/src/pages/Login.tsx` | both | local, off, oidc | not driven | driven | — | yes |
 | Logs | `web/src/pages/Logs.tsx` | both | local | — | — | — | yes |
@@ -165,8 +164,6 @@ a consequence.
 | EnvTab | “Save” | yes | not driven | — |
 | FilesTab | “Save” | yes | not driven | — |
 | KeysTab | “Regenerate host key” | yes | clicked, no consequence observed | `07-config-keys.spec.ts:32` |
-| TEMPLATE_DEFAULTS | “Create machine” | yes | driven | `18-provisioning.spec.ts:16` |
-| TEMPLATE_DEFAULTS | “open its detail page” | nav | not driven | — |
 | CreateMachine | “Create machine” | yes | driven | `18-provisioning.spec.ts:16` |
 | CreateMachine | “open its detail page” | nav | not driven | — |
 | Login | “Sign in” | yes | driven | `15-logout.spec.ts:10` |
