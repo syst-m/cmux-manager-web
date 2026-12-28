@@ -5001,13 +5001,21 @@ freeidp is down"*. That floor is unreachable whenever OIDC is configured — alw
 with **F61** (a real Chromium cannot complete a sign-in through this issuer), a browser has **no path
 in at all**.
 
-**(b) The test defect, which is the reason (a) survived.** The suite never starts the profile the
-product ships. `e2e/server.sh:112-116` accepts six `E2E_AUTH` modes — `oidc|local|token|both|off|none`
-— and `e2e/playwright.config.ts:253-316` starts three: `local`, `off`, `oidc`. **`both` is started by
-nothing.** The two legs that exercise the login *form* (`14-login-form`, `15-logout`) run against `off`
-by absolute URL, and `off` is a test-only mode: the form renders there because there is no auth to
-redirect through. So the suite tests the local form where the defect cannot appear, and the OIDC leg
-against a profile that is not deployed either.
+**(b) The test defect, which is the reason (a) survived.** The suite never exercises the login form in
+a *gated* configuration. The two legs that exercise it (`14-login-form`, `15-logout`) run against
+`off` by absolute URL, and `off` is a test-only mode: the form renders there because there is no auth
+to redirect through. So the suite tests the local form in the one profile where the defect cannot
+appear.
+
+> **Corrected after the fix landed — the original wording overstated this.** It claimed `auth.mode:
+> both` was "started by nothing" as though that were itself the gap. `cmd/cmxweb`'s `defaultConfig`
+> fills the OIDC endpoint set on **every** profile, so the harness's `local` profile already
+> reproduces the deployed shape — gate on, local enabled, OIDC configured — and `handleLogin` 302s and
+> `/` gates there exactly as on the shipped pod. `both` differs from `local` only in that OIDC
+> *sessions* are accepted, which no local-form leg exercises; a fourth profile would add a port, a
+> fourth Makefile probe and a `webServer` entry to grade a difference the legs do not touch. The real
+> defect is the one above — the form was never driven in a gated profile — not the absence of a
+> profile literally named `both`. Recorded because the stronger claim was in the register first.
 
 **(c) The suite then pinned the defect as the contract.** `01-login.spec.ts:31-38`'s first test is
 named *"an anonymous GET / is the 401 envelope the docs promise, not the SPA"* and asserts
