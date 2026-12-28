@@ -35,7 +35,7 @@
  * reachability axis says so rather than grading a 3-of-6 topology as complete.
  */
 
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
 
@@ -97,12 +97,37 @@ async function probe(page: Page, profile: string, base: string): Promise<ProbeRo
   };
 }
 
-const rows: ProbeRow[] = [];
+/**
+ * The record, written the moment a profile is probed rather than in an `afterAll`.
+ *
+ * The first version wrote once, in `test.afterAll`, and lost rows: Playwright runs a file's
+ * after-all hooks more than once when a test fails — measured on the F144-regressed tree, the
+ * failing local leg's pass wrote `[local]` and the following pass wrote `[off, oidc]` over it —
+ * so the observation for the profile that regressed was the one that disappeared. Per-test
+ * append-merge cannot lose a row to that, and it is idempotent per profile.
+ */
+function record(row: ProbeRow): void {
+  const out = process.env.E2E_REACH_OUT ?? join(__dirname, '..', 'test-results', 'reachability.json');
+  mkdirSync(dirname(out), { recursive: true });
+  let data: { profiles: string[]; rows: ProbeRow[] } = { profiles: [], rows: [] };
+  if (existsSync(out)) {
+    try {
+      data = JSON.parse(readFileSync(out, 'utf-8')) as { profiles: string[]; rows: ProbeRow[] };
+    } catch {
+      data = { profiles: [], rows: [] };
+    }
+  }
+  data.rows = [...data.rows.filter((r) => r.profile !== row.profile), row].sort((a, b) =>
+    PROFILES.findIndex((p) => p.profile === a.profile) - PROFILES.findIndex((p) => p.profile === b.profile),
+  );
+  data.profiles = data.rows.map((r) => r.profile);
+  writeFileSync(out, `${JSON.stringify(data, null, 2)}\n`, 'utf-8');
+}
 
 for (const { profile, base } of PROFILES) {
   test(`the ${profile} profile answers an anonymous browser with the login form`, async ({ page }) => {
     const row = await probe(page, profile, base);
-    rows.push(row);
+    record(row);
 
     // The F144 witness, per profile: an HTML navigation gets the document, not the envelope.
     expect(row.nav_status, `GET ${base}/ anonymously — status`).toBe(200);
@@ -117,16 +142,3 @@ for (const { profile, base } of PROFILES) {
     expect(row.me_content_type, `GET ${base}/api/v1/me — content type`).toContain('application/json');
   });
 }
-
-/**
- * The record, written after the three probes. `test-results/` is Playwright's own output directory and
- * is gitignored, so this is per-run observation rather than a committed claim — coverage.py's
- * `--reach` mode reads it and prints "not probed" when it is absent, which is the honest fallback
- * rather than a matrix inferred from source.
- */
-test.afterAll(() => {
-  if (rows.length === 0) return;
-  const out = process.env.E2E_REACH_OUT ?? join(__dirname, '..', 'test-results', 'reachability.json');
-  mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out, `${JSON.stringify({ profiles: rows.map((r) => r.profile), rows }, null, 2)}\n`, 'utf-8');
-});
