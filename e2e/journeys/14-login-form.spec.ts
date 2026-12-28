@@ -1,10 +1,12 @@
 /**
  * 14-login-form — the login leg WP50's harness unblocked and nobody wrote (gap G4).
  *
- * 01-login grades the **local** profile's HTTP contract: the 401 envelope behind `/`, the codes the
- * form's client-side rules are derived from, the cookie the endpoint mints. Its header says so: *"the
- * form itself is not fillable here"* — in `auth.mode: local` an anonymous GET / answers the envelope,
- * so no form ever reaches the screen. The **off** profile is the one that serves the SPA to an
+ * 01-login grades the **local** profile's HTTP contract: the negotiation behind `/`, the codes the
+ * form's client-side rules are derived from, the cookie the endpoint mints. When this leg was
+ * written 01's header said the form *"is not fillable here"* — an anonymous GET / on `auth.mode:
+ * local` answered the envelope, so no form ever reached the screen. (wp-login-reach's spaGate
+ * fixed exactly that and leg 21 now fills the form on the auth-on server; this leg keeps grading
+ * the off profile, where the gate itself is disabled.) The **off** profile is the one that serves the SPA to an
  * anonymous browser: `/` renders, `loadSession()`'s GET /api/v1/me 401s for the anonymous read
  * (auth.go converts the RequireRole failure into ErrUnauthenticated), and Login is what replaces the
  * screen. This leg fills that form — the three things the component test can prove about it and a

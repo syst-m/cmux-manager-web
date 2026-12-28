@@ -77,7 +77,7 @@ Environment:
 | Variable | Effect |
 |---|---|
 | `E2E_PORT` | the port the local-profile `server.sh` binds (default 8090). Moves `baseURL` with it — `e2e/lib/topology.ts` derives every URL from this one value |
-| `E2E_AUTH` | the app group's auth mode for a `server.sh` instance: `local` (default — the gated profile the eleven legs log in through the API), `off` (the G4 profile — the SPA serves unauthenticated and the login form is fillable in a browser), or `oidc` (WP78 — the gated profile whose users come from the real issuer). `playwright.config.ts` starts one instance per profile; set it by hand only when running the script alone |
+| `E2E_AUTH` | the app group's auth mode for a `server.sh` instance: `local` (default — the gated profile the legs log in through the API, and the auth-on server leg 21 fills the login *form* on), `off` (the G4 profile — the app group itself serves unauthenticated; leg 14 fills the form here), or `oidc` (WP78 — the gated profile whose users come from the real issuer). `playwright.config.ts` starts one instance per profile; set it by hand only when running the script alone |
 | `E2E_OFF_PORT` | the port the off-profile server binds (default `E2E_PORT` + 1). `make e2e` computes it, probes it free, and exports it — you rarely set it directly |
 | `E2E_OFF_BASE_URL` | point a spec's off-profile assertions at an already-running off server instead of the harness's |
 | `E2E_OIDC_PORT` | the port the oidc-profile server binds (default `E2E_PORT` + 2). Computed, probed and exported by `make e2e` like the off port |
