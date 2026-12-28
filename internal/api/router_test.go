@@ -480,6 +480,112 @@ func TestEmbeddedSPAAndAssets(t *testing.T) {
 	})
 }
 
+// TestAnonymousShellNavigation is the gate's content negotiation, pinned on both sides: an anonymous
+// HTML navigation to the shell (or a deep link Lookup resolves to it, or a bundle fetch) gets the
+// bytes without a credential — the browser path that renders <Login /> for an anonymous session —
+// while every non-navigation form of the same paths keeps the 401 envelope. This is the pair the
+// deployment defect split: the shell used to 401 for everyone and the local login form was
+// unreachable in a browser whenever OIDC was configured.
+func TestAnonymousShellNavigation(t *testing.T) {
+	router, token := newTestRouter(t)
+
+	// doAccept is doRequest with an Accept header — the one thing a real browser's navigation sends
+	// and the one thing the negotiation branches on.
+	doAccept := func(method, path, token, accept string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Accept", accept)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	const nav = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+
+	t.Run("anonymous HTML navigation to / gets the shell", func(t *testing.T) {
+		rec := doAccept(http.MethodGet, "/", "", nav)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("anonymous GET / (Accept: text/html) = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("Content-Type %q, want text/html", ct)
+		}
+		if !strings.Contains(strings.ToLower(rec.Body.String()), "<html") {
+			t.Errorf("body is not the embedded index.html (first 40 bytes: %s)", truncate(rec.Body.String()))
+		}
+	})
+
+	t.Run("anonymous deep link with HTML navigation gets the shell", func(t *testing.T) {
+		rec := doAccept(http.MethodGet, "/machines/sess-1", "", nav)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("anonymous GET /machines/sess-1 (Accept: text/html) = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("Content-Type %q, want text/html", ct)
+		}
+	})
+
+	t.Run("anonymous bundle fetch gets the asset — any Accept", func(t *testing.T) {
+		// A script/stylesheet tag sends */*, and a shell whose bundle 401s renders nothing.
+		rec := doRequest(router, http.MethodGet, "/assets/index.css", "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("anonymous GET /assets/index.css = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+		}
+	})
+
+	t.Run("anonymous XHR to / keeps the 401 envelope", func(t *testing.T) {
+		for _, accept := range []string{"application/json", "*/*", ""} {
+			rec := doAccept(http.MethodGet, "/", "", accept)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("anonymous GET / (Accept: %q) = %d, want 401: %s", accept, rec.Code, truncate(rec.Body.String()))
+				continue
+			}
+			if !strings.Contains(rec.Body.String(), `"unauthenticated"`) {
+				t.Errorf("anonymous GET / (Accept: %q) body %q, want the unauthenticated envelope",
+					accept, truncate(rec.Body.String()))
+			}
+		}
+	})
+
+	t.Run("anonymous non-GET never reaches the shell", func(t *testing.T) {
+		rec := doAccept(http.MethodPost, "/", "", nav)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous POST / (Accept: text/html) = %d, want 401", rec.Code)
+		}
+	})
+
+	t.Run("anonymous API rows keep the gate verbatim", func(t *testing.T) {
+		rec := doAccept(http.MethodGet, "/api/v1/version", "", nav)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("anonymous GET /api/v1/version (Accept: text/html) = %d, want 401 — the shell rows must not open the API", rec.Code)
+		}
+	})
+
+	t.Run("a stale session cookie on an HTML navigation still gets the shell", func(t *testing.T) {
+		// The returning user: cookie present but no longer resolvable. AuthenticateGroup fails on it,
+		// and the negotiation branch treats that like anonymous — the form is what they need.
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Accept", nav)
+		req.AddCookie(&http.Cookie{Name: "cmxweb_session", Value: strings.Repeat("0", 64)})
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / with a stale cookie (Accept: text/html) = %d, want 200: %s", rec.Code, truncate(rec.Body.String()))
+		}
+	})
+
+	t.Run("a valid credential is unchanged", func(t *testing.T) {
+		rec := doAccept(http.MethodGet, "/", token, nav)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET / with a token = %d, want 200", rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+			t.Errorf("Content-Type %q, want text/html", ct)
+		}
+	})
+}
+
 func TestMetricsExposition(t *testing.T) {
 	router, _ := newTestRouter(t)
 	// --auth-metrics=none is the Deployment's setting (contract 4), so a scrape needs no token.

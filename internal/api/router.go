@@ -207,7 +207,14 @@ func (r *Router) handlers() map[string]http.Handler {
 		}
 		var h http.Handler = fn
 		h = r.refreshOnUse(h)
-		h = r.deps.Auth.Middleware(row.Group, h)
+		if isShellRow(row) {
+			// The two SPA rows get the content-negotiating variant of the gate (spa.go): an anonymous
+			// HTML navigation reaches the shell so the login form can, while every API row keeps
+			// auth.Middleware verbatim and its 401 envelope.
+			h = r.spaGate(row, h)
+		} else {
+			h = r.deps.Auth.Middleware(row.Group, h)
+		}
 		// F-07: every write row is audited structurally. The wrapper sits between the gate and the
 		// handler: it installs the per-request audit sink, and after the handler returns commits
 		// what the handler staged — or, for a successful write that staged nothing, one generic row
