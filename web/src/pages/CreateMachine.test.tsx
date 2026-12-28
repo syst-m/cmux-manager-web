@@ -12,7 +12,8 @@
  *    `Idempotency-Key`, and the confirmed replay rides the §1.7 pair if the
  *    answer comes back as the plan arm;
  *  - success lands on the machine's detail page;
- *  - a blank image is caught client-side and the field promises no default (F110);
+ *  - the image field pre-fills the template's default — the pinned newest registry
+ *    tag — and follows the runtime toggle while it still holds that default (F110);
  *  - the submit button holds its gate in flight — disabled and labelled
  *    `Provisioning…` while the POST is pending, and a click on it cannot fire a
  *    second submit (the in-flight half of G12).
@@ -82,8 +83,9 @@ describe('CreateMachine', () => {
     );
     await m.load();
     fill(m.container, NEW);
-    // The image is a required field (F110), so the leg fills it the way every
-    // submitting leg must — the toggle's subject is the template, not the blank.
+    // The image field pre-fills the cmux default (F110), so the leg overwrites it
+    // with a typed value first — a typed image is a choice the toggle must not move,
+    // and the body then carries the template the toggle picked beside it.
     setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
     const orca = (m.container.querySelector('[aria-label="Runtime"]') as HTMLElement).querySelectorAll('button')[1] as HTMLButtonElement;
     expect(orca.getAttribute('aria-pressed')).toBe('false');
@@ -119,7 +121,10 @@ describe('CreateMachine', () => {
     );
     await m.load();
     fill(m.container, NEW);
-    setValue(m.container.querySelector('#machine-image') as HTMLInputElement, 'ghcr.io/ade/cmux:v1.1.0');
+    // The image field is NOT touched: it pre-filled the template's default (F110),
+    // and the body carries that pre-filled value — what the user sees is what
+    // provisions. The literal is spelled out here, not imported from the component:
+    // the test pins the value, so a silent edit to DEFAULT_IMAGES fails this leg.
     submit(m.container.querySelector('form') as HTMLFormElement);
     await m.load();
 
@@ -129,7 +134,7 @@ describe('CreateMachine', () => {
     expect(JSON.parse(post!.body!)).toEqual({
       namespace: fx.user.namespaces![0],
       template: 'cmux',
-      image: 'ghcr.io/ade/cmux:v1.1.0',
+      image: '10.10.111.134:5000/ade-sandbox/cmux:v1.0.2',
       owner: fx.user.username,
     });
     // §1.7 — the write carries the operation's key.
@@ -165,22 +170,54 @@ describe('CreateMachine', () => {
     expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('reserved');
   });
 
-  it('a blank image is caught before the round trip, and the hint no longer promises a default (F110)', async () => {
-    const m = mount('/machines/new', page);
+  it('the image pre-fills the template default, follows the toggle while it holds it, and the hint says so (F110)', async () => {
+    const m = mount(
+      '/machines/new',
+      page,
+      tableWith({ [`POST /api/v1/sessions/${NEW}`]: res(fx.sessionActionResult, { status: 201 }), [`GET /api/v1/sessions/${NEW}`]: res({ ...fx.sessionDetail, id: NEW }) }),
+    );
     await m.load();
 
-    // The promise is gone from the field: nothing on the page invites a blank any more.
+    // The field arrives pre-filled with the cmux default — the pinned newest tag,
+    // the same value the server would apply to a blank (internal/kube/machine.go).
+    const imageField = m.container.querySelector('#machine-image') as HTMLInputElement;
+    expect(imageField.value).toBe('10.10.111.134:5000/ade-sandbox/cmux:v1.0.2');
+    // And the hint promises the default now — the sentence that used to say there
+    // is nothing to fall back to is the sentence this test replaces.
     const hint = m.container.querySelector('#machine-image')?.parentElement?.querySelector('.hint');
-    expect(hint?.textContent).toContain('required');
-    expect(hint?.textContent).not.toContain("template's default");
+    expect(hint?.textContent).toContain("the template's default");
 
+    // The toggle moves the pre-filled default to the new runtime's default — the
+    // field still holds the cmux default, so it means "I want the default", and the
+    // default of orca is what the user gets.
+    const buttons = (m.container.querySelector('[aria-label="Runtime"]') as HTMLElement).querySelectorAll('button');
+    click(buttons[1] as HTMLButtonElement);
+    await m.load();
+    expect(imageField.value).toBe('10.10.111.134:5000/ade-sandbox/orca:v1.0.0');
+
+    // A typed value is a choice: the toggle must not move it back or overwrite it.
+    setValue(imageField, 'ghcr.io/ade/cmux:v1.1.0');
+    click(buttons[0] as HTMLButtonElement);
+    await m.load();
+    expect(imageField.value).toBe('ghcr.io/ade/cmux:v1.1.0');
+
+    // A deliberate clear travels as a blank and the server takes the template's
+    // default — the field is not re-validated client-side any more, because the
+    // blank now means something. The body carries it; provision_test.go pins the
+    // 201 and the defaulted After["image"] behind it.
+    setValue(imageField, '');
     fill(m.container, NEW);
     submit(m.container.querySelector('form') as HTMLFormElement);
     await m.load();
-    // No template default exists to fall back to, so the blank is caught here rather than
-    // answered by a round trip the server was always going to reject.
-    expect(m.calls.filter((c) => c.method === 'POST')).toHaveLength(0);
-    expect(m.container.querySelector('[role="alert"]')?.textContent).toContain('container image is required');
+    const post = m.calls.find((c) => c.method === 'POST' && c.url.startsWith(`/api/v1/sessions/${NEW}`));
+    expect(post).toBeTruthy();
+    expect(JSON.parse(post!.body!)).toEqual({
+      namespace: fx.user.namespaces![0],
+      template: 'cmux',
+      image: '',
+      owner: fx.user.username,
+    });
+    expect(m.container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('a 403 reads as the server sentence beside its code, not a bare word (F103)', async () => {
