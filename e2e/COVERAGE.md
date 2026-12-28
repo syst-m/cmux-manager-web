@@ -54,7 +54,7 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | legs parsed | 74 (6 skip-gated) |
 | harness profiles started | 3 of 6 (local, off, oidc) |
 | call sites graded | 26 |
-|   … driven to a consequence | 8 |
+|   … driven to a consequence | 11 |
 |   … gate-only | 3 |
 |   … written, no consequence | 0 |
 | mutating controls | 14 |
@@ -62,7 +62,7 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 |   … never clicked | 6 |
 |   … clicked, no consequence | 2 |
 | content encodings | 17 (8 asserted) |
-| **gaps reported** | **34** |
+| **gaps reported** | **32** |
 
 ## The matrix
 
@@ -75,9 +75,9 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | Card | `web/src/components/Card.tsx` | data-presenting | local, oidc | — | — | — | yes |
 | CardHead | `web/src/components/Card.tsx` | both | local, oidc | — | — | — | yes |
 | Chip | `web/src/components/Chip.tsx` | data-presenting | local | — | — | unasserted | yes |
-| CommandPalette | `web/src/components/CommandPalette.tsx` | both | local, off, oidc | acted, write never submitted | — | — | yes |
+| CommandPalette | `web/src/components/CommandPalette.tsx` | both | local, off, oidc | driven | — | — | yes |
 | ConfirmDialog | `web/src/components/ConfirmDialog.tsx` | both | local | driven | — | — | yes |
-| Drawer | `web/src/components/Drawer.tsx` | both | local | acted, write never submitted | — | — | yes |
+| Drawer | `web/src/components/Drawer.tsx` | both | local | driven | — | — | yes |
 | DegradedPanel | `web/src/components/EmptyState.tsx` | data-presenting | local, off, oidc | — | — | — | yes |
 | ErrorBoundary | `web/src/components/ErrorBoundary.tsx` | both | local, off, oidc | driven | — | — | yes |
 | Fingerprint | `web/src/components/Fingerprint.tsx` | both | local | not driven | — | — | yes |
@@ -126,11 +126,11 @@ Per call site, not per component: the four `TypeToConfirm` call sites and the tw
 | App | `web/src/main.tsx:14` | not driven | — |
 | Sidebar | `web/src/App.tsx:138` | driven | 01-login.spec.ts, 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 14-login-form.spec.ts, 15-logout.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 21-login-form-auth-on.spec.ts |
 | Topbar | `web/src/App.tsx:140` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts |
-| CommandPalette | `web/src/App.tsx:172` | acted, write never submitted | 07-config-keys.spec.ts, 12-command-palette.spec.ts |
+| CommandPalette | `web/src/App.tsx:172` | driven | 07-config-keys.spec.ts, 12-command-palette.spec.ts |
 | ConfirmDialog | `web/src/pages/MachineDetail.tsx:307` | driven | 13-confirm-dialog.spec.ts |
 | ConfirmDialog | `web/src/pages/Secrets.tsx:210` | driven | 08-secrets.spec.ts, 13-confirm-dialog.spec.ts |
-| Drawer | `web/src/pages/Audit.tsx:118` | acted, write never submitted | 09-audit.spec.ts |
-| Drawer | `web/src/pages/Audit.tsx:178` | acted, write never submitted | 09-audit.spec.ts |
+| Drawer | `web/src/pages/Audit.tsx:118` | driven | 09-audit.spec.ts |
+| Drawer | `web/src/pages/Audit.tsx:178` | driven | 09-audit.spec.ts |
 | ErrorBoundary | `web/src/App.tsx:144` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts |
 | Fingerprint | `web/src/pages/ConfigAndKeys.tsx:381` | not driven | — |
 | Fingerprint | `web/src/pages/MachineDetail.tsx:229` | not driven | — |
@@ -157,8 +157,8 @@ a consequence.
 
 | Component | Control | Kind | Verdict | Clicked in |
 |---|---|---|---|---|
-| Sidebar | “/machines” | nav | driven | `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `13-confirm-dialog.spec.ts:3`, `18-provisioning.spec.ts:43`, `19-terminal-persistence.spec.ts:24`, `20-terminal-readonly.spec.ts:8` |
-| Sidebar | “{r.path === '/machines' && needs > 0 && }” | nav | not driven | — |
+| Sidebar | “/machines” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2` |
+| Sidebar | “{r.path === '/machines' && needs > 0 && }” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2` |
 | NamespaceGrantPanel | “Grant namespace” | yes | driven | `17-tenancy.spec.ts:50` |
 | NamespaceGrantPanel | “Revoke” | yes | driven | `17-tenancy.spec.ts:50` |
 | Toasts | “Dismiss” | yes | not driven | — |
@@ -175,7 +175,7 @@ a consequence.
 | MachineDetail | “Resume” | yes | not driven | — |
 | MachineDetail | “Rollout” | yes | not driven | — |
 | Machines | “Delete” | yes | driven | `03-machines.spec.ts:4`, `18-provisioning.spec.ts:4` |
-| Machines | “New machine” | nav | not driven | — |
+| Machines | “New machine” | nav | driven | `18-provisioning.spec.ts:61` |
 
 ## Axis 3 — content encodings
 
@@ -215,11 +215,11 @@ not in this file: it is per-run state. `python3 e2e/lib/coverage.py --reach` pri
 
 ## Gaps
 
-34 open. Each names its evidence; none is a prediction.
+32 open. Each names its evidence; none is a prediction.
 
 **G1 — [collection-guard] `Logs` renders an arm no leg reaches (`containers.length > 1`)**
 
-  Evidence: `web/src/web/src/pages/Logs.tsx:32`
+  Evidence: `web/src/pages/Logs.tsx:32`
   e2e/fixtures/kube.json cannot satisfy `containers.length > 1` (capacity 1) — the arm has never rendered
 
 **G2 — [content] `Chip` renders tone class `chip` and no spec asserts its value**
@@ -259,122 +259,112 @@ not in this file: it is per-run state. `python3 e2e/lib/coverage.py --reach` pri
   Evidence: `web/src/components/StatusDot.tsx:66`
   The encoding is CSS-only (the glyph and the tint live in `.dot-* { … }`); the value is reachable through the accessible surrogate `title`, which is what e2e asserts — the class itself is never checked, so a tone that renders the wrong colour passes.
 
-**G10 — [content] `Secrets` renders inline geometry `style={{ width: `${` and no spec asserts its value**
+**G10 — [content] `Toasts` is asserted only as absent — 10 assertion(s), all of them counting zero or asserting hidden; nothing renders it**
+
+  Evidence: `web/src/components/Toasts.tsx:10`
+
+**G11 — [content] `Secrets` renders inline geometry `style={{ width: `${` and no spec asserts its value**
 
   Evidence: `web/src/pages/Secrets.tsx:37`
   The element's presence is asserted; the value it encodes is not.
 
-**G11 — [content] `Toasts` is asserted only as absent — 10 assertion(s), all of them counting zero or asserting hidden; nothing renders it**
+**G12 — [interaction] `Sidebar` renders 1 navigation link(s) (/machines) and no leg clicks one**
 
-  Evidence: `web/src/web/src/components/Toasts.tsx:10`
-
-**G12 — [interaction] `CommandPalette`'s call site at `web/src/App.tsx:172` writes but no assertion observes a consequence**
-
-  Evidence: `web/src/web/src/App.tsx:172`
-  legs: 07-config-keys.spec.ts, 12-command-palette.spec.ts
+  Evidence: `web/src/App.tsx:226`
+  Every leg reaches these destinations by `open(page, '/…')`; the links themselves — the `to=` the router is driven through — are never exercised.
 
 **G13 — [interaction] `Topbar` renders 1 navigation link(s) and no leg clicks one**
 
-  Evidence: `web/src/web/src/App.tsx:263`
+  Evidence: `web/src/App.tsx:263`
   Every leg reaches these destinations by `open(page, '/…')`; the links themselves — the `to=` the router is driven through — are never exercised.
 
 **G14 — [interaction] `Tabbar` renders 1 navigation link(s) and no leg clicks one**
 
-  Evidence: `web/src/web/src/App.tsx:301`
+  Evidence: `web/src/App.tsx:301`
   Every leg reaches these destinations by `open(page, '/…')`; the links themselves — the `to=` the router is driven through — are never exercised.
 
 **G15 — [interaction] `Tabs` renders 1 navigation link(s) and no leg clicks one**
 
-  Evidence: `web/src/web/src/components/Tabs.tsx:25`
+  Evidence: `web/src/components/Tabs.tsx:25`
   Every leg reaches these destinations by `open(page, '/…')`; the links themselves — the `to=` the router is driven through — are never exercised.
 
-**G16 — [interaction] `Toasts` renders the control “Dismiss” and no leg clicks it**
+**G16 — [interaction] `Toasts` renders the control “Dismiss” and no leg acts on it**
 
-  Evidence: `web/src/web/src/components/Toasts.tsx:10`
+  Evidence: `web/src/components/Toasts.tsx:10`
 
-**G17 — [interaction] `Drawer`'s call site at `web/src/pages/Audit.tsx:118` writes but no assertion observes a consequence**
+**G17 — [interaction] `TypeToConfirm`'s call site at `web/src/pages/ConfigAndKeys.tsx:277` is gate-only — the guard is exercised, the write is never submitted**
 
-  Evidence: `web/src/web/src/pages/Audit.tsx:118`
-  legs: 09-audit.spec.ts
-
-**G18 — [interaction] `Drawer`'s call site at `web/src/pages/Audit.tsx:178` writes but no assertion observes a consequence**
-
-  Evidence: `web/src/web/src/pages/Audit.tsx:178`
-  legs: 09-audit.spec.ts
-
-**G19 — [interaction] `TypeToConfirm`'s call site at `web/src/pages/ConfigAndKeys.tsx:277` is gate-only — the guard is exercised, the write is never submitted**
-
-  Evidence: `web/src/web/src/pages/ConfigAndKeys.tsx:277`
+  Evidence: `web/src/pages/ConfigAndKeys.tsx:277`
   legs: 07-config-keys.spec.ts
 
-**G20 — [interaction] `KeysTab`'s “Regenerate host key” is clicked but nothing observes a consequence — every later assertion repeats one the leg made before the click**
+**G18 — [interaction] `KeysTab`'s “Regenerate host key” is exercised but nothing observes a consequence — every later assertion repeats one the leg made before it**
 
-  Evidence: `web/src/web/src/pages/ConfigAndKeys.tsx:292`
+  Evidence: `web/src/pages/ConfigAndKeys.tsx:292`
   clicked in: 07-config-keys.spec.ts:32
 
-**G21 — [interaction] `TypeToConfirm`'s call site at `web/src/pages/ConfigAndKeys.tsx:398` is gate-only — the guard is exercised, the write is never submitted**
+**G19 — [interaction] `TypeToConfirm`'s call site at `web/src/pages/ConfigAndKeys.tsx:398` is gate-only — the guard is exercised, the write is never submitted**
 
-  Evidence: `web/src/web/src/pages/ConfigAndKeys.tsx:398`
+  Evidence: `web/src/pages/ConfigAndKeys.tsx:398`
   legs: 07-config-keys.spec.ts
 
-**G22 — [interaction] `FilesTab`'s call site at `web/src/pages/ConfigAndKeys.tsx:42` is gate-only — the guard is exercised, the write is never submitted**
+**G20 — [interaction] `FilesTab`'s call site at `web/src/pages/ConfigAndKeys.tsx:42` is gate-only — the guard is exercised, the write is never submitted**
 
-  Evidence: `web/src/web/src/pages/ConfigAndKeys.tsx:42`
+  Evidence: `web/src/pages/ConfigAndKeys.tsx:42`
   legs: 07-config-keys.spec.ts
 
-**G23 — [interaction] `EnvTab` renders the control “Save” and no leg clicks it**
+**G21 — [interaction] `EnvTab` renders the control “Save” and no leg acts on it**
 
-  Evidence: `web/src/web/src/pages/ConfigAndKeys.tsx:48`
+  Evidence: `web/src/pages/ConfigAndKeys.tsx:48`
 
-**G24 — [interaction] `MachineDetail` renders the control “Pause” and no leg clicks it**
+**G22 — [interaction] `MachineDetail` renders the control “Pause” and no leg acts on it**
 
-  Evidence: `web/src/web/src/pages/MachineDetail.tsx:76`
+  Evidence: `web/src/pages/MachineDetail.tsx:76`
 
-**G25 — [interaction] `MachineDetail` renders the control “Resume” and no leg clicks it**
+**G23 — [interaction] `MachineDetail` renders the control “Resume” and no leg acts on it**
 
-  Evidence: `web/src/web/src/pages/MachineDetail.tsx:76`
+  Evidence: `web/src/pages/MachineDetail.tsx:76`
 
-**G26 — [interaction] `MachineDetail` renders the control “Rollout” and no leg clicks it**
+**G24 — [interaction] `MachineDetail` renders the control “Rollout” and no leg acts on it**
 
-  Evidence: `web/src/web/src/pages/MachineDetail.tsx:76`
+  Evidence: `web/src/pages/MachineDetail.tsx:76`
 
-**G27 — [interaction] `MachineDetail`'s “Restart” is clicked but nothing observes a consequence — every later assertion repeats one the leg made before the click**
+**G25 — [interaction] `MachineDetail`'s “Restart” is exercised but nothing observes a consequence — every later assertion repeats one the leg made before it**
 
-  Evidence: `web/src/web/src/pages/MachineDetail.tsx:76`
+  Evidence: `web/src/pages/MachineDetail.tsx:76`
   clicked in: 13-confirm-dialog.spec.ts:44
 
-**G28 — [interaction] `NamespaceGrantPanel`'s call site at `web/src/pages/Settings.tsx:86` writes but no assertion observes a consequence**
+**G26 — [interaction] `NamespaceGrantPanel`'s call site at `web/src/pages/Settings.tsx:86` writes but no assertion observes a consequence**
 
-  Evidence: `web/src/web/src/pages/Settings.tsx:86`
+  Evidence: `web/src/pages/Settings.tsx:86`
   legs: 17-tenancy.spec.ts
 
-**G29 — [reachability] the `off` profile mounts 1 of 12 pages**
+**G27 — [reachability] the `off` profile mounts 1 of 12 pages**
 
   Evidence: `e2e/journeys/*.spec.ts (non-skip-gated legs only) × e2e/playwright.config.ts`
   never rendered on this profile: Attention, Audit, ConfigAndKeys, CreateMachine, Logs, MachineDetail, Machines, Overview, Secrets, Settings, TerminalPage
 
-**G30 — [reachability] the `oidc` profile mounts 2 of 12 pages**
+**G28 — [reachability] the `oidc` profile mounts 2 of 12 pages**
 
   Evidence: `e2e/journeys/*.spec.ts (non-skip-gated legs only) × e2e/playwright.config.ts`
   never rendered on this profile: Attention, Audit, ConfigAndKeys, CreateMachine, Logs, MachineDetail, Machines, Overview, Secrets, TerminalPage
 
-**G31 — [reachability] `16-oidc-login.spec.ts` is skip-gated end to end — none of its 5 legs counts as coverage**
+**G29 — [reachability] `16-oidc-login.spec.ts` is skip-gated end to end — none of its 5 legs counts as coverage**
 
   Evidence: `e2e/journeys/16-oidc-login.spec.ts (file-level or per-leg `test.skip`)`
   The run prints a skip; a green absence is not an assertion.
 
-**G32 — [reachability] profiles `e2e/server.sh` accepts that no webServer entry starts: `both`, `none`, `token`**
+**G30 — [reachability] profiles `e2e/server.sh` accepts that no webServer entry starts: `both`, `none`, `token`**
 
   Evidence: `e2e/server.sh (the accepted set) vs e2e/playwright.config.ts's 3 webServer entries (local, off, oidc)`
   A component whose rendering depends on one of these modes is graded as covered while no leg can ever mount it.
 
-**G33 — [reachability] `App`'s failure arm (`session.status === 'error'`) is never forced by a leg**
+**G31 — [reachability] `App`'s failure arm (`session.status === 'error'`) is never forced by a leg**
 
-  Evidence: `web/src/web/src/App.tsx:54`
+  Evidence: `web/src/App.tsx:54`
   No leg routes the read that produces the failure and no spec names the copy the arm is the only source of, so the branch has never rendered.
 
-**G34 — [reachability] `NamespaceGrantPanel`'s read-only arm (`busy}> Revoke {removing`) is rendered by no leg**
+**G32 — [reachability] `NamespaceGrantPanel`'s read-only arm (`isAdmin`) is rendered by no leg**
 
-  Evidence: `web/src/web/src/components/NamespaceGrantPanel.tsx:29`
+  Evidence: `web/src/components/NamespaceGrantPanel.tsx:29`
   Only the privileged subject's arms are driven; the branch a member sees is not.
 

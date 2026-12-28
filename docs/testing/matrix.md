@@ -360,16 +360,20 @@ gained a count no spec knew about — plus G4's leg, all landing in the same com
   the second, on the claim that no leg opened it live, and WP90's `09-audit.spec.ts` third test does
   (see **G5**). Every surface in `web/src` with logic has a component test; the one without a journey is
   the residue, not the rule.
-- **34 gaps are open** — and this bullet used to read *"0 gaps are open"*, which is the claim F145
+- **32 gaps are open** — and this bullet used to read *"0 gaps are open"*, which is the claim F145
   is about. The count is `python3 e2e/lib/coverage.py --gaps` on this tree, and each entry names its
   evidence in `e2e/COVERAGE.md`. The register's own G-numbers are not the same axis: those were
   *interactions no layer performed*, and all of them did close. What the grader reports is the other
   question — which components a leg mounts, drives and observes — and the answer is not "all of
-  them": six mutating controls no leg clicks, two `TypeToConfirm` guards never submitted, one
-  `ConfirmDialog` write whose consequence is a value the leg already asserted, five visual encodings
-  whose value is never checked, one arm the fixtures cannot produce, two arms no leg forces or
-  renders as that subject, three profiles no webServer starts, and one leg file whose every test
-  skips. The two this register grew — **G12** (the wizard's in-flight submit gate and its
+  them": four navigation containers no leg clicks through, three mutating controls no leg acts on
+  (Pause, Resume, Rollout) plus two more exercised without a consequence, three `TypeToConfirm`
+  call sites that are gate-only and one `ConfirmDialog` write whose consequence is a value the leg
+  already asserted, six visual encodings whose value is never checked (`chip-*`, `lv-*`, `dot-*`,
+  `delta-*`, `aria-valuenow`/`max`, a path `d`, an inline width), one component asserted only as
+  absent (`.toasts` — ten assertions, every one counting zero), one arm the fixtures cannot produce
+  (Logs' container picker), two arms no leg forces or renders as that subject (App's session-error
+  arm, the panel's member arm), three profiles no webServer starts, and one leg file whose every
+  test skips. The two this register grew — **G12** (the wizard's in-flight submit gate and its
   success landing) and **G13** (M10's read-only exec gate unreachable in a browser) — have both closed
   since they were filed: G12's in-flight half by this branch's unit test (`242eea1`) and its landing
   half by **F109**'s spine fix (`da47efd`) plus leg 18's page assertion; G13 by **F114**'s carol

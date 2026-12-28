@@ -1143,6 +1143,11 @@ def blank_comments(text):
 
 def short_pred(pred):
     """The predicate as a reader wants it: the clause, not the markup it ran into."""
+    brace = pred.rfind("{")
+    if brace != -1 and len(pred) - brace - 1 < len(pred):
+        tail = pred[brace + 1 :].strip()
+        if tail:
+            pred = tail
     for stop in ("<", ";", "`", "=>"):
         at = pred.find(stop)
         if at != -1:
@@ -1517,8 +1522,10 @@ class Grader:
             return None
         body = bool(rec.tokens & own) or bool(rec.lits & (comp["lits"] | comp["tokens"]))
         toast = bool({"toasts", "toast", "toast-msg"} & (rec.tokens | rec.lits))
-        url = rec.matcher in URL_ASSERTIONS or any(
-            s.startswith("/") or s.startswith("http") for s in rec.lits
+        url = (
+            rec.matcher in URL_ASSERTIONS
+            or "page.url()" in rec.text
+            or any(s.startswith("/") or s.startswith("http") for s in rec.lits)
         )
         request = bool(rec.path) and rec.method not in (None, "get", "head")
         vacuous = self._vacuous(rec, before)
@@ -1591,7 +1598,8 @@ class Grader:
             cons = [c for c in (self._consequence(comp, r, own, before) for r in later) if c]
             real = [c for c in cons if not c["vacuous"] and not c["absence"] and not c["gate"]]
             writes = [r for r in actions if r.idx >= first.idx and self._write_signal(comp, cs, r)]
-            if real and writes:
+            mutating = any(ct["mutating"] for ct in comp["controls"])
+            if real and (writes or not mutating):
                 verdict = "driven"
             elif real:
                 verdict = "acted, write never submitted"
@@ -1616,6 +1624,12 @@ class Grader:
                     return True
                 if ctrl.get("submit") and "submit" in r.text:
                     return True
+                # A navigation link's label comes from `routes.ts`, not from the markup, so a
+                # label match alone cannot say *which* nav was clicked: 12's Enter on a palette
+                # entry labelled "Machines" would drive the sidebar's link. The click has to be
+                # inside the component too.
+                if ctrl.get("nav"):
+                    return bool(set(r.tokens) & own)
                 return False
 
             hits = [(i, r) for i, r in enumerate(actions) if _hits(r)]
@@ -1682,7 +1696,7 @@ class Grader:
                     "interaction",
                     f"`{comp['name']}`'s call site at `{where}:{cs['line']}` is gate-only — the guard "
                     "is exercised, the write is never submitted",
-                    f"web/src/{where}:{cs['line']}",
+                    f"{where}:{cs['line']}",
                     "legs: " + (", ".join(sorted(set(cs["legs"]))) or "none"),
                 )
             for cs in nocons:
@@ -1691,7 +1705,7 @@ class Grader:
                     "interaction",
                     f"`{comp['name']}`'s call site at `{where}:{cs['line']}` writes but no assertion "
                     "observes a consequence",
-                    f"web/src/{where}:{cs['line']}",
+                    f"{where}:{cs['line']}",
                     "legs: " + (", ".join(sorted(set(cs["legs"]))) or "none"),
                 )
             # Navigation: a shell that renders links no leg clicks is reached by URL alone.
@@ -1699,13 +1713,16 @@ class Grader:
             if nav_links:
                 driven_navs = [c for c in comp["controls"] if c["nav"] and c["verdict"] == "driven"]
                 if not driven_navs:
-                    labels = sorted({c["label"] for c in comp["controls"] if c["nav"] and c["label"]})
+                    labels = sorted({
+                        c["label"] for c in comp["controls"]
+                        if c["nav"] and c["label"] and len(c["label"]) <= 24 and not any(ch in c["label"] for ch in "{}<>")
+                    })
                     self.gap(
                         "interaction",
                         f"`{comp['name']}` renders {nav_links} navigation link(s)"
                         + (f" ({', '.join(labels)})" if labels else "")
                         + " and no leg clicks one",
-                        f"web/src/{rel}:{comp['line']}",
+                        f"{rel}:{comp['line']}",
                         "Every leg reaches these destinations by `open(page, '/…')`; the links themselves — "
                         "the `to=` the router is driven through — are never exercised.",
                     )
@@ -1718,7 +1735,7 @@ class Grader:
                     "content",
                     f"`{comp['name']}` is asserted only as absent — {absent} assertion(s), all of them "
                     "counting zero or asserting hidden; nothing renders it",
-                    f"web/src/{rel}:{comp['line']}",
+                    f"{rel}:{comp['line']}",
                 )
             # Per control. Only the mutating ones are reported: a component whose only
             # controls are view toggles has no write to leave untested.
@@ -1733,15 +1750,15 @@ class Grader:
                 if ctrl["verdict"] == "not driven":
                     self.gap(
                         "interaction",
-                        f"`{comp['name']}` renders the control “{ctrl['label']}” and no leg clicks it",
-                        f"web/src/{rel}:{comp['line']}",
+                        f"`{comp['name']}` renders the control “{ctrl['label']}” and no leg acts on it",
+                        f"{rel}:{comp['line']}",
                     )
                 elif ctrl["verdict"] != "driven":
                     self.gap(
                         "interaction",
-                        f"`{comp['name']}`'s “{ctrl['label']}” is clicked but nothing observes a consequence"
-                        " — every later assertion repeats one the leg made before the click",
-                        f"web/src/{rel}:{comp['line']}",
+                        f"`{comp['name']}`'s “{ctrl['label']}” is exercised but nothing observes a"
+                        " consequence — every later assertion repeats one the leg made before it",
+                        f"{rel}:{comp['line']}",
                         f"clicked in: {where}",
                     )
 
@@ -1812,7 +1829,7 @@ class Grader:
                         self.gap(
                             "reachability",
                             f"`{comp['name']}`'s read-only arm (`{short_pred(pred)}`) is rendered by no leg",
-                            f"web/src/{rel}:{comp['line']}",
+                            f"{rel}:{comp['line']}",
                             "Only the privileged subject's arms are driven; the branch a member sees is not.",
                         )
                     continue
@@ -1841,7 +1858,7 @@ class Grader:
                     self.gap(
                         "collection-guard",
                         f"`{comp['name']}` renders an arm no leg reaches (`{short_pred(pred)}`)",
-                        f"web/src/{rel}:{comp['line']}",
+                        f"{rel}:{comp['line']}",
                         note,
                     )
                     continue
@@ -1874,7 +1891,7 @@ class Grader:
                         self.gap(
                             "reachability",
                             f"`{comp['name']}`'s failure arm (`{short_pred(pred)}`) is never forced by a leg",
-                            f"web/src/{rel}:{comp['line']}",
+                            f"{rel}:{comp['line']}",
                             "No leg routes the read that produces the failure and no spec names the copy "
                             "the arm is the only source of, so the branch has never rendered.",
                         )
