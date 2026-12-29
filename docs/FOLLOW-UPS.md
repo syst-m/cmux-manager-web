@@ -5218,6 +5218,20 @@ back on `main` with spaced ports and reaping between runs: **4/4 green, 79 passe
 Leg 19 in isolation: **5/5 green**. The flake appeared only while three agents were
 simultaneously running suites.
 
+> **Corrected — this entry must not be read as "there was no bug".** `main` was green
+> when I measured, and the concurrent-run contention was real. But `wp-terminal-tabs`
+> subsequently reproduced leg 19's failure on a **quiet box, fresh server, leaks
+> cleared**, and root-caused it as a genuine regression from its own change: putting
+> the per-tab `pid` state back into `Terminal`'s dial-effect dependencies made every
+> first attach re-dial and reopen the socket the exec frame had just announced. `main`
+> carries the rule against that in a comment — `onSession` is "deliberately not
+> `setToken`" — and the change undid it. Fixed at `d535872` by latching the token at
+> mount.
+>
+> So both explanations were true of different things, and conflating them would have
+> hidden a real regression behind an environmental excuse. F148 is about the
+> *measurement* being unreliable under load; the branch had an actual defect.
+
 Two of my own measurement attempts along the way were invalid and are recorded because both
 were my error, not the harness's:
 
@@ -5290,6 +5304,89 @@ would have no PSA policy.
 **Status: Open** — step 2 is the cluster owner's action, and steps 1 and 3 are pointless until it is
 done. The documentable part is the procedure, and the fix worth making is that a grant to an
 unwatched namespace should say so rather than returning an empty list that reads as a broken grant.
+
+---
+### F150 — a role write does not change what an account may do until it logs in again, and two places tell the admin it does
+
+Found while verifying `docs/users.md`. **High**: the admin surface shipped today
+(`282ffe2`, `wp-users-rbac`) changes a permission it tells the operator has already
+taken effect.
+
+**What the code does.** The subject a gate checks is a **login-time snapshot**.
+`SessionStore.lookupKind` (`internal/auth/session.go:149-169`) reads the in-memory
+session map and returns `sess.subject` — it never consults the store. The same holds
+for bearer credentials (`internal/auth/token.go:35-43`). I enumerated every non-test
+`Store.Users()` consumer: `internal/api/users.go` (List/Get/SetRole — the admin
+surface's own reads and writes) and `internal/api/login.go` (`:246-248` reading the
+stored role **at login**, `:301-305` seeding/upserting). Nothing in the authentication
+path resolves a role from the store per request.
+
+So `PUT /api/v1/users/{id}/role` writes a row that **nothing reads until that user's
+next login**.
+
+**What two places say instead.** Both are wrong, and one of them is in the confirmation
+the admin must accept before the write happens:
+
+- `internal/api/users.go:243`, the audit entry's `SideEffects`: *"the account's
+  permissions change on its next request (roles resolve per request, §2.3)"*.
+- `web/src/pages/Users.tsx:207`, the confirm dialog body: *"Roles resolve per request
+  (§2.3): the change takes effect on the account's next request, grants included."*
+
+The "grants included" clause is what makes it worse rather than merely wrong: **grants
+really are per-request** (`internal/auth/auth.go:467-484` resolves the grant set from the
+store on every call), and the copy conflates the two mechanisms into one sentence where
+the half that is true covers up the half that is not. An admin who demotes an admin and
+is told it applies "on the next request" will believe the privilege is gone. It is not,
+until that account signs in again.
+
+**This is the register's recurring defect class in a new instance**: prose asserting a
+guarantee the code does not provide. F134 is the systematic entry, `ws.go:355` claimed a
+scope ruling that never existed, F129's digest pin claimed to reproduce manifests it
+could not, and `docs/testing/matrix.md` carried three false claims. Here it is in code
+shipped the same day, and **no test pins either behaviour** — there is no assertion that
+a role change takes effect, in either direction, so nothing would catch the code changing
+to match the copy or the copy staying wrong.
+
+**Why it is not merely a doc bug.** The alternative fix is to make the claim true —
+resolve the role from the store per request, the way grants already are. That is a real
+change with a real cost (an extra read on the auth path, and a decision about what a
+revoked role does to a session already holding one), and it is the better UX. Until that
+decision is made, the copy is a lie.
+
+**Status: Open** — the decision is which way to go. Cheap and honest: correct both
+strings to say the change takes effect on the subject's next login, and say so in the
+confirm dialog before the write. Better: resolve roles per request like grants, which
+makes the existing copy true and removes the class. Either way, add the test that pins
+whichever semantics is chosen, because today neither is pinned.
+
+---
+### F151 — Settings reports the metrics proxy unreachable when it is healthy, because it queries an expression the allowlist does not carry
+
+Found while verifying `docs/ui.md`. The user-facing symptom is a false alarm on a
+working system: the Settings page renders "metrics proxy: unreachable" plus an error
+panel regardless of Prometheus's health.
+
+`web/src/pages/Settings.tsx:29` queries `prometheus_build_info`. The collector's
+allowlist carries `build_info` → `cmxweb_build_info` (`internal/collector/queries.go:185-186`),
+and the allowlist lookup is an **exact match** (`LookupExpr`/`Validate`), so there is no
+prefix or substring rescue. The query is refused with **422**, the page's error arm
+fires, and the label it renders says "unreachable" — which is a claim about the proxy
+that the 422 does not support. The proxy may be perfectly healthy; the page cannot tell,
+because it never asked an expression it is allowed to ask.
+
+Two things make this worth more than a wrong label:
+
+- **It is the shape that trains distrust.** An operator who sees "unreachable" and finds
+  Prometheus fine learns to ignore the next "unreachable". That is how a real outage gets
+  missed.
+- **It is the same class as F134 and F147** — a check whose verdict does not track the
+  thing it claims to measure. Here the check is a UI panel; the mismatch is between the
+  expression it sends and the set the gate accepts, with nothing asserting the two agree.
+
+**Status: Open** — the fix is small (query `cmxweb_build_info`, or add the expression to
+the allowlist, depending on which the page actually wants) but the durable part is the
+missing assertion: nothing in the suite checks that an expression a page sends is one the
+collector will serve it.
 
 ---
 ## Recorded by a wave whose report is not in the tree
