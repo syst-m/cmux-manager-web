@@ -318,9 +318,48 @@ export function MachineDetail() {
             <span className="v">{detail.node ?? '—'}</span>
           </div>
           <div className="access-row">
-            <span className="k">controller</span>
+            <span className="k">owner</span>
             <span className="v">{(detail.ownerRefs ?? []).map((o) => `${o.kind}/${o.name}`).join(', ') || '—'}</span>
           </div>
+          {/* M1: SecretRef is {name, fingerprint, byteLength?, lastModified?} — no keys[]. */}
+          {(detail.secretRefs ?? []).map((sr) => (
+            <div className="access-row" key={sr.name}>
+              <span className="k">secret</span>
+              <span className="v">
+                {sr.name} · <Fingerprint fingerprint={sr.fingerprint} />
+              </span>
+            </div>
+          ))}
+        </Card>
+
+        <Card>
+          <CardHead title="Lifecycle" />
+          <div style={{ display: 'flex', gap: 'var(--s-2)', flexWrap: 'wrap' }}>
+            <button className="btn btn-sm" onClick={() => void ask('restart')}>
+              Restart
+            </button>
+            <button className="btn btn-sm" onClick={() => void ask('rollout')}>
+              Rollout
+            </button>
+            <button className="btn btn-sm" onClick={() => void ask('scale', uiState(detail.state) === 'paused' ? 1 : 0)}>
+              {uiState(detail.state) === 'paused' ? 'Resume' : 'Pause'}
+            </button>
+          </div>
+          <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
+            The dialog shows the server-computed plan; the action replays once confirmed.
+          </p>
+        </Card>
+      </div>
+
+      {/* wp-users-rbac: the machine-access section — the D8 owner stamp with its
+          reassignment form, and the admin's reachability derivation. It rides
+          *below* the grid on purpose: 04-machine-detail pins the grid's six card
+          headings and the Access card's rows exactly (and that journey is not
+          this package's to edit), so the new surface joins the page without
+          joining those pins. */}
+      <div style={{ marginTop: 'var(--s-4)' }}>
+        <Card>
+          <CardHead title="Machine access" />
           <div className="access-row">
             <span className="k">owner</span>
             <span className="v" data-testid="machine-owner">
@@ -336,6 +375,10 @@ export function MachineDetail() {
               )}
             </span>
           </div>
+          <p className="hint" style={{ marginTop: 'var(--s-2)' }}>
+            The cmux.io/owner stamp (D8) — reassignment moves the label, not the access ruling: who can reach the machine
+            is the grant set, and it is managed in <Link to="/users">Users</Link>.
+          </p>
           {isAdmin && ownerChanging && (
             <div className="owner-change" style={{ marginTop: 'var(--s-3)' }}>
               <div className="field">
@@ -368,35 +411,11 @@ export function MachineDetail() {
               </div>
             </div>
           )}
-          {/* M1: SecretRef is {name, fingerprint, byteLength?, lastModified?} — no keys[]. */}
-          {(detail.secretRefs ?? []).map((sr) => (
-            <div className="access-row" key={sr.name}>
-              <span className="k">secret</span>
-              <span className="v">
-                {sr.name} · <Fingerprint fingerprint={sr.fingerprint} />
-              </span>
+          {isAdmin && (
+            <div style={{ marginTop: 'var(--s-4)' }}>
+              <Reachability namespace={detail.namespace} accounts={accounts} />
             </div>
-          ))}
-        </Card>
-
-        {isAdmin && <ReachabilityCard namespace={detail.namespace} accounts={accounts} />}
-
-        <Card>
-          <CardHead title="Lifecycle" />
-          <div style={{ display: 'flex', gap: 'var(--s-2)', flexWrap: 'wrap' }}>
-            <button className="btn btn-sm" onClick={() => void ask('restart')}>
-              Restart
-            </button>
-            <button className="btn btn-sm" onClick={() => void ask('rollout')}>
-              Rollout
-            </button>
-            <button className="btn btn-sm" onClick={() => void ask('scale', uiState(detail.state) === 'paused' ? 1 : 0)}>
-              {uiState(detail.state) === 'paused' ? 'Resume' : 'Pause'}
-            </button>
-          </div>
-          <p className="hint" style={{ marginTop: 'var(--s-3)' }}>
-            The dialog shows the server-computed plan; the action replays once confirmed.
-          </p>
+          )}
         </Card>
       </div>
 
@@ -479,11 +498,10 @@ async function dryPlan(call: Promise<WriteResult<SessionActionResult>>): Promise
  * machine outside a member's grant set: a member never issues the read, and the
  * card is not rendered for them at all.
  */
-function ReachabilityCard({ namespace, accounts }: { namespace?: string; accounts: User[] | null }) {
+function Reachability({ namespace, accounts }: { namespace?: string; accounts: User[] | null }) {
   const granted = (accounts ?? []).filter((u) => (u.namespaces ?? []).includes(namespace ?? ''));
   return (
-    <Card>
-      <CardHead title="Reachability" />
+    <div data-testid="reachability">
       {accounts === null ? (
         <p className="hint">
           The user list is unavailable — reachability is derived from it (§9.1) and cannot be shown without it.
@@ -523,7 +541,7 @@ function ReachabilityCard({ namespace, accounts }: { namespace?: string; account
           </p>
         </>
       )}
-    </Card>
+    </div>
   );
 }
 

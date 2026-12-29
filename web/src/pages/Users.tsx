@@ -162,7 +162,7 @@ export function Users() {
                             <td style={{ fontFamily: 'var(--font-mono)' }}>{u.username}</td>
                             <td>{u.source ?? '—'}</td>
                             <td>
-                              <span className={`chip chip-${u.role === 'admin' ? 'warn' : 'neutral'}`}>{u.role ?? '—'}</span>
+                              <span className={`chip chip-${u.role === 'admin' ? 'warn' : 'ok'}`}>{u.role ?? '—'}</span>
                             </td>
                             <td>{u.tokenCount ?? 0}</td>
                             <td>{(u.namespaces ?? []).length}</td>
@@ -234,7 +234,7 @@ function UserAdmin({ user, onBack, onAskRole }: { user: User; onBack: () => void
           <div className="kv">
             <span className="k">role</span>
             <span className="v">
-              <span className={`chip chip-${user.role === 'admin' ? 'warn' : 'neutral'}`}>{user.role ?? '—'}</span>
+              <span className={`chip chip-${user.role === 'admin' ? 'warn' : 'ok'}`}>{user.role ?? '—'}</span>
             </span>
           </div>
           <div className="field" style={{ marginTop: 'var(--s-3)' }}>
