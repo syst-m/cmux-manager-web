@@ -30,6 +30,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
 import { Terminal } from './Terminal';
 import { sessionStore } from '../state/app';
 import type { ExecFrame } from '../api/types';
@@ -456,6 +458,37 @@ describe('Terminal', () => {
 
     await vi.advanceTimersByTimeAsync(30_000);
     expect(sockets).toHaveLength(1);
+  });
+
+  it('writing the token back does not re-dial — the F98 latch (WS1 regression)', async () => {
+    // The page records the exec frame's pid into the tab entry, so the
+    // resumeToken prop CHANGES after the first attach. Main's F98 note is the
+    // rule: that write must not re-run the dial effect and reopen the very
+    // socket the frame just announced — WS1 briefly broke it (per-tab pid
+    // state put resumeToken back in the deps) and leg 19 caught it: the first
+    // attach was torn down before a single PTY byte arrived.
+    vi.useFakeTimers();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const el = (token: string | null) => <Terminal session={fx.SESSION} resumeToken={token} />;
+    act(() => root.render(el(null)));
+    sockets[0]!.accept();
+    sockets[0]!.say({ v: 1, type: 'exec', pid: 'ts_9f2c8a4e', startedAt: '2026-12-18T09:00:00Z' } as unknown as ExecFrame);
+
+    // The page's write, verbatim: the same pid the frame announced.
+    act(() => root.render(el('ts_9f2c8a4e')));
+    expect(sockets, 'writing the pid back must not reopen the announced socket').toHaveLength(1);
+
+    // The mount's OWN token still carries the pid — a drop after the first
+    // attach rejoins instead of minting (F98's other half).
+    sockets[0]!.close();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(sockets).toHaveLength(2);
+    expect(new URL(sockets[1]!.url).searchParams.get('resume')).toBe('ts_9f2c8a4e');
+
+    act(() => root.unmount());
+    container.remove();
   });
 });
 

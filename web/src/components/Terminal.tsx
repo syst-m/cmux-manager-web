@@ -90,6 +90,15 @@ interface Props {
 export function Terminal({ session, container, tab, resumeToken, onTokenRejected, onSession }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
+  // The resume token this mount DIALS with, latched at first render. The prop
+  // is reactive — the page records the pid the exec frame announced into the
+  // tab entry — and main's F98 note is the rule this restores: writing the
+  // token back must NOT re-run the dial effect and reopen the very socket the
+  // frame just announced. Terminal's own `token` below carries the pid for
+  // this mount's reconnects; the prop speaks once, at mount. (WS1 regression:
+  // per-tab pid state put resumeToken back in the dep list, and leg 19 caught
+  // it — the first attach re-dialled before a single PTY byte arrived.)
+  const mountToken = useRef<string | null>(resumeToken ?? null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -121,14 +130,14 @@ export function Terminal({ session, container, tab, resumeToken, onTokenRejected
     // "machine is gone" verdict rests on a failed dial, not a guess.
     let dialFailed = false;
     // The token this mount dials with; 4402 clears it for the rest of the mount.
-    let token: string | null = resumeToken ?? null;
+    let token: string | null = mountToken.current;
     // The pid the last exec frame named. F107: seeded from the resume token —
     // a mount that dialed with one is, by definition, trying to rejoin, and a
     // reload must not print "attached" against a session that outlived the
     // page. The label fires only when the frame's pid *is* the seed: a stale
     // token under which the hub mints a fresh session prints "attached",
     // because that would be the lie the seed would otherwise tell.
-    let seen: string | null = resumeToken ?? null;
+    let seen: string | null = mountToken.current;
 
     const open = () => {
       const socket = new WebSocket(
@@ -264,7 +273,9 @@ export function Terminal({ session, container, tab, resumeToken, onTokenRejected
       term.dispose();
       termRef.current = null;
     };
-  }, [session, container, tab, resumeToken]);
+    // No `resumeToken` in the deps — the latch above is the point (see mountToken).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, container, tab]);
 
   return <div className="term" ref={hostRef} />;
 }

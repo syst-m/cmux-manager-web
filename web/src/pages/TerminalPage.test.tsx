@@ -373,12 +373,17 @@ describe('TerminalPage', () => {
     );
     await settleLazy(m);
     expect(readTabs()).toEqual([{ tab: 'build', pid: 'ts_build_9f2c8a4e' }]);
-    // The dial carries the seeded pid under the tab's own label. The seed
-    // remounts the Terminal (the resumeToken prop changes), so the dial that
-    // matters is the LAST one — the first mount dialled before the seed landed.
-    const last = dial(sockets.length - 1);
-    expect(last.searchParams.get('resume')).toBe('ts_build_9f2c8a4e');
-    expect(last.searchParams.get('tab')).toBe('build');
+    // F98's rule, the reason this test used to read the LAST dial: the seed
+    // writing the pid back must NOT re-dial — the mount's own bare, labelled
+    // dial is what rejoins by the hub's (subject, machine, label) key, and
+    // re-dialing on the write reopened the socket the exec frame announced.
+    // One socket: labelled, tokenless — the rejoin is the hub's, not a second
+    // dial's. (Leg 19 caught the violation: PTY bytes never reached a socket
+    // the frame had just named.)
+    expect(sockets, 'the seed lands without a second dial').toHaveLength(1);
+    const only = dial(0);
+    expect(only.searchParams.get('tab')).toBe('build');
+    expect(only.searchParams.get('resume')).toBeNull();
   });
 
   it('a legacy bare-pid seed still re-opens — the mid-deploy reload loses nothing', async () => {
@@ -386,12 +391,16 @@ describe('TerminalPage', () => {
     sessionStorage.setItem(TOKEN, fx.terminalSession.id);
     const m = mount(`/machines/${fx.SESSION}/terminal`, page, WITH_TERMINALS);
     await settleLazy(m);
-    // The first dial carries the legacy pid; the seed (the same row, the same
-    // machine) confirms it — the LAST dial is the one that matters, and it
-    // carries the same pid under no label.
-    const last = dial(sockets.length - 1);
-    expect(last.searchParams.get('resume')).toBe(fx.terminalSession.id);
-    // …and it persists back in the new shape, keyless.
+    // The legacy bare string never parses as the new array shape, so the mount
+    // dialles bare — and the SEED (the same row, joined on the machine) confirms
+    // the pid WITHOUT re-dialling: F98's rule again. The rejoin is the hub's —
+    // its key is (subject, machine, ''), stable across reloads — which is what
+    // makes the bare dial enough; the token is the optimisation, not the join.
+    expect(sockets, 'the legacy seed lands without a second dial').toHaveLength(1);
+    const only = dial(0);
+    expect(only.searchParams.get('resume')).toBeNull();
+    expect(only.searchParams.get('tab')).toBeNull();
+    // …and the seed persists the pid back in the new shape, keyless.
     expect(readTabs()).toEqual([{ tab: '', pid: fx.terminalSession.id }]);
   });
 });
