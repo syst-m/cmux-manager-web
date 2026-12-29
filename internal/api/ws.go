@@ -1561,19 +1561,6 @@ func wsExecHex(s string) bool {
 	return true
 }
 
-func unusedResumeBodyRemnant(body string) bool {
-	for i := 0; i < len(body); i++ {
-		switch {
-		case body[i] >= '0' && body[i] <= '9':
-		case body[i] >= 'a' && body[i] <= 'f':
-		case body[i] >= 'A' && body[i] <= 'F':
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // wsLiveSnapshot projects one resource and records the projection as the diff baseline, so the first
 // poll after a snapshot produces no deltas for what the client was just given.
 func (r *Router) wsLiveSnapshot(ctx context.Context, state *wsLiveState, resource string, resynced bool) (dto.WsSnapshotFrame, error) {
