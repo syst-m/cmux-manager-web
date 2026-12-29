@@ -18,7 +18,10 @@ no schema anywhere in the tree. This project is that backend.
 | 1 | [**plan.md**](plan.md) | What the problem is, the domain vocabulary, the v1 / v1.1 / v2 cut lines, the risks, the open questions | 419 |
 | 2 | [**architecture.md**](architecture.md) | The stack and *why it was inherited rather than chosen*, the lease service, exposure | 287 |
 | 3 | [**data-flow.md**](data-flow.md) | Informers, the WebSocket fan-out, and the table that says where every visible field comes from | 313 |
-| 4 | [**ux.md**](ux.md) | Information architecture, screen inventory, ASCII wireframes, interaction patterns, responsive rules | 358 |
+| 4 | [**ux.md**](ux.md) | Information architecture, screen inventory, ASCII wireframes, interaction patterns, responsive rules — **a design-time record of intent, not a usage guide**; see row 4a | 358 |
+| 4a | [**ui.md**](ui.md) | **How to actually use the app** — every screen in navigation order, the shell, keyboard, mobile, and twenty quirks that read as bugs. Where `ux.md`'s intent and the shipped code disagree, §9 tabulates it | 588 |
+| 4b | [**identity.md**](identity.md) | **How sign-in with freeidp works and what to expect** — the flow, what must be registered and why each value matters, claims→roles, diagnosis. Leads with the operational reality: browser SSO is known-broken (F61) and the local floor is what works | 483 |
+| 4c | [**users.md**](users.md) | **How users come to exist and what an admin can assign** — the two identity sources, no create route and why, roles vs grants vs tokens, and what "permission" means here (namespace grants only; no machine ACL) | 769 |
 | 5 | [**design.md**](design.md) | The design tokens the mockups are built from, and the validated palette | 382 |
 | 6 | [**api.md**](api.md) | The wire contract: 38 endpoints, error envelope, WS frame vocabulary, secrets policy | 1004 |
 | 7 | [**deployment.md**](deployment.md) | Dockerfile, Makefile, CI, every manifest, the kaniko path from inside the pod, runbook | 1384 |
@@ -49,7 +52,7 @@ re-derived the count and left that table alone. The re-derivation itself first c
 fifteen, because the listing that produced it was capped at twenty entries and `terminal.html`
 sat at twenty-first — the same failure this package is fixing, reproduced on its own fix.
 
-If you only read two, read **plan** and **ux**.
+If you only read two, read **plan** and **ui** — the problem, and how to actually use what was built. `ux.md` was the second pick when it was the only screen document; it is now a design-time record of intent, and **ui.md** is the guide. Read `ux.md` when you want to know what was meant, `ui.md` for what shipped.
 
 ## The one-minute version
 
