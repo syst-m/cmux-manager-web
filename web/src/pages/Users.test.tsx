@@ -1,5 +1,6 @@
 /**
- * Render test for `/users` — wp-users-rbac's admin surface.
+ * Render test for the Administration section — wp-users-rbac's admin surface,
+ * mounted in Settings for an admin (the route table belongs to 10/12's pins).
  *
  * The page's contract has three legs, and each gets a test that drives it to a
  * consequence rather than a rendered string:
@@ -21,7 +22,8 @@
 
 import { beforeEach, describe, expect, it } from 'vitest';
 import { Route, Routes } from 'react-router-dom';
-import { Users } from './Users';
+import { Settings } from './Settings';
+import { UsersAdmin } from './Users';
 import * as fx from '../test/fixtures';
 import { click, mount, res, resetStores, setSelect, setValue, tableWith, text } from '../test/harness';
 import { toastStore } from '../state/app';
@@ -31,9 +33,11 @@ import { toastStore } from '../state/app';
 // other-user leg if the two were the same user.
 const admin = fx.adminUser;
 
+// The section standalone for the write-flow tests; one test mounts the whole
+// Settings page to pin the member case (no section, no admin-only read).
 const page = (
   <Routes>
-    <Route path="/users" element={<Users />} />
+    <Route path="/users" element={<UsersAdmin />} />
   </Routes>
 );
 
@@ -49,13 +53,25 @@ describe('Users', () => {
     toastStore.set([]);
   });
 
-  it('a member never issues the admin-only read — the guard is the absence of the request', async () => {
-    // fx.user is a member; the page must say why, without probing §9.1's route.
-    const m = mount('/users', page);
+  it('a member never issues the admin-only read — Settings mounts no section, and a direct mount guards', async () => {
+    // fx.user is a member. Through Settings: the section is not mounted, so the
+    // member's page issues exactly the two reads it always issued.
+    const settingsPage = (
+      <Routes>
+        <Route path="/settings" element={<Settings />} />
+      </Routes>
+    );
+    const m = mount('/settings', settingsPage);
     await m.load();
-    expect(m.calls).toHaveLength(0);
-    expect(text(m.container)).toContain('Administrators only');
-    expect(m.container.querySelector('table.table')).toBeNull();
+    expect(m.container.querySelector('section.users-admin')).toBeNull();
+    expect([...m.calls.map((c) => c.url)].some((u) => u.startsWith('/api/v1/users'))).toBe(false);
+
+    // Mounted directly anyway, the component guards itself: no read, no table.
+    const d = mount('/users', page);
+    await d.load();
+    expect(d.calls).toHaveLength(0);
+    expect(text(d.container)).toContain('Administrators only');
+    expect(d.container.querySelector('table.table')).toBeNull();
   });
 
   it('an admin sees the table, and Manage opens the account with the reused grant panel', async () => {

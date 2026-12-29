@@ -104,11 +104,7 @@ describe('CommandPalette', () => {
 
     press(p.input(), 'ArrowDown');
     press(p.input(), 'ArrowDown');
-    // 2 seeded machines + 8 pages (wp-users-rbac added /users): the third
-    // option is selected after two ArrowDowns, the rest unselected.
-    expect(p.options().map((o) => o.getAttribute('aria-selected'))).toEqual([
-      'false', 'false', 'true', 'false', 'false', 'false', 'false', 'false', 'false', 'false',
-    ]);
+    expect(p.options().map((o) => o.getAttribute('aria-selected'))).toEqual(['false', 'false', 'true', 'false', 'false', 'false', 'false', 'false', 'false']);
 
     press(p.input(), 'ArrowUp');
     expect(p.options()[1]?.getAttribute('aria-selected')).toBe('true');

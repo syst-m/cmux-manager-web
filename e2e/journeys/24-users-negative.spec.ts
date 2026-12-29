@@ -5,9 +5,9 @@
  * Two rulings, each asserted from both ends:
  *
  *   1. **`GET /api/v1/users` is admin** (§9.1's x-role). alice (member) and
- *      carol (read-only) both answer 403 with the §1.3 envelope, and the `/users`
- *      page answers them with its guard instead of a table — the page issues no
- *      read for a non-admin, which is what keeps the 403 from ever being needed.
+ *      carol (read-only) both answer 403 with the §1.3 envelope, and Settings
+ *      mounts no Administration section for them — no mount, no read, which is
+ *      what keeps the 403 from ever being needed in the browser.
  *   2. **The reachability display does not leak a machine outside the caller's
  *      grant set.** The owner pair sits behind the by-id ruling (api.md §4.9):
  *      a scoped caller outside the machine's namespace gets **404** on the read —
@@ -24,7 +24,7 @@
  */
 
 import { expect, test } from '@playwright/test';
-import { credentials, managerMachineIds, member, namespace, readOnly, readOnlyRole } from '../lib/fixtures';
+import { credentials, managerMachineIds, member, namespace, passwordFor, readOnly, readOnlyRole } from '../lib/fixtures';
 import { callApi, logInViaApi, open } from '../lib/session';
 
 const machine = managerMachineIds[0] ?? 'cmux-dev-0';
@@ -43,18 +43,18 @@ test.describe('24 — the negatives: no list, no leak, no oracle', () => {
       { username: member.username, role: member.role },
       { username: readOnly.username, role: readOnlyRole },
     ]) {
-      await logInViaApi(page, undefined, who.username);
+      await logInViaApi(page, passwordFor(who.username), who.username);
       const res = await callApi<ErrorBody & UserList>(page.request, '/api/v1/users');
       expect(res.status, `${who.username} on the admin-only list`).toBe(403);
       expect(res.body.error?.code).toBeTruthy();
       expect(res.body.users, 'the body carries no rows').toBeUndefined();
     }
 
-    // The page: alice gets the guard, and the table never renders.
-    await open(page, '/users', member.username);
-    await expect(page.getByText('Administrators only')).toBeVisible();
+    // The page: alice's Settings mounts no Administration section at all — the
+    // guard is the absence of the mount, so the admin-only read is never issued.
+    await open(page, '/settings', member.username);
+    await expect(page.locator('section.users-admin')).toHaveCount(0);
     await expect(page.locator('table.table')).toHaveCount(0);
-    await expect(page.locator('tbody tr')).toHaveCount(0);
   });
 
   test('the owner route is 404 outside the grant set — and 200 the moment the grant lands', async ({ page }) => {
@@ -62,7 +62,7 @@ test.describe('24 — the negatives: no list, no leak, no oracle', () => {
     await open(page, `/machines/${encodeURIComponent(machine)}`, credentials.username);
 
     // alice, outside the set: the read is "no such session", never "not yours".
-    await logInViaApi(page, undefined, member.username);
+    await logInViaApi(page, passwordFor(member.username), member.username);
     let res = await callApi<ErrorBody>(page.request, `/api/v1/sessions/${encodeURIComponent(machine)}/owner`);
     expect(res.status, 'the read outside the grant set').toBe(404);
     expect(res.body.error?.code).toBe('not_found');
@@ -91,7 +91,7 @@ test.describe('24 — the negatives: no list, no leak, no oracle', () => {
     });
     expect(grant.status).toBe(200);
 
-    await logInViaApi(page, undefined, member.username);
+    await logInViaApi(page, passwordFor(member.username), member.username);
     res = await callApi<{ owner?: string | null }>(page.request, `/api/v1/sessions/${encodeURIComponent(machine)}/owner`);
     expect(res.status, 'the read inside the grant set').toBe(200);
     expect(typeof res.body.owner === 'string' || res.body.owner === null).toBe(true);
@@ -105,7 +105,7 @@ test.describe('24 — the negatives: no list, no leak, no oracle', () => {
   });
 
   test('a read-only caller is turned away from every write the surface owns', async ({ page }) => {
-    await logInViaApi(page, undefined, readOnly.username);
+    await logInViaApi(page, passwordFor(readOnly.username), readOnly.username);
     const attempts: { method: string; path: string; data?: unknown }[] = [
       { method: 'PUT', path: `/api/v1/users/${member.username}/role`, data: { role: 'admin' } },
       { method: 'POST', path: `/api/v1/users/${member.username}/namespaces`, data: { namespace } },

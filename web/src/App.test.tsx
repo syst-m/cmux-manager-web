@@ -71,7 +71,6 @@ describe('App', () => {
       '/config',
       '/secrets',
       '/audit',
-      '/users',
       '/settings',
     ]);
 

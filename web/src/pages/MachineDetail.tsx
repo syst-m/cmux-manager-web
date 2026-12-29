@@ -377,7 +377,7 @@ export function MachineDetail() {
           </div>
           <p className="hint" style={{ marginTop: 'var(--s-2)' }}>
             The cmux.io/owner stamp (D8) — reassignment moves the label, not the access ruling: who can reach the machine
-            is the grant set, and it is managed in <Link to="/users">Users</Link>.
+            is the grant set, and it is managed in <Link to="/settings">Settings › Administration</Link>.
           </p>
           {isAdmin && ownerChanging && (
             <div className="owner-change" style={{ marginTop: 'var(--s-3)' }}>

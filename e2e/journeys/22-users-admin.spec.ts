@@ -1,7 +1,7 @@
 /**
  * 22-users-admin — wp-users-rbac's e2e leg on the users admin surface: the three
  * writes an administrator owns (§9.2's role, M8's grants, §9.2's tokens), each
- * driven through the UI at `/users` and then asserted by *consequence*, read back
+ * driven through the Administration section of Settings and then asserted by *consequence*, read back
  * through the routes a client actually hits.
  *
  * The grading rule this file follows (the grader in e2e/lib/coverage.py grades
@@ -71,14 +71,25 @@ async function roleOf(page: Page, username: string): Promise<string | undefined>
   return (body.users ?? []).find((u) => u.username === username)?.role;
 }
 
-/** The `/users` table's row for one account. */
+/**
+ * The Administration section — UsersAdmin mounted in Settings for an admin (the
+ * route table itself belongs to 10-settings' and 12-command-palette's pins, and
+ * neither journey is this package's to edit). Everything below scopes to it, so
+ * the visitor's own Namespaces panel — same heading, same component — cannot
+ * collide with the managed account's.
+ */
+function adminSection(page: Page) {
+  return page.locator('section.users-admin');
+}
+
+/** The accounts table's row for one account. */
 function userRow(page: Page, username: string) {
-  return page.locator('tbody tr', { hasText: username });
+  return adminSection(page).locator('tbody tr', { hasText: username });
 }
 
 test.describe('22 — the users admin surface drives the three §9.2 writes', () => {
   test('a role change lands in the row and in the store the list reads', async ({ page }) => {
-    await open(page, '/users');
+    await open(page, '/settings');
 
     // The table is the fixture's accounts, and the row says what the store says.
     for (const name of ACCOUNTS) {
@@ -114,11 +125,11 @@ test.describe('22 — the users admin surface drives the three §9.2 writes', ()
 
   test("a grant appears in the panel, the list route, and the grantee's own next request", async ({ page }) => {
     const granted = 'ade-sandbox';
-    await open(page, '/users');
+    await open(page, '/settings');
     await userRow(page, member.username).getByRole('button', { name: 'Manage' }).click();
 
     // ——— grant through the reused panel ———
-    const panel = page.locator('.card', { has: page.locator('.card-head h3', { hasText: /^Namespaces$/ }) });
+    const panel = adminSection(page).locator('.card', { has: page.locator('.card-head h3', { hasText: /^Namespaces$/ }) });
     await expect(panel.locator('.grant-row', { hasText: granted })).toHaveCount(0);
     await panel.locator('#grant-new-namespace').fill(granted);
     await panel.getByRole('button', { name: 'Grant namespace' }).click();
@@ -136,7 +147,7 @@ test.describe('22 — the users admin surface drives the three §9.2 writes', ()
 
     // ——— revoke, back as the admin ———
     await logInViaApi(page, credentials.password, credentials.username);
-    await page.goto('/users');
+    await page.goto('/settings');
     await userRow(page, member.username).getByRole('button', { name: 'Manage' }).click();
     const row = panel.locator(`.grant-row[data-namespace="${granted}"]`);
     await expect(row).toBeVisible();
@@ -157,10 +168,10 @@ test.describe('22 — the users admin surface drives the three §9.2 writes', ()
   });
 
   test('an issued token authenticates as its owner, and the revoke ends that', async ({ page }) => {
-    await open(page, '/users');
+    await open(page, '/settings');
     await userRow(page, member.username).getByRole('button', { name: 'Manage' }).click();
 
-    const tokens = page.locator('.card', { has: page.locator('.card-head h3', { hasText: /^API tokens$/ }) });
+    const tokens = adminSection(page).locator('.card', { has: page.locator('.card-head h3', { hasText: /^API tokens$/ }) });
     await tokens.locator('#token-name').fill('e2e-22');
     await tokens.getByRole('button', { name: 'Issue token' }).click();
 

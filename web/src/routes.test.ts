@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 import { crumbsFor, machineRoutes, routeByPath, routes } from './routes';
 
 describe('the route table', () => {
-  it('has exactly the eight documented routes', () => {
+  it('has exactly the seven documented routes', () => {
     expect(routes.map((r) => r.path)).toEqual([
       '/overview',
       '/machines',
@@ -23,7 +23,6 @@ describe('the route table', () => {
       '/config',
       '/secrets',
       '/audit',
-      '/users',
       '/settings',
     ]);
   });

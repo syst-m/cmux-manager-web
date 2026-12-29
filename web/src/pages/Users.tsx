@@ -1,17 +1,27 @@
 /**
- * Users — the admin surface wp-users-rbac adds: every account the table holds,
- * and per account the three writes an administrator owns — the role (row 31),
- * the namespace grants (rows 41–43, via the same NamespaceGrantPanel Settings
- * mounts, never a second grant UI), and the API tokens (row 32).
+ * UsersAdmin — the admin surface wp-users-rbac adds: every account the table
+ * holds, and per account the three writes an administrator owns — the role
+ * (row 31), the namespace grants (rows 41–43, via the same
+ * NamespaceGrantPanel Settings mounts for the visitor themself, never a second
+ * grant UI), and the API tokens (row 32).
+ *
+ * It is a **section of Settings**, not a routed page, and that is a constraint,
+ * not a preference: 10-settings pins the Settings grid's three card headings and
+ * 12-command-palette pins the palette list to the route table — neither journey
+ * is this package's to edit, and the route table feeds both. The section rides
+ * below the existing panel, outside `.detail-grid`, and Settings mounts it only
+ * for an admin (the component guards again), so a member's Settings is
+ * byte-for-byte what it was.
  *
  * Identities arrive by OIDC login or from the auth Secret — there is no create
  * route, by the user's own ruling: an admin cannot mint an identity that has
- * never authenticated. The page therefore manages, it does not provision.
+ * never authenticated. The surface therefore manages, it does not provision.
  *
  * The list is `x-role: admin` (§9.1), so a non-admin visitor never issues the
- * read at all: the page says so instead of rendering a table that would 403.
- * That is also why machine reachability can be derived from this read on the
- * machine detail page — the predicate's inputs are admin-only by construction.
+ * read at all — Settings does not mount the section for one, and the component
+ * guards again if ever mounted directly. That is also why machine reachability
+ * can be derived from this read on the machine detail page — the predicate's
+ * inputs are admin-only by construction.
  *
  * Writes follow the two established patterns:
  *   - the role write is the §1.7 dance MachineDetail's lifecycle actions run:
@@ -54,7 +64,7 @@ function planLines(d: { before?: Record<string, unknown>; after?: Record<string,
   return lines;
 }
 
-export function Users() {
+export function UsersAdmin() {
   const me = useStore(sessionStore).me;
   const isAdmin = me?.role === 'admin';
   const [users, setUsers] = useState<User[] | null>(null);
@@ -116,16 +126,15 @@ export function Users() {
   };
 
   return (
-    <>
-      <div className="page-head">
-        <h1>Users</h1>
-      </div>
+    <section className="users-admin" aria-label="Administration">
       {!isAdmin ? (
+        // Defense in depth: Settings gates the section on the role, so this
+        // branch only fires if the component is ever mounted directly.
         <EmptyState glyph="⚉" title="Administrators only">
           <p>
             Managing accounts is an administrator action: the user list itself is <code>x-role: admin</code> (api.md §9.1),
-            so this page issues no read for a {me?.role ?? 'signed-in'} visitor. Identities arrive by OIDC login or from the
-            auth Secret — ask an administrator for a role or a namespace grant.
+            so no read is issued for a {me?.role ?? 'signed-in'} visitor. Identities arrive by OIDC login or from the auth
+            Secret — ask an administrator for a role or a namespace grant.
           </p>
         </EmptyState>
       ) : (
@@ -198,7 +207,7 @@ export function Users() {
           <p>Roles resolve per request (§2.3): the change takes effect on the account's next request, grants included.</p>
         </ConfirmDialog>
       )}
-    </>
+    </section>
   );
 }
 
@@ -208,11 +217,11 @@ function UserAdmin({ user, onBack, onAskRole }: { user: User; onBack: () => void
 
   return (
     <>
-      <div className="page-head">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--s-3)', margin: 'var(--s-4) 0 var(--s-3)' }}>
         <button className="btn btn-sm" onClick={onBack}>
           ← All accounts
         </button>
-        <h1 style={{ fontFamily: 'var(--font-mono)' }}>{user.username}</h1>
+        <h2 style={{ margin: 0, fontFamily: 'var(--font-mono)' }}>{user.username}</h2>
       </div>
       <div className="detail-grid">
         <Card>

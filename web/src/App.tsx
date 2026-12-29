@@ -49,7 +49,6 @@ import { TerminalPage } from './pages/TerminalPage';
 import { ConfigAndKeys } from './pages/ConfigAndKeys';
 import { Secrets } from './pages/Secrets';
 import { Audit } from './pages/Audit';
-import { Users } from './pages/Users';
 import { Settings } from './pages/Settings';
 
 export function App() {
@@ -157,7 +156,6 @@ export function App() {
                           <Route path="/config" element={<ConfigAndKeys />} />
                           <Route path="/secrets" element={<Secrets />} />
                           <Route path="/audit" element={<Audit />} />
-                          <Route path="/users" element={<Users />} />
                           <Route path="/settings" element={<Settings />} />
                           <Route path="*" element={<Overview />} />
                         </Routes>

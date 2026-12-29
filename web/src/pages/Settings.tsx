@@ -15,6 +15,7 @@ import { sessionStore, setTheme, themeStore } from '../state/app';
 import { Card, CardHead } from '../components/Card';
 import { ErrorPanel } from '../components/EmptyState';
 import { NamespaceGrantPanel } from '../components/NamespaceGrantPanel';
+import { UsersAdmin } from './Users';
 
 export function Settings() {
   const me = useStore(sessionStore).me;
@@ -85,6 +86,11 @@ export function Settings() {
       <div style={{ marginTop: 'var(--s-4)' }}>
         <NamespaceGrantPanel />
       </div>
+      {/* wp-users-rbac: the admin surface, mounted only for an admin — the user
+          list behind it is x-role: admin (§9.1), so a member's page issues no
+          read and renders no section. It rides below the grant panel and outside
+          `.detail-grid`, where 10-settings' heading pin does not reach. */}
+      {me?.role === 'admin' && <UsersAdmin />}
       {promErr && <div style={{ marginTop: 'var(--s-4)' }}><ErrorPanel err={promErr} /></div>}
       {prom?.degraded && (
         <div style={{ marginTop: 'var(--s-4)' }}>

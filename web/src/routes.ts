@@ -33,11 +33,6 @@ export const routes: RouteDef[] = [
   { path: '/config', title: 'Config & Keys', nav: true, ico: '⚙' },
   { path: '/secrets', title: 'Secrets', nav: true, ico: '⚿' },
   { path: '/audit', title: 'Audit', nav: true, ico: '☰' },
-  // wp-users-rbac: the admin surface for accounts — roles, namespace grants,
-  // API tokens. Like /audit the read behind it is admin-only (§9.1), and like
-  // /audit the entry lists for everyone: the page says why it is empty for the
-  // rest, instead of the sidebar silently hiding a route the URL still serves.
-  { path: '/users', title: 'Users', nav: true, ico: '⚉' },
   { path: '/settings', title: 'Settings', nav: true, ico: '⚒', tab: 'You' },
 ];
 
