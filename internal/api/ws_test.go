@@ -1200,6 +1200,19 @@ func TestWSExecScopeRuling(t *testing.T) {
 		}
 	})
 
+	// WS1: the label is not a way to name a pod that isn't the one resolved. The tab
+	// rides the key AFTER the pod, and wsSessionPod ran before the upgrade — a dial
+	// carrying a label and a cross-namespace session is still the same pre-upgrade 404.
+	t.Run("a label does not bypass the scope", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/exec?session=machine-b&tab=build")
+		if conn != nil {
+			t.Fatalf("the labelled cross-namespace dial upgraded (101) — a tab id became a pod-naming vector")
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET /ws/exec?session=machine-b&tab=build = %d, want 404 — F137's scope ruling must hold with labels", status)
+		}
+	})
+
 	// The admin leg: sessionScope returns nil for an admin, so the grant set is never consulted and
 	// team-b's machine is reachable — admins pass every namespace, exactly as the REST spine lets them.
 	t.Run("admin is unscoped", func(t *testing.T) {
