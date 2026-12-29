@@ -392,7 +392,7 @@ export function MachineDetail() {
                   onChange={(e) => setOwnerDraft(e.target.value)}
                 />
               </div>
-              <div style={{ marginTop: 'var(--s-2)' }}>
+              <div className="owner-confirm" style={{ marginTop: 'var(--s-2)' }}>
                 <TypeToConfirm
                   word={detail.id}
                   value={ownerConfirm}

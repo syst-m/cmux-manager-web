@@ -54,7 +54,7 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | legs parsed | 83 (6 skip-gated) |
 | harness profiles started | 3 of 6 (local, off, oidc) |
 | call sites graded | 31 |
-|   … driven to a consequence | 15 |
+|   … driven to a consequence | 16 |
 |   … gate-only | 3 |
 |   … written, no consequence | 0 |
 | mutating controls | 14 |
@@ -146,7 +146,7 @@ Per call site, not per component: the four `TypeToConfirm` call sites and the tw
 | TypeToConfirm | `web/src/components/NamespaceGrantPanel.tsx:199` | driven | 17-tenancy.spec.ts, 22-users-admin.spec.ts |
 | TypeToConfirm | `web/src/pages/ConfigAndKeys.tsx:277` | gate-only | 07-config-keys.spec.ts |
 | TypeToConfirm | `web/src/pages/ConfigAndKeys.tsx:398` | gate-only | 07-config-keys.spec.ts |
-| TypeToConfirm | `web/src/pages/MachineDetail.tsx:396` | not driven | — |
+| TypeToConfirm | `web/src/pages/MachineDetail.tsx:396` | driven | 23-machine-owner-reachability.spec.ts |
 | TypeToConfirm | `web/src/pages/Machines.tsx:161` | driven | 18-provisioning.spec.ts |
 | TypeToConfirm | `web/src/pages/Users.tsx:419` | driven | 17-tenancy.spec.ts, 22-users-admin.spec.ts |
 | EnvTab | `web/src/pages/ConfigAndKeys.tsx:41` | not driven | — |
@@ -180,7 +180,7 @@ a consequence.
 | MachineDetail | “Restart” | yes | clicked, no consequence observed | `13-confirm-dialog.spec.ts:44` |
 | MachineDetail | “Resume” | yes | not driven | — |
 | MachineDetail | “Rollout” | yes | not driven | — |
-| MachineDetail | “Settings › Administration” | nav | driven | `23-machine-owner-reachability.spec.ts:12`, `24-users-negative.spec.ts:15` |
+| MachineDetail | “Settings › Administration” | nav | driven | `23-machine-owner-reachability.spec.ts:17`, `24-users-negative.spec.ts:15` |
 | Machines | “Delete” | yes | driven | `03-machines.spec.ts:4`, `18-provisioning.spec.ts:4` |
 | Machines | “New machine” | nav | driven | `18-provisioning.spec.ts:61` |
 

@@ -94,7 +94,12 @@ test.describe('23 — machine reachability and the owner stamp', () => {
     const reassign = accessCard(page).getByRole('button', { name: 'Reassign owner' });
     await accessCard(page).locator('#owner-new').fill(member.username);
     await expect(reassign).toBeDisabled();
-    await accessCard(page).locator('.owner-change input[placeholder="' + machine + '"]').fill(machine);
+    // The guard's own copy: reassignment moves the stamp, not the ruling — the
+    // sentence the admin reads before the write arms.
+    await expect(accessCard(page).locator('.owner-change')).toContainText(
+      'Reassignment moves the stamp only — access is the grant set (§9.2), unchanged.',
+    );
+    await accessCard(page).locator('.owner-confirm input[placeholder="' + machine + '"]').fill(machine);
     await expect(reassign).toBeEnabled();
     await reassign.click();
     await expect(page.locator('.toast', { hasText: `Owner is now ${member.username}` })).toBeVisible();
