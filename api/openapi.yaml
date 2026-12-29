@@ -19,7 +19,10 @@
 #   §3    x-index-row: the row number in the §3 endpoint index table.
 #   §13.4 WS frames — x-asyncapi extension per WebSocket operation (OQ-7: frames in the spec).
 #
-# Counts, re-derived by WP106 after it added the M9 provisioning pair
+# Counts, re-derived by wp-users-rbac after it added the machine-owner pair
+# (GET/PUT /api/v1/sessions/{id}/owner, index rows 50–51): 55 paths carrying
+# 63 operations over 61 unique mux patterns (the pair shares one pattern).
+# WP106 re-derived them before this, after it added the M9 provisioning pair
 # (POST/DELETE /api/v1/sessions/{id}) and M10's four-row terminal family
 # (GET/POST /api/v1/terminals, GET/DELETE /api/v1/terminals/{id}, index rows
 # 44–49): 54 paths carrying 61 operations over 60 unique mux patterns.
@@ -31,11 +34,12 @@
 # it declared the three routes auth.Default()'s table carried and this file did
 # not (/, /assets/*, /api/openapi.yaml). Note the three counts this file has been
 # quoted with — path (unique keys under `paths:`: 46 before WP40, 49 after WP40,
-# 50 after WP61, 52 after WP101, 54 after WP106), operation (method entries: 48
-# before WP40, 51 after WP40, 52 after WP61, 55 after WP101, 61 after WP106),
-# and route pattern (what the mux registers: 50 through WP40, 51 after WP61's
-# single-verb path, 54 after WP101, 60 after WP106 — :revoke and :rotate
-# collapse into one pattern). The "45 paths" comment
+# 50 after WP61, 52 after WP101, 54 after WP106, 55 after wp-users-rbac),
+# operation (method entries: 48 before WP40, 51 after WP40, 52 after WP61, 55
+# after WP101, 61 after WP106, 63 after wp-users-rbac), and route pattern (what
+# the mux registers: 50 through WP40, 51 after WP61's single-verb path, 54 after
+# WP101, 60 after WP106, 61 after wp-users-rbac — :revoke and :rotate collapse
+# into one pattern). The "45 paths" comment
 # internal/api/router.go carried was WP6's count, still true when WP6 wrote it —
 # stale from WP8's /me onward, and quoted after the table had grown to 51 rows.
 openapi: 3.1.0
@@ -974,6 +978,82 @@ paths:
         "422": {description: replicas not 0 or 1., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "429": {description: Rate limited (§14)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+
+  # ── owner (wp-users-rbac, index rows 50–51) ───────────────────────────────
+  # The cmux.io/owner stamp (D8, stamped on the machine's StatefulSet at create
+  # time by kube's stamp()) as a read/write pair. No new table: the grant set
+  # stays the single permission model; this is the legibility + reassignment half
+  # of machine-level access. Both rows sit behind sessionPod's ruling — a scoped
+  # caller outside the machine's namespace answers 404, never 403 (the
+  # enumeration-oracle ruling §4.1 states for the by-id routes).
+
+  /api/v1/sessions/{id}/owner:
+    get:
+      operationId: getSessionOwner
+      summary: Who the cmux.io/owner stamp names.
+      description: >-
+        The D8 owner annotation off the machine's StatefulSet. Null until a
+        creation or a reassignment below stamped it. Scoped callers outside the
+        machine's grant set answer 404 — the same ruling GET …/{id} makes.
+      x-index-row: 50
+      x-auth-group: app
+      x-role: read-only
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+      responses:
+        "200":
+          description: The stamp — owner null when the machine carries none.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/MachineOwnerResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+    put:
+      operationId: setSessionOwner
+      summary: Reassign the owner stamp.
+      description: >-
+        Writes the cmux.io/owner annotation on the machine's StatefulSet —
+        administrative (A): the users surface, not the machine's own lifecycle.
+        Supports §1.7's ?dryRun probe; the confirmed write replays under the
+        same Idempotency-Key. The annotation is metadata: nothing restarts.
+      x-index-row: 51
+      x-auth-group: app
+      x-role: admin
+      x-version: v1
+      tags: [Sessions]
+      parameters:
+        - $ref: "#/components/parameters/SessionID"
+        - $ref: "#/components/parameters/IdempotencyKey"
+        - $ref: "#/components/parameters/DryRun"
+        - $ref: "#/components/parameters/Confirm"
+        - $ref: "#/components/parameters/XCmxweb"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/MachineOwnerChangeRequest"}
+      responses:
+        "200":
+          description: The stamp as written — or the dry-run diff when ?dryRun=true.
+          headers:
+            X-DryRun: {schema: {type: string}}
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/MachineOwnerResponse"}
+                  - {$ref: "#/components/schemas/DryRunResponse"}
+        "401": {description: Unauthorized (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "403": {description: Forbidden — requiredRole in details (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "404": {description: session_not_found., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "409": {description: Idempotency-Key reused with a different body., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "422": {description: owner empty or whitespace., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
+        "428": {description: dry_run_required., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
         "500": {description: Internal error (§1.3)., content: {application/json: {schema: {$ref: "#/components/schemas/Error"}}}}
 
   # ── keys (§6) ─────────────────────────────────────────────────────────────
@@ -3038,6 +3118,21 @@ components:
       required: [replicas]
       properties:
         replicas: {type: integer, enum: [0, 1]}
+    MachineOwnerResponse:
+      type: object
+      description: >-
+        The cmux.io/owner stamp (D8) as the API answers it — null while the
+        machine's StatefulSet carries no stamp (a fixture machine, or one
+        created before the stamp existed).
+      required: [owner]
+      properties:
+        owner: {type: ["string", "null"]}
+    MachineOwnerChangeRequest:
+      type: object
+      required: [owner]
+      properties:
+        owner: {type: string, description: The username the cmux.io/owner stamp should name.}
+        message: {type: string, description: Feeds the audit entry.}
     DryRunResponse:
       type: object
       description: '§1.7 — what would change. Sets X-DryRun: true; not audited as an action.'
@@ -3384,22 +3479,24 @@ components:
       type: object
       description: >-
         POST /api/v1/sessions/{id}'s body. The machine's name rides in the
-        path; this carries what the render needs. Two of the four are required
-        and two are not, and the split is the one the handler enforces:
-        `namespace` and `image` answer validation_failed (422) when blank,
-        `template` defaults to cmux and `owner` to the actor.
-      # F110: `image` was described as "empty takes the template's default" in
-      # three places and defaulted nowhere — neither D8 template states an image,
-      # both carry a bare __IMAGE__ placeholder, and validateMachine rejects a
-      # blank one. The schema now says what the handler does. `namespace` joins it
-      # for the same reason: it was already required in provision.go and never
-      # declared here, so leaving it out would have swapped one disagreement for
-      # another in the very block being corrected.
-      required: [namespace, image]
+        path; this carries what the render needs. Only `namespace` is required
+        and answers validation_failed (422) when blank; `template` defaults to
+        cmux, `owner` to the actor, and `image` to the template's default — the
+        pinned newest registry tag for cmux or orca
+        (internal/kube/machine.go's defaultMachineImages), which is also what
+        the dry-run plan's `after.image` carries.
+      # F110, closed the second time: the original promise ("empty takes the
+      # template's default") was retracted when no image existed anywhere in the
+      # repo to default to; the registry has since acquired real machine
+      # repositories, so the default now exists — pinned per template in
+      # kube.defaultMachineImages, applied by provision.go and machineDefaults
+      # alike. `namespace` stays required: it was already required in
+      # provision.go and is declared here to match.
+      required: [namespace]
       properties:
         namespace: {type: string, description: Target namespace — one the caller's grant set carries (M9).}
         template: {type: string, enum: [cmux, orca], default: cmux, description: The D8 machine template.}
-        image: {type: string, description: The container image the machine runs. Required — no template ships a default, so a blank image is a 422 naming `image`.}
+        image: {type: string, description: The container image the machine runs. Optional — empty takes the template's default, the pinned newest registry tag for the chosen template.}
         owner: {type: string, description: Who the cmux.io/owner stamp names; empty takes the actor.}
 
     TerminalSession:

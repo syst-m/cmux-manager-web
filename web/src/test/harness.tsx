@@ -91,6 +91,9 @@ export const routes: RouteTable = {
   [`POST /api/v1/sessions/${fx.SESSION}/restart`]: fx.sessionActionResult,
   [`POST /api/v1/sessions/${fx.SESSION}/rollout`]: fx.sessionActionResult,
   [`POST /api/v1/sessions/${fx.SESSION}/scale`]: fx.sessionActionResult,
+  // Index rows 50–51 — the machine-owner pair (wp-users-rbac).
+  [`GET /api/v1/sessions/${fx.SESSION}/owner`]: fx.machineOwner,
+  [`PUT /api/v1/sessions/${fx.SESSION}/owner`]: fx.machineOwner,
   [`GET /api/v1/sessions/${fx.SESSION}/keys`]: fx.keysList,
   [`PUT /api/v1/sessions/${fx.SESSION}/keys/authorized`]: res(fx.authorizedKeyResult, { headers: { ETag: 'W/"auth-2"' } }),
   [`POST /api/v1/sessions/${fx.SESSION}/keys/host:regenerate`]: fx.hostKeyRegenerateResult,
@@ -111,6 +114,11 @@ export const routes: RouteTable = {
   'GET /api/v1/users/u_1/tokens': fx.tokenList,
   'POST /api/v1/users/u_1/tokens': fx.tokenCreateResult,
   'DELETE /api/v1/users/u_1/tokens/tok_1': res(null, { status: 204 }),
+  // §9.2's grant family for u_1 — the Users page's NamespaceGrantPanel reads
+  // another account's rows through the route, not through `me` (wp-users-rbac).
+  'GET /api/v1/users/u_1/namespaces': fx.namespaceGrantList,
+  'POST /api/v1/users/u_1/namespaces': fx.namespaceGrant,
+  'DELETE /api/v1/users/u_1/namespaces/cmux-u-sam': res(null, { status: 204 }),
   'GET /api/v1/audit': fx.auditList,
   'GET /api/v1/query': fx.queryResult,
   'GET /api/v1/query_range': fx.queryResult,

@@ -432,6 +432,86 @@ func TestApplyMachineLandsTheImageOnTheTypedObject(t *testing.T) {
 	}
 }
 
+// TestApplyMachineDefaultsTheImageToTheTemplateNewest is F110's enforcement leg: a spec that
+// leaves Image blank provisions a machine whose container image is the template's pinned newest
+// tag — asserted on the *applied* object through the fake cluster, the same surface
+// TestApplyMachineLandsTheImageOnTheTypedObject grades, because a default that only lived inside
+// the MachineSpec would still promise rather than apply. Two properties are pinned per template:
+// the default passes validateMachine's own imageRef gate (the pinned value is a registry path
+// with a host:port and a :tag — inside the character set, checked here so a retyped default
+// outside it fails loudly instead of at provision time), and the sentinel never leaks: the
+// applied image is the real reference, set through the typed field-set path, not
+// machine-image.invalid.
+func TestApplyMachineDefaultsTheImageToTheTemplateNewest(t *testing.T) {
+	c, cs := startedTestClient(t, Config{
+		Namespace:  DefaultNamespace,
+		Namespaces: []string{DefaultNamespace, testSecondNamespace},
+	})
+	ctx := context.Background()
+	// The pinned values, spelled out: the map is the default's source, so a test that
+	// only reads DefaultMachineImage grades the wiring and would bless a retyped tag.
+	// These literals are the ask — the newest registry images as of 2026-12-28 — and
+	// the web page test pins the same references on its side.
+	pinned := map[string]string{
+		"cmux": "10.10.111.134:5000/ade-sandbox/cmux:v1.0.2",
+		"orca": "10.10.111.134:5000/ade-sandbox/orca:v1.0.0",
+	}
+	for _, tmpl := range []string{"cmux", "orca"} {
+		want, ok := DefaultMachineImage(tmpl)
+		if !ok {
+			t.Fatalf("DefaultMachineImage(%q) has no entry — the template and the default map disagree", tmpl)
+		}
+		if want != pinned[tmpl] {
+			t.Errorf("the %s default is %q, want the pinned %q — bumping the default is a deliberate change, and this literal is where it is confirmed",
+				tmpl, want, pinned[tmpl])
+		}
+		if !imageRef.MatchString(want) {
+			t.Errorf("the pinned %s default %q fails validateMachine's own imageRef gate", tmpl, want)
+		}
+		t.Run(tmpl, func(t *testing.T) {
+			// A distinct name per leg: the fake cluster is shared.
+			name := fmt.Sprintf("team-def-%s", tmpl)
+			// Image deliberately blank — the "empty takes the template's default" promise.
+			spec := MachineSpec{Name: name, Namespace: testSecondNamespace, Template: tmpl, Owner: "alice"}
+			if _, err := c.ApplyMachine(ctx, spec); err != nil {
+				t.Fatalf("ApplyMachine with a blank image on the %s template: %v", tmpl, err)
+			}
+			sts, err := cs.AppsV1().StatefulSets(spec.Namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get the applied StatefulSet: %v", err)
+			}
+			if len(sts.Spec.Template.Spec.Containers) != 1 {
+				t.Fatalf("the applied StatefulSet carries %d containers, want 1", len(sts.Spec.Template.Spec.Containers))
+			}
+			got := sts.Spec.Template.Spec.Containers[0].Image
+			if got != want {
+				t.Errorf("the blank-image %s machine runs %q, want the pinned newest %q — the default must apply, not just be documented", tmpl, got, want)
+			}
+			if got == imageTextSentinel {
+				t.Error("the default leaked the render's sentinel — the image did not land through the typed field-set")
+			}
+
+			// The default must not override an explicit choice: the same template with an
+			// image supplied lands that image verbatim, exactly as before the default existed.
+			explicit := MachineSpec{
+				Name: fmt.Sprintf("team-explicit-%s", tmpl), Namespace: testSecondNamespace,
+				Template: tmpl, Owner: "alice", Image: "registry.example.com/override:explicit",
+			}
+			if _, err := c.ApplyMachine(ctx, explicit); err != nil {
+				t.Fatalf("ApplyMachine with an explicit image on the %s template: %v", tmpl, err)
+			}
+			sts, err = cs.AppsV1().StatefulSets(explicit.Namespace).Get(ctx, explicit.Name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get the explicitly-imaged StatefulSet: %v", err)
+			}
+			if got := sts.Spec.Template.Spec.Containers[0].Image; got != explicit.Image {
+				t.Errorf("the explicit %s image = %q, want %q — the default must never win over a supplied choice",
+					tmpl, got, explicit.Image)
+			}
+		})
+	}
+}
+
 // TestApplyMachineConvergesOnTheFakeCluster is the idempotence claim in ApplyMachine's
 // docblock, observed: the first apply creates all three documents; a tampered live object is
 // replaced by the second apply carrying the ResourceVersion the fake hands back.
@@ -500,7 +580,13 @@ func TestApplyMachineRejectsWhatItMust(t *testing.T) {
 		{"no name", MachineSpec{Template: "cmux", Owner: "o", Image: "i"}, "Name is required"},
 		{"no template", MachineSpec{Name: "n", Owner: "o", Image: "i"}, "Template is required"},
 		{"no owner", MachineSpec{Name: "n", Template: "cmux", Image: "i"}, "Owner is required"},
-		{"no image", MachineSpec{Name: "n", Template: "cmux", Owner: "o"}, "Image is required"},
+		// F110: a blank image is no longer a bug for a *known* template — machineDefaults
+		// fills the pinned newest tag before validation runs (pinned by
+		// TestApplyMachineDefaultsTheImageToTheTemplateNewest). The "Image is required"
+		// backstop survives for the one spec a default cannot serve: an unknown template,
+		// which has no entry in defaultMachineImages — and the required-fields loop answers
+		// it here, by name, before the membership test below would.
+		{"no image, no default", MachineSpec{Name: "n", Template: "nope", Owner: "o"}, "Image is required"},
 		{"unknown template", MachineSpec{Name: "n", Template: "nope", Owner: "o", Image: "i"}, "unknown template"},
 		// F2's backstop at the kube layer: the API boundary is the primary gate, but
 		// validateMachine is the seam's own contract, so every value that lands in the

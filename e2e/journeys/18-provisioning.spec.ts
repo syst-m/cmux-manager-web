@@ -68,11 +68,11 @@ test.describe('18-provisioning', () => {
     // The namespace field seeds from me.namespaces (the admin's own cmux-u-admin grant); the leg
     // overwrites it with the scratch namespace — the target travelling in the body is the claim.
     await page.fill('#machine-namespace', scratchNamespace);
-    // Runtime stays cmux, owner seeded from the session. The image is filled because it is
-    // required: neither D8 template ships a default, so a blank field is a validation_failed
-    // from both the wizard (F110's client-side guard) and the server. The leg fills it rather
-    // than probing the rejection — the 422 arm is pinned in internal/api/provision_test.go,
-    // where the whole body is the subject.
+    // Runtime stays cmux, owner seeded from the session. The image field pre-fills the
+    // template's default (F110, closed — the pinned newest registry tag); the leg overwrites
+    // it with this journey's own reference so the provisioned machine is the fixture's, not
+    // the default's. The defaulting itself is pinned in internal/api/provision_test.go and
+    // internal/kube/machine_test.go, where the whole body is the subject.
     await page.fill('#machine-image', '10.10.111.134:5000/ade-sandbox/cmux-dev:1.4.2');
     await page.click('button[type="submit"]');
 

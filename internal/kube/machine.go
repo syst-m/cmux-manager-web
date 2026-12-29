@@ -75,6 +75,41 @@ const (
 	defaultMachineStorage = "20Gi"
 )
 
+// defaultMachineImages is the per-template default image — the newest tag each machine repository
+// carried in the internal registry when this default was pinned (2026-12-28):
+//
+//	cmux: 10.10.111.134:5000/ade-sandbox/cmux:v1.0.2  (= latest, manifest ead4188f16ac4, built 2026-12-24)
+//	orca: 10.10.111.134:5000/ade-sandbox/orca:v1.0.0 (= latest, manifest 6a0148e370045, built 2026-12-18)
+//
+// Pinning strategy — an explicit version tag, deliberately neither of the other two:
+//
+//   - NOT `latest`: it moves on every push, so "what a new machine means" would silently change
+//     with no code change, no audit and nothing recording which image an old machine ran.
+//   - NOT a registry lookup at create time: provisioning would gain a network dependency and a
+//     failure mode (unreachable registry → refused provisioning, or — worse — a silent
+//     fallback), neither of which passed review.
+//
+// An explicit tag keeps provisioning deterministic and the default auditable: when it goes stale,
+// updating it is a deliberate code change in git history. To refresh, resolve the newest tag
+// against the registry (tag → index → amd64 manifest → config.created) and update this map and
+// web/src/pages/CreateMachine.tsx's DEFAULT_IMAGES together. F110: this is the default the
+// "empty takes the template's default" promise always meant — machineDefaults applies it here,
+// and provision.go's boundary applies the same value (DefaultMachineImage) so the dry-run plan's
+// After["image"] carries what will actually be applied.
+var defaultMachineImages = map[string]string{
+	"cmux": "10.10.111.134:5000/ade-sandbox/cmux:v1.0.2",
+	"orca": "10.10.111.134:5000/ade-sandbox/orca:v1.0.0",
+}
+
+// DefaultMachineImage returns the template's default image — the pinned newest tag above — and
+// whether the template has one. Exported because the API boundary applies the default at the door
+// (so the dry-run's plan carries the value the apply will land), not because it may invent its
+// own: the map above is the single source, and a second copy drifting from it is F110 again.
+func DefaultMachineImage(template string) (string, bool) {
+	img, ok := defaultMachineImages[template]
+	return img, ok
+}
+
 // leftoverPlaceholder catches a __PLACEHOLDER__ the substitution table did not cover — the same
 // shape scripts/render-manifests.py's LEFTOVER check fails on, at runtime.
 var leftoverPlaceholder = regexp.MustCompile(`__[A-Z0-9_]+__`)
@@ -107,10 +142,13 @@ var imageRef = regexp.MustCompile(`^[A-Za-z0-9._:@/-]+$`)
 // owns it, which of D8's templates renders it (cmux or orca), the image it runs, and the shape of
 // its workload.
 //
-// Namespace, CPU, Memory and Storage have defaults — the manager's own namespace and the
-// constants above. Name, Template, Owner and Image are required: an unnamed machine, an
-// untemplated one, an unowned one and an image-less one are four different caller bugs, and each
-// says so by name below rather than silently landing something.
+// Namespace, CPU, Memory, Storage and Image have defaults — the manager's own namespace, the
+// constants above, and the template's pinned newest tag (defaultMachineImages, F110). Name,
+// Template and Owner are required: an unnamed machine, an untemplated one and an unowned one are
+// three different caller bugs, and each says so by name below rather than silently landing
+// something. An Image left blank is not a bug — it is the documented "takes the template's
+// default" — but one that survives machineDefaults (an unknown template has no default) still
+// says so by name.
 type MachineSpec struct {
 	Name      string
 	Namespace string
@@ -150,6 +188,13 @@ func (c *Client) machineDefaults(spec MachineSpec) MachineSpec {
 	}
 	if spec.Storage == "" {
 		spec.Storage = defaultMachineStorage
+	}
+	// F110: a blank image takes the template's default — the pinned newest tag in
+	// defaultMachineImages. The lookup runs before validateMachine, so the default itself passes
+	// the imageRef gate like any other value; an unknown template has no entry here, its image
+	// stays blank, and validateMachine still names Image as required for it.
+	if spec.Image == "" {
+		spec.Image = defaultMachineImages[spec.Template]
 	}
 	return spec
 }

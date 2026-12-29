@@ -316,14 +316,18 @@ await confirm.click();
         self.assertTrue(g._vacuous(after, [before]))
         self.assertFalse(g._vacuous(after, []))
 
-    def test_the_tree_reports_type_to_confirm_as_two_of_four_gate_only(self):
-        """The audit's claim, re-derived: Machines' and NamespaceGrantPanel's guards are
-        driven to completion (18 and 17), ConfigAndKeys' two stop at `toBeEnabled()`."""
+    def test_the_tree_reports_type_to_confirm_as_two_of_six_gate_only(self):
+        """The audit's claim, re-derived with wp-users-rbac's two new call sites: Machines',
+        NamespaceGrantPanel's and UsersAdmin's token revoke are driven to completion (18, 17,
+        22), MachineDetail's owner guard is driven by 23 (it quotes the hint's own sentence),
+        and ConfigAndKeys' two still stop at `toBeEnabled()` — six sites, four driven, two
+        gate-only. The counts are pinned because a *silent* verdict flip is the failure this
+        test exists to catch, not because the old pair of numbers was sacred."""
         g = cov.Grader().build()
         ttc = [c for c in g.components if c["name"] == "TypeToConfirm"][0]
         verdicts = sorted(cs["verdict"] for cs in ttc["sites"])
         self.assertEqual(verdicts.count("gate-only"), 2, verdicts)
-        self.assertEqual(verdicts.count("driven"), 2, verdicts)
+        self.assertEqual(verdicts.count("driven"), 4, verdicts)
 
     def test_the_tree_reports_a_control_clicked_without_a_consequence(self):
         g = cov.Grader().build()
@@ -375,14 +379,20 @@ class TestAxis3Content(unittest.TestCase):
 
 
 class TestAxis1Branches(unittest.TestCase):
-    def test_the_three_arms_the_suite_never_reaches(self):
-        """A collection arm the fixtures cannot produce, a failure arm no leg forces, and a
-        subject arm no leg renders as that subject."""
+    def test_the_two_arms_the_suite_never_reaches(self):
+        """A collection arm the fixtures cannot produce and a failure arm no leg forces.
+
+        The third arm this test used to pin — NamespaceGrantPanel's read-only arm, "rendered
+        by no leg" — closed under wp-users-rbac: 24's first leg opens `/settings` as alice and
+        asserts the member's page carries no Administration section, which renders the panel's
+        read-only arm on the way (the panel Settings mounts for every visitor). The pin moved
+        with the tree, which is the only honest direction for it to move: the grader's inference
+        is right here, and the gap list it produces is the ground truth this suite grades."""
         g = cov.Grader().build()
         titles = " | ".join(gap["title"] for gap in g.gaps)
         self.assertIn("containers.length > 1", titles)      # Logs' picker, one-container fixtures
         self.assertIn("session.status === 'error'", titles)  # App's error arm, never forced
-        self.assertIn("read-only arm", titles)               # NamespaceGrantPanel's member arm
+        self.assertNotIn("read-only arm", titles)            # 24 renders it as a member
 
     def test_the_skip_gated_file_is_reported_as_a_gap(self):
         """A file whose legs skip is not coverage — and the report has to say so, or the

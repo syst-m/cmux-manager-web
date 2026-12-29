@@ -51,13 +51,14 @@ type Route struct {
 // /healthz happens.
 type Table []Route
 
-// Default returns the v1 table: the 54 paths api/openapi.yaml declares, the SPA shell trio
+// Default returns the v1 table: the 55 paths api/openapi.yaml declares, the SPA shell trio
 // (`/`, `/assets/*`, `/api/openapi.yaml`) among them — WP40 declared all three after the spec
 // covered only the 46 API paths and the table carried three routes the spec did not describe. WP101
 // took the table 50 → 52 paths with M8's three tenancy routes (index rows 41–43); WP106 took it
 // 52 → 54 with the M9 provisioning pair and M10's four-row terminal family (index rows 44–49);
-// the row count overall (61 after WP106, up from 55) is what internal/api's Register check and
-// router test assert.
+// wp-users-rbac took it 54 → 55 with the machine-owner pair (index rows 50–51);
+// the row count overall (63 after wp-users-rbac, up from 61) is what internal/api's Register check
+// and router test assert.
 //
 // The group assignment follows api.md §2.1's table with one documented addition: /login and
 // /login/callback exist in the spec and in the OIDC flow (§2.2) but in none of the table's rows.
@@ -122,6 +123,13 @@ func Default() Table {
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/restart", Group: GroupApp, Role: RoleMember},
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/rollout", Group: GroupApp, Role: RoleMember},
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/scale", Group: GroupApp, Role: RoleMember},
+		// --- app: machine owner (wp-users-rbac) — the cmux.io/owner stamp as a read/write pair,
+		// index rows 50–51. The read is a read (R): whoever may read the machine may read who its
+		// stamp names. The write is administrative (A): it belongs to the users surface, next to the
+		// role and grant writes, not to the machine's own lifecycle. Both sit behind sessionPod's
+		// 404 ruling — a scoped caller outside the machine's namespace never learns it exists.
+		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/owner", Group: GroupApp, Role: RoleReadOnly},
+		{Method: http.MethodPut, Path: "/api/v1/sessions/{id}/owner", Group: GroupApp, Role: RoleAdmin},
 		{Method: http.MethodGet, Path: "/api/v1/sessions/{id}/keys", Group: GroupApp, Role: RoleReadOnly},
 		{Method: http.MethodPut, Path: "/api/v1/sessions/{id}/keys/authorized", Group: GroupApp, Role: RoleMember},
 		{Method: http.MethodPost, Path: "/api/v1/sessions/{id}/keys/host:regenerate", Group: GroupApp, Role: RoleAdmin},

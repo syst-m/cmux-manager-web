@@ -173,6 +173,9 @@ const EXPECT: Expectation[] = [
   { method: 'restart', verb: 'POST', specPath: '/api/v1/sessions/{id}/restart', path: `/api/v1/sessions/${S}/restart`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
   { method: 'rollout', verb: 'POST', specPath: '/api/v1/sessions/{id}/rollout', path: `/api/v1/sessions/${S}/rollout`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
   { method: 'scale', verb: 'POST', specPath: '/api/v1/sessions/{id}/scale', path: `/api/v1/sessions/${S}/scale`, ts: 'WriteResult<SessionActionResult>', idem: true, dry: true, confirm: true },
+  // Index rows 50–51 — wp-users-rbac's machine-owner pair.
+  { method: 'sessionOwner', verb: 'GET', specPath: '/api/v1/sessions/{id}/owner', path: `/api/v1/sessions/${S}/owner`, ts: 'MachineOwnerResponse', idem: false, dry: false, confirm: false },
+  { method: 'setSessionOwner', verb: 'PUT', specPath: '/api/v1/sessions/{id}/owner', path: `/api/v1/sessions/${S}/owner`, ts: 'WriteResult<MachineOwnerResponse>', idem: true, dry: true, confirm: true },
   // §6 rows 18–20.
   { method: 'sessionKeys', verb: 'GET', specPath: '/api/v1/sessions/{id}/keys', path: `/api/v1/sessions/${S}/keys`, ts: 'KeysList', idem: false, dry: false, confirm: false },
   { method: 'replaceAuthorizedKey', verb: 'PUT', specPath: '/api/v1/sessions/{id}/keys/authorized', path: `/api/v1/sessions/${S}/keys/authorized`, ts: 'WriteResult<AuthorizedKeyResult>', idem: true, dry: true, confirm: true },
@@ -242,6 +245,8 @@ const CALLS: Record<keyof typeof api, () => Promise<unknown>> = {
   restart: () => api.restart(S),
   rollout: () => api.rollout(S),
   scale: () => api.scale(S, fx.scaleRequest),
+  sessionOwner: () => api.sessionOwner(S),
+  setSessionOwner: () => api.setSessionOwner(S, { owner: 'alice' }),
   sessionKeys: () => api.sessionKeys(S),
   replaceAuthorizedKey: () => api.replaceAuthorizedKey(S, { publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIG… sam@laptop', comment: 'sam@laptop', restart: false }),
   regenerateHostKey: () => api.regenerateHostKey(S),
@@ -302,6 +307,9 @@ const TENANCY_STUBS: Record<string, unknown> = {
   [`DELETE /api/v1/users/${USER}/namespaces/${NS}`]: res(null, { status: 204 }),
   [`POST /api/v1/sessions/${S}`]: fx.sessionActionResult,
   [`DELETE /api/v1/sessions/${S}`]: res(null, { status: 204 }),
+  // Index rows 50–51 — the machine-owner pair (wp-users-rbac).
+  [`GET /api/v1/sessions/${S}/owner`]: fx.machineOwner,
+  [`PUT /api/v1/sessions/${S}/owner`]: fx.machineOwner,
   'GET /api/v1/terminals': fx.terminalSessionList,
   'POST /api/v1/terminals': fx.terminalSession,
   [`GET /api/v1/terminals/${TSESS}`]: fx.terminalSession,

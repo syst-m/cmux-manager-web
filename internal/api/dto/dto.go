@@ -458,6 +458,15 @@ type ScaleRequest struct {
 	Replicas int64 `json:"replicas"`
 }
 
+type MachineOwnerResponse struct {
+	Owner *string `json:"owner"`
+}
+
+type MachineOwnerChangeRequest struct {
+	Owner   string `json:"owner"`
+	Message string `json:"message,omitempty"`
+}
+
 type DryRunResponse struct {
 	DryRun        bool           `json:"dryRun"`
 	Action        string         `json:"action"`
@@ -705,7 +714,7 @@ type WsExitFrame struct {
 type MachineCreateRequest struct {
 	Namespace string `json:"namespace"`
 	Template  string `json:"template,omitempty"`
-	Image     string `json:"image"`
+	Image     string `json:"image,omitempty"`
 	Owner     string `json:"owner,omitempty"`
 }
 

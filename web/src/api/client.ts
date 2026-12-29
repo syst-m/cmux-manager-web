@@ -1,9 +1,10 @@
 /**
  * The typed API client — one method per row of api/openapi.yaml's path catalog
- * (the spec's 54 paths / 61 operations — 46 / 48 before WP40 declared the three routes it
+ * (the spec's 55 paths / 63 operations — 46 / 48 before WP40 declared the three routes it
  * omitted and `confirm`, 50 / 52 after WP61 declared the logout, 52 / 55 after WP101
  * declared the three M8 tenancy routes, 54 / 61 after WP106 declared the M9 provisioning
- * pair and M10's terminal family — and the §3 index's 49 rows). The counts are
+ * pair and M10's terminal family, 55 / 63 after wp-users-rbac declared the machine-owner
+ * pair — and the §3 index's 51 rows). The counts are
  * re-derived from the spec each wave, never incremented: `grep -cE '^  /'
  * api/openapi.yaml` for the paths, the method entries under it for the
  * operations, and the table's own rows for the index. Every method spells its
@@ -56,6 +57,8 @@ import type {
   LoginResult,
   LogPage,
   MachineCreateRequest,
+  MachineOwnerChangeRequest,
+  MachineOwnerResponse,
   NamespaceGrant,
   NamespaceGrantRequest,
   NamespaceListResponse,
@@ -397,6 +400,17 @@ export const api = {
   /** POST /api/v1/sessions/{id}/scale {replicas: 0|1} → WriteResult<SessionActionResult> */
   scale: (id: string, body: ScaleRequest, opts: WriteBodyOptions = {}) =>
     write<SessionActionResult>(`/api/v1/sessions/${encodeURIComponent(id)}/scale`, { method: 'POST', json: body, ...opts }),
+
+  // ── Machine owner (index rows 50–51, wp-users-rbac) — the D8 cmux.io/owner stamp ──
+  /** GET /api/v1/sessions/{id}/owner → MachineOwnerResponse (`owner` null while unstamped). */
+  sessionOwner: (id: string) => request<MachineOwnerResponse>(`/api/v1/sessions/${encodeURIComponent(id)}/owner`),
+  /**
+   * PUT /api/v1/sessions/{id}/owner {owner, message} → WriteResult<MachineOwnerResponse>.
+   * Metadata only — nothing restarts — but the write is administrative (x-role: admin) and
+   * rides §1.7's probe/confirm pair like every other write here.
+   */
+  setSessionOwner: (id: string, body: MachineOwnerChangeRequest, opts: WriteBodyOptions = {}) =>
+    write<MachineOwnerResponse>(`/api/v1/sessions/${encodeURIComponent(id)}/owner`, { method: 'PUT', json: body, ...opts }),
 
   // ── Keys (§6, rows 18–20) ─────────────────────────────────────────────────
   /** GET /api/v1/sessions/{id}/keys → KeysList */

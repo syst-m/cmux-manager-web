@@ -32,6 +32,7 @@ import type {
   LogPage,
   LoginResult,
   MachineCreateRequest,
+  MachineOwnerResponse,
   NamespaceGrant,
   NamespaceListResponse,
   QueryResult,
@@ -75,7 +76,25 @@ export const user: User = {
   lastSeenAt: '2026-12-18T09:12:00Z',
 };
 
-export const userList: UserListResponse = { users: [user], nextCursor: null, totalCount: 1 };
+/**
+ * A second account — the one the Users page manages when the signed-in admin is
+ * somebody else. `wp-users-rbac`'s tests need the managed account to differ from
+ * `me`, or NamespaceGrantPanel's self case (store-mirrored rows, no fetch) hides
+ * the other-user leg entirely.
+ */
+export const adminUser: User = {
+  id: 'u_2',
+  username: 'ada',
+  source: 'oidc',
+  sub: 'ada-sub-0001',
+  groups: ['ade-dev', 'ade-admin'],
+  role: 'admin',
+  tokenCount: 0,
+  namespaces: ['ade-sandbox'],
+  lastSeenAt: '2026-12-19T08:00:00Z',
+};
+
+export const userList: UserListResponse = { users: [user, adminUser], nextCursor: null, totalCount: 2 };
 
 export const apiToken: ApiToken = {
   id: 'tok_1',
@@ -385,6 +404,9 @@ export const leaseWithToken: LeaseWithToken = { ...lease, token: 'cmxweb_l_9f2c8
 export const leaseList: LeaseListResponse = { items: [lease], nextCursor: null, totalCount: 1 };
 
 export const scaleRequest: ScaleRequest = { replicas: 0 };
+
+/** The D8 owner stamp as GET …/owner answers it (index row 50, wp-users-rbac). */
+export const machineOwner: MachineOwnerResponse = { owner: 'sam' };
 
 // ─── Config, keys, audit, metrics proxy, secrets ─────────────────────────────
 

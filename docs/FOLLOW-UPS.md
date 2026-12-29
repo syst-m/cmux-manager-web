@@ -3195,6 +3195,28 @@ the 201's `After["image"]` carries the caller's trimmed value and no invented on
 test asserts the hint promises no default and the blank never posts; `client.test-d.ts` now has to
 carry an image, so a future omission fails to compile rather than 422.
 
+**Addendum — reopened and closed again, the opposite way** (`wp-image-defaults`). The first
+resolution's premise was "no image exists anywhere in the repo to default to". That premise expired:
+the registry now carries the real machine images, and the ask was to make the newest one the
+default. The default exists now, in one place — `internal/kube/machine.go`'s `defaultMachineImages`
+(`cmux:v1.0.2`, `orca:v1.0.0`, the newest tags as of 2026-12-28, resolved tag → digest →
+`config.created`, not by trusting tag names) — pinned to explicit version tags on purpose: `latest`
+would silently change what "new machine" means on every push, and a registry lookup at create time
+would add a network dependency and a failure mode to provisioning. Enforcement, not promise:
+`machineDefaults` fills a blank `Image` before `validateMachine` runs; `provision.go` applies the
+same value through the exported `DefaultMachineImage` so the dry-run's `After["image"]` carries the
+image that will actually land; `CreateMachine.tsx` pre-fills the field from a mirror of the map
+(`DEFAULT_IMAGES`, the comment names both sides) and follows the runtime toggle while the field
+still holds the default. The F110 claims now agree: `openapi.yaml` declares `image` optional with
+the default described, `types.ts`'s comment says the same, and the wizard's hint promises the
+default instead of denying it. The default rides F138's typed path — `applyDocument` sets it as a
+field on the StatefulSet, never as template text — and
+`TestApplyMachineDefaultsTheImageToTheTemplateNewest` asserts the applied object through the fake
+cluster for both templates, plus that a supplied image still wins.
+`TestProvisionCreateRequiresAnImage` became `TestProvisionCreateDefaultsTheBlankImage`: absent,
+empty, whitespace and explicit-null bodies now answer 201 with the per-template default in the
+plan, and the wizard's pre-fill is pinned with the literal spelled out in the page test.
+
 ---
 
 ### F111 — the postgres bulk read's ordering is pinned by nothing, so the two drivers can diverge silently
@@ -5131,6 +5153,95 @@ print a verdict (or print it marked STALE) when the stamp disagrees with the wor
 tree. Separately, the 32 gaps in `e2e/COVERAGE.md` are the substantive backlog this
 grader produced; they are tracked there rather than duplicated here, and the register
 entry that matters is the one that keeps the numbers honest.
+
+---
+### F147 — the coverage grader's component terminator does not handle `} as const;`, so its count moves on unrelated edits
+
+`e2e/lib/coverage.py:98`:
+
+```python
+END_RE = re.compile(r"^(?:\}|\};|\);|\)\s*;)\s*$", re.M)
+```
+
+It matches `}`, `};`, `);` and `) ;`. It does **not** match TypeScript's
+`} as const;`, which is how `web/src/pages/CreateMachine.tsx` terminates
+`TEMPLATE_DEFAULTS` on `main`. `split_components` uses `END_RE` to find where a
+top-level declaration ends (`:109`, `:839`), so a declaration closed with
+`} as const;` never terminates and the scan runs on into whatever follows.
+
+**The symptom, observed rather than reasoned:** `wp-image-defaults` added a plain
+object const (`DEFAULT_IMAGES`, terminated with a plain `};`) to that same file
+and made no other change to it, and the grader's headline moved
+**47 → 46 components found**. Nothing was added to the tree and nothing was
+removed. A count that moves when an unrelated const is inserted nearby is not
+counting components.
+
+**A correction to the report that produced this.** `wp-image-defaults` attributed
+the change to *"the lost row is `TEMPLATE_DEFAULTS`"* and said its own `};` line
+"correctly terminated it". Neither half holds up: `TEMPLATE_DEFAULTS` is **not** a
+row in `e2e/COVERAGE.md` (I grepped it — it is absent), and the branch did not
+touch its terminator (`} as const;` is unchanged in the diff). The agent's
+observation that something was wrong is right; its explanation of what was wrong is
+not, and recording that distinction matters because the explanation would send the
+next person to fix a row that does not exist.
+
+The agent also did the right thing in *not* reshaping the source to satisfy the
+regex — the temptation was there and resisted. The fix belongs in `END_RE` and in
+requiring a declaration to be JSX-bearing before it counts as a component, which
+the Method section already claims but the code does not enforce: a plain object
+const is not a component by the definition the file itself states.
+
+**Status: Open** — small fix, but it invalidates any coverage number produced before
+it, which is the reason it is filed rather than fixed in passing. Every "components
+found" figure in this register's history, including the 47 that shipped behind the
+login defect, was produced by a terminator that cannot see half of TypeScript's
+object-literal spellings.
+
+---
+### F148 — `make e2e` produces false failures when run concurrently in worktrees, and that masquerades as product flakiness
+
+`wp-terminal-tabs` reported that leg 19's exec bridge failed **~75% of runs on its branch
+and ~50% on the base commit**, measured across eight runs each in a scratch worktree,
+and concluded it was "environmental, not a regression from this change". The conclusion
+was right and the cause was not identified: **the environment was my own parallelism.**
+
+I run work packages concurrently, and each one runs `make e2e` in its own worktree. Three
+agents in flight means three Playwright runs, each starting **three** servers
+(`E2E_PORT`, `E2E_OFF_PORT`, `E2E_PORT+1`, `E2E_OIDC_PORT`, `E2E_PORT+2`), each driving a
+real Chromium against a real PTY through `e2e/fake-kube-api.mjs`'s SPDY bridge. On one box
+that is nine browsers and nine server trees contending for CPU, and a PTY pump that misses
+its window reports exactly what the agent saw: the exec socket open, the attach child
+running, **zero bytes reaching the socket**.
+
+**Measured on a quiet box, it does not reproduce.** I ran `make e2e` four times back to
+back on `main` with spaced ports and reaping between runs: **4/4 green, 79 passed each**.
+Leg 19 in isolation: **5/5 green**. The flake appeared only while three agents were
+simultaneously running suites.
+
+Two of my own measurement attempts along the way were invalid and are recorded because both
+were my error, not the harness's:
+
+1. My first pass classified any run with no summary line as "failed", which caught **port
+   collisions** rather than flakiness — and `E2E_PORT` derives two further ports, so
+   requesting 8451 occupies 8451/8452/**8453** and a subsequent request for 8452 collides
+   with the run before it. The derivation is documented in the Makefile's `e2e:` block; I
+   scripted without reading it.
+2. I then ran leg 19 in isolation and treated that as exoneration, which it was not: the
+   claim was about the *full* suite under load.
+
+**Why this is a filing and not just a note.** A suite that fails intermittently under the
+conditions the team actually works in is not a gate, and the failure mode here is the worst
+one: it looks like a product defect, so the response is to chase `internal/api`'s exec path
+when nothing is wrong with it. That is the same shape as F134 (CI never runs the tests it
+advertises) and F147 (a count that moves on an unrelated edit) — a check whose verdict does
+not track the thing it claims to measure.
+
+**Status: Open** — the fix is procedural and mechanical, not a code change: either serialise
+e2e across worktrees (a lock on the port range or a single-runner queue), or make the port
+ranges disjoint per worktree so concurrent runs cannot contend on CPU-bound PTY timing, and
+record in the `e2e:` block that concurrent runs in sibling worktrees are not supported. Until
+then, "N passed" from a suite run alongside other agents' runs should be read as weak
+evidence.
 
 ---
 ## Recorded by a wave whose report is not in the tree

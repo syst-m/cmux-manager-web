@@ -361,20 +361,20 @@ export type ActionResult = WriteResult<SessionActionResult>;
  * (one the caller's grant set carries), which of D8's two machine templates
  * renders it, the image the machine runs and the owner stamp.
  *
- * Two of the four are required and the split is the handler's, not a guess
- * (F110): `namespace` and `image` are non-optional here because provision.go
- * answers `validation_failed` for a blank one of either, and openapi.yaml's
- * `MachineCreateRequest.required` names the same two. `template` defaults to cmux
- * and `owner` to the actor, so those two stay optional. The hint this file used to
- * carry — "`image` empty takes the template's default" — described a default that
- * exists nowhere: neither D8 template states an image. The v2 3.1 form's
- * resources, storage size and key are the template's committed values until a
- * milestone carries them through the body.
+ * Only `namespace` is required — provision.go answers `validation_failed` for a
+ * blank one, and openapi.yaml's `MachineCreateRequest.required` names the same
+ * single field. `template` defaults to cmux, `owner` to the actor, and `image`
+ * to the template's default (F110, closed the second time): the pinned newest
+ * registry tag for the chosen template, held in internal/kube/machine.go's
+ * defaultMachineImages and mirrored in CreateMachine.tsx's DEFAULT_IMAGES for
+ * the wizard's pre-fill. The v2 3.1 form's resources, storage size and key are
+ * the template's committed values until a milestone carries them through the
+ * body.
  */
 export interface MachineCreateRequest {
   namespace: string;
   template?: 'cmux' | 'orca';
-  image: string;
+  image?: string;
   owner?: string;
 }
 
@@ -630,6 +630,24 @@ export interface NamespaceListResponse {
   namespaces: NamespaceGrant[] | null;
   nextCursor: string | null;
   totalCount: number;
+}
+
+// ─── Machine owner (index rows 50–51, wp-users-rbac) — the D8 stamp ────────
+
+/**
+ * `MachineOwnerResponse` — the `cmux.io/owner` annotation off the machine's
+ * StatefulSet. Nullable because the absence is a real state: a fixture machine,
+ * or one created before the stamp existed, answers `{"owner": null}`.
+ */
+export interface MachineOwnerResponse {
+  owner?: string | null;
+}
+
+/** `MachineOwnerChangeRequest` — the body of `PUT /api/v1/sessions/{id}/owner`; `owner` required. */
+export interface MachineOwnerChangeRequest {
+  owner: string;
+  /** Feeds the audit entry. */
+  message?: string;
 }
 
 // ─── M10: terminal sessions (index rows 46–49) — the ts_ rows ──────────────
