@@ -584,3 +584,68 @@ func TestTerminalsRevokedGrantDeniesOwnedRow(t *testing.T) {
 		t.Errorf("list after revocation = %+v, want empty — the revoked namespace's rows must not answer", body)
 	}
 }
+
+// TestTerminalsScopedListHonoursTheCursor is WS1's pagination guard. The scoped member's list
+// intersects the grant set in memory and used to answer the first `limit` rows while IGNORING the
+// request's cursor — a member paging past the first page got the first page again, forever. With
+// tabs the index answers N rows per user per machine, so the cursor is load-bearing: the walk must
+// honour it, and a member paging past the end gets an empty page, never the first page back.
+func TestTerminalsScopedListHonoursTheCursor(t *testing.T) {
+	ctx := context.Background()
+	f := newTerminalsFixture(t, auth.RoleMember, wsPod("cmux-dev-0"))
+	seedTerminalGrants(t, f.store, "tester", "team-a")
+	for i, name := range []string{"term-a1", "term-a2", "term-a3"} {
+		row := store.TerminalSession{
+			ID: store.NewID("ts"), Name: name, Socket: "cmux-tester", Machine: "cmux-dev-0",
+			Namespace: "team-a", Owner: "tester",
+		}
+		_ = i
+		if err := f.store.TerminalSessions().Put(ctx, row); err != nil {
+			t.Fatalf("seed %q: %v", name, err)
+		}
+	}
+
+	type listBody struct {
+		Items      []terminalBody `json:"items"`
+		TotalCount int64          `json:"totalCount"`
+		NextCursor *string        `json:"nextCursor"`
+	}
+	page := func(cursor string) listBody {
+		t.Helper()
+		path := "/api/v1/terminals?limit=2"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		rec := doRequestJSON(f.router, http.MethodGet, path, "", f.token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d: %s", path, rec.Code, truncate(rec.Body.String()))
+		}
+		var body listBody
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode list: %v", err)
+		}
+		return body
+	}
+
+	// Page one: the first two granted rows, and a cursor that moves.
+	first := page("")
+	if len(first.Items) != 2 || first.NextCursor == nil {
+		t.Fatalf("first page = %+v, want 2 items and a nextCursor", first)
+	}
+	// Page two: the NEXT rows — not the first two again. The cursor is the store's own
+	// offset (a string over the unfiltered index), so it moves even when the granted set
+	// is small; what the assertion pins is that the page CHANGES. The mutation that
+	// reverts the cursor handling answers page one here, and this is the one that dies.
+	second := page(*first.NextCursor)
+	if len(second.Items) == 0 {
+		t.Fatalf("second page is empty with cursor %q (totalCount %d) — the cursor was dropped", *first.NextCursor, first.TotalCount)
+	}
+	if second.Items[0].Name == first.Items[0].Name && len(second.Items) == len(first.Items) {
+		t.Errorf("second page repeats the first (%q) — the scoped list ignores its cursor", second.Items[0].Name)
+	}
+	// Past the end: empty, never the first page back.
+	third := page("99")
+	if len(third.Items) != 0 {
+		t.Errorf("page past the end = %+v, want empty", third)
+	}
+}

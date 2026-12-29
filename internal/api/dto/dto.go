@@ -695,6 +695,7 @@ type WsExecFrame struct {
 	Type      string    `json:"type,omitempty"`
 	Pid       string    `json:"pid,omitempty"`
 	StartedAt Timestamp `json:"startedAt,omitempty"`
+	Tab       string    `json:"tab,omitempty"`
 }
 
 type WsResizeFrame struct {
@@ -726,6 +727,7 @@ type TerminalSession struct {
 	Owner      string    `json:"owner"`
 	CreatedAt  Timestamp `json:"createdAt"`
 	LastSeenAt Timestamp `json:"lastSeenAt"`
+	Label      string    `json:"label,omitempty"`
 }
 
 type TerminalSessionList struct {

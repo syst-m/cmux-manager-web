@@ -158,7 +158,7 @@ func TestWSRegistryIsolationResetsTheExecHub(t *testing.T) {
 	// The snapshot has to be taken *before* the resolve: restoring to a snapshot taken afterwards
 	// would put the resolve's own entry back, which is the opposite of what the helper promises.
 	saved := snapshotWSRegistries()
-	first, created, _ := fixture.router.wsExecResolve(context.Background(), subject, pod, "")
+	first, created, _ := fixture.router.wsExecResolve(context.Background(), subject, pod, "", "")
 	if !created || first == nil {
 		t.Fatal("the first resolve created no session")
 	}
@@ -173,7 +173,7 @@ func TestWSRegistryIsolationResetsTheExecHub(t *testing.T) {
 	}
 	// The session itself is still live — the restore moved the registries, not the session's own
 	// lifecycle — so a second resolve mints a fresh one rather than rejoining the orphaned pointer.
-	again, created, _ := fixture.router.wsExecResolve(context.Background(), subject, pod, "")
+	again, created, _ := fixture.router.wsExecResolve(context.Background(), subject, pod, "", "")
 	if !created || again == first {
 		t.Error("a resolve after the restore rejoined the orphaned session, want a fresh one")
 	}

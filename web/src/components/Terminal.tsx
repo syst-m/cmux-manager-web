@@ -25,8 +25,8 @@
  *     handles the same code by dropping the token and reconnecting cold
  *     (state/live.ts) — the terminal does the same here: clear the token, fire
  *     `onTokenRejected` so the page drops its persisted copy, and re-dial bare.
- *     A bare re-dial rejoins by the hub's own (subject, machine) key anyway;
- *     the token is the explicit half, the key is the safety net.
+ *     A bare re-dial rejoins by the hub's own key anyway; the token is the
+ *     explicit half, the key is the safety net.
  *
  * F99: the reconnect is close-code-aware. §13's verdicts — 4401 (no subject),
  * 4403 (exec denied), 4409 (§14's session cap) — are permanent from the
@@ -35,6 +35,16 @@
  * before the upgrade): say "the machine is gone" once instead of looping
  * "reconnecting in 3s" into the night. A 1006 after a real session is a drop
  * and still reconnects.
+ *
+ * WS1 (tabs): the dial carries `?tab=<label>` when the page gives one — the
+ * terminal identity's third half, so two tabs on one machine are two sessions
+ * with two scrollbacks instead of one shared screen. The label is the page's
+ * to mint and the hub's to validate (a hostile one closes 4400, which is a
+ * verdict like 4401/4403 and stops the retry for the same reason); every
+ * reconnect of this mount carries it, and the exec frame echoes it back so the
+ * page can pair the frame to the tab that asked. `onSession` reports the pid
+ * AND the label together now: the page persists per tab, and a persisted id
+ * without its label would resume the wrong terminal after a reload.
  */
 
 import { useEffect, useRef } from 'react';
@@ -47,6 +57,13 @@ import type { ExecFrame } from '../api/types';
 interface Props {
   session: string;
   container?: string;
+  /**
+   * WS1: the tab's label — the dial's `?tab=`. The hub validates it
+   * ([a-z0-9-]{1,16}) and derives the terminal's identity from it; two mounts
+   * with different labels are two terminals on one machine. Absent on the
+   * legacy bare dial (one terminal per machine, the pre-WS1 join).
+   */
+  tab?: string;
   /**
    * The terminal session's id — the ts_ row the page resolved via
    * /api/v1/terminals. Presented as `?resume=` on every dial so a reload
@@ -64,13 +81,24 @@ interface Props {
    * The exec frame named a session: the pid IS the ts_ row's id and, since
    * F98, the only identity the page persists — the hub is the sole minter and
    * this is the moment the page learns what to hand back on the next reload.
+   * WS1: the label rides along, because the persisted id resumes only under
+   * the label it was minted with (the key is subject+machine+label).
    */
-  onSession?: (pid: string) => void;
+  onSession?: (pid: string, tab?: string) => void;
 }
 
-export function Terminal({ session, container, resumeToken, onTokenRejected, onSession }: Props) {
+export function Terminal({ session, container, tab, resumeToken, onTokenRejected, onSession }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<XTerm | null>(null);
+  // The resume token this mount DIALS with, latched at first render. The prop
+  // is reactive — the page records the pid the exec frame announced into the
+  // tab entry — and main's F98 note is the rule this restores: writing the
+  // token back must NOT re-run the dial effect and reopen the very socket the
+  // frame just announced. Terminal's own `token` below carries the pid for
+  // this mount's reconnects; the prop speaks once, at mount. (WS1 regression:
+  // per-tab pid state put resumeToken back in the dep list, and leg 19 caught
+  // it — the first attach re-dialled before a single PTY byte arrived.)
+  const mountToken = useRef<string | null>(resumeToken ?? null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -102,17 +130,19 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
     // "machine is gone" verdict rests on a failed dial, not a guess.
     let dialFailed = false;
     // The token this mount dials with; 4402 clears it for the rest of the mount.
-    let token: string | null = resumeToken ?? null;
+    let token: string | null = mountToken.current;
     // The pid the last exec frame named. F107: seeded from the resume token —
     // a mount that dialed with one is, by definition, trying to rejoin, and a
     // reload must not print "attached" against a session that outlived the
     // page. The label fires only when the frame's pid *is* the seed: a stale
     // token under which the hub mints a fresh session prints "attached",
     // because that would be the lie the seed would otherwise tell.
-    let seen: string | null = resumeToken ?? null;
+    let seen: string | null = mountToken.current;
 
     const open = () => {
-      const socket = new WebSocket(api.wsUrl('exec', { session, container, resume: token ?? undefined }));
+      const socket = new WebSocket(
+        api.wsUrl('exec', { session, container, tab, resume: token ?? undefined }),
+      );
       ws = socket;
       socket.binaryType = 'arraybuffer';
       dialFailed = false;
@@ -156,8 +186,10 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
                   // carries the identity — hand it to the page to persist, and
                   // carry it on this mount's own reconnects so a drop after a
                   // first attach rejoins instead of minting a fresh stream.
+                  // WS1: the label rides the id into the persistence — the id
+                  // alone resumes under the wrong key once tabs exist.
                   token = frame.pid;
-                  onSession?.(frame.pid);
+                  onSession?.(frame.pid, frame.tab);
                   return;
                 case 'exit':
                   ended = true;
@@ -190,12 +222,15 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
           token = null;
           onTokenRejected?.();
         }
-        // F99: §13's close codes are verdicts, not blips. 4401 (no subject),
-        // 4403 (exec denied — a member without the role gets this forever, and
-        // "reconnecting in 3s" against it runs overnight) and 4409 (§14's
-        // session cap) are permanent from the client's side: print the reason
+        // F99 + WS1: §13's close codes are verdicts, not blips. 4401 (no
+        // subject), 4403 (exec denied — a member without the role gets this
+        // forever, and "reconnecting in 3s" against it runs overnight), 4409
+        // (§14's session cap — with tabs it can mean "two terminals already
+        // open", which no retry fixes) and 4400 (a tab label outside the
+        // hub's alphabet — the page mints it, so a rejection here is a bug,
+        // not a blip) are permanent from the client's side: print the reason
         // and stop. The model is state/live.ts, which stays put on 4403.
-        if (code === 4401 || code === 4403 || code === 4409) {
+        if (code === 4400 || code === 4401 || code === 4403 || code === 4409) {
           const why = ce?.reason ? ` — ${ce.reason}` : '';
           term.write(`\r\n\x1b[2m— session closed (${code})${why} — not retrying —\x1b[0m\r\n`);
           return;
@@ -238,7 +273,9 @@ export function Terminal({ session, container, resumeToken, onTokenRejected, onS
       term.dispose();
       termRef.current = null;
     };
-  }, [session, container, resumeToken]);
+    // No `resumeToken` in the deps — the latch above is the point (see mountToken).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, container, tab]);
 
   return <div className="term" ref={hostRef} />;
 }

@@ -666,6 +666,13 @@ export interface TerminalSession {
   /** The tmux session name (the -s value); the ts_ table's UNIQUE column. */
   name: string;
   /**
+   * WS1: the ?tab= label the row's session was created under (derived from the
+   * row id, ts_<label>_<mint>); absent on rows minted without a tab label —
+   * a bare dial's, a POST's. A row the page joins on for its resume token
+   * must carry the label the id was minted under.
+   */
+  label?: string;
+  /**
    * Optional, not nullable: `dto.go`'s `Socket` is a `*string` with
    * `omitempty`, so the empty shape is the key being **absent** — never
    * `null` on the wire (F108; the old `string | null` was a lie in the type).
@@ -838,6 +845,12 @@ export interface WsExecFrame extends WsFrame {
   type: 'exec';
   pid: string;
   startedAt: Timestamp;
+  /**
+   * WS1: the ?tab= label the session was dialled under, echoed back so a page
+   * keeping N tabs open can pair each frame to its tab. Absent on the legacy
+   * keyless dial (omitempty on the Go side).
+   */
+  tab?: string;
 }
 /** Client control frame — the only structured frame the terminal sends. */
 export interface WsResizeFrame extends WsFrame {

@@ -50,8 +50,8 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | Measure | Count |
 |---|---|
 | components found | 47 |
-| interactive (incl. both) | 31 |
-| legs parsed | 83 (6 skip-gated) |
+| interactive (incl. both) | 32 |
+| legs parsed | 87 (6 skip-gated) |
 | harness profiles started | 3 of 6 (local, off, oidc) |
 | call sites graded | 31 |
 |   … driven to a consequence | 16 |
@@ -113,7 +113,7 @@ was. Skip-blindness is gone: a `test.skip`ped leg is a reported gap.
 | Secrets | `web/src/pages/Secrets.tsx` | both | local | — | — | partial | yes |
 | Settings | `web/src/pages/Settings.tsx` | data-presenting | local, oidc | — | — | — | yes |
 | ThemeSeg | `web/src/pages/Settings.tsx` | both | local, oidc | not driven | — | — | yes |
-| TerminalPage | `web/src/pages/TerminalPage.tsx` | data-presenting | local | — | — | — | yes |
+| TerminalPage | `web/src/pages/TerminalPage.tsx` | both | local | — | — | — | yes |
 | UsersAdmin | `web/src/pages/Users.tsx` | both | local, oidc | driven | — | unasserted | yes |
 
 ## Axis 2 — call sites
@@ -124,15 +124,15 @@ Per call site, not per component: the four `TypeToConfirm` call sites and the tw
 | Component | Call site | Verdict | Legs |
 |---|---|---|---|
 | App | `web/src/main.tsx:14` | not driven | — |
-| Sidebar | `web/src/App.tsx:138` | driven | 01-login.spec.ts, 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 14-login-form.spec.ts, 15-logout.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 21-login-form-auth-on.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts |
-| Topbar | `web/src/App.tsx:140` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts |
+| Sidebar | `web/src/App.tsx:138` | driven | 01-login.spec.ts, 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 14-login-form.spec.ts, 15-logout.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 21-login-form-auth-on.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts, 25-terminal-tabs.spec.ts, 26-session-patch-lands.spec.ts |
+| Topbar | `web/src/App.tsx:140` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts, 25-terminal-tabs.spec.ts |
 | CommandPalette | `web/src/App.tsx:172` | driven | 07-config-keys.spec.ts, 12-command-palette.spec.ts |
 | ConfirmDialog | `web/src/pages/MachineDetail.tsx:423` | driven | 13-confirm-dialog.spec.ts |
 | ConfirmDialog | `web/src/pages/Secrets.tsx:210` | driven | 08-secrets.spec.ts, 13-confirm-dialog.spec.ts |
 | ConfirmDialog | `web/src/pages/Users.tsx:199` | driven | 22-users-admin.spec.ts |
 | Drawer | `web/src/pages/Audit.tsx:118` | driven | 09-audit.spec.ts |
 | Drawer | `web/src/pages/Audit.tsx:178` | driven | 09-audit.spec.ts |
-| ErrorBoundary | `web/src/App.tsx:144` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts |
+| ErrorBoundary | `web/src/App.tsx:144` | driven | 02-overview.spec.ts, 03-machines.spec.ts, 04-machine-detail.spec.ts, 05-logs.spec.ts, 06-terminal.spec.ts, 07-config-keys.spec.ts, 08-secrets.spec.ts, 09-audit.spec.ts, 10-settings.spec.ts, 11-attention.spec.ts, 12-command-palette.spec.ts, 13-confirm-dialog.spec.ts, 17-tenancy.spec.ts, 18-provisioning.spec.ts, 19-terminal-persistence.spec.ts, 20-terminal-readonly.spec.ts, 22-users-admin.spec.ts, 23-machine-owner-reachability.spec.ts, 24-users-negative.spec.ts, 25-terminal-tabs.spec.ts |
 | Fingerprint | `web/src/pages/ConfigAndKeys.tsx:381` | not driven | — |
 | Fingerprint | `web/src/pages/MachineDetail.tsx:277` | not driven | — |
 | Fingerprint | `web/src/pages/MachineDetail.tsx:329` | not driven | — |
@@ -162,8 +162,8 @@ a consequence.
 
 | Component | Control | Kind | Verdict | Clicked in |
 |---|---|---|---|---|
-| Sidebar | “/machines” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2`, `22-users-admin.spec.ts:2`, `23-machine-owner-reachability.spec.ts:2`, `24-users-negative.spec.ts:2` |
-| Sidebar | “{r.path === '/machines' && needs > 0 && }” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2`, `22-users-admin.spec.ts:2`, `23-machine-owner-reachability.spec.ts:2`, `24-users-negative.spec.ts:2` |
+| Sidebar | “/machines” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2`, `22-users-admin.spec.ts:2`, `23-machine-owner-reachability.spec.ts:2`, `24-users-negative.spec.ts:2`, `25-terminal-tabs.spec.ts:2`, `26-session-patch-lands.spec.ts:2` |
+| Sidebar | “{r.path === '/machines' && needs > 0 && }” | nav | clicked, no consequence observed | `01-login.spec.ts:2`, `02-overview.spec.ts:2`, `03-machines.spec.ts:2`, `04-machine-detail.spec.ts:2`, `05-logs.spec.ts:2`, `06-terminal.spec.ts:2`, `07-config-keys.spec.ts:2`, `08-secrets.spec.ts:2`, `09-audit.spec.ts:2`, `10-settings.spec.ts:2`, `11-attention.spec.ts:2`, `12-command-palette.spec.ts:2`, `13-confirm-dialog.spec.ts:2`, `14-login-form.spec.ts:2`, `15-logout.spec.ts:2`, `17-tenancy.spec.ts:2`, `18-provisioning.spec.ts:2`, `19-terminal-persistence.spec.ts:2`, `20-terminal-readonly.spec.ts:2`, `21-login-form-auth-on.spec.ts:2`, `22-users-admin.spec.ts:2`, `23-machine-owner-reachability.spec.ts:2`, `24-users-negative.spec.ts:2`, `25-terminal-tabs.spec.ts:2`, `26-session-patch-lands.spec.ts:2` |
 | NamespaceGrantPanel | “Grant namespace” | yes | driven | `17-tenancy.spec.ts:50`, `22-users-admin.spec.ts:30`, `22-users-admin.spec.ts:33` |
 | NamespaceGrantPanel | “Revoke” | yes | driven | `17-tenancy.spec.ts:50`, `22-users-admin.spec.ts:31`, `22-users-admin.spec.ts:34` |
 | Toasts | “Dismiss” | yes | not driven | — |

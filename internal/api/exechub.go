@@ -24,11 +24,16 @@ import (
 //
 // WP29 built the bridge: one socket, one kube.ExecStream, one output pump, and a lifecycle where the
 // socket's death tore the stream down and took the shell with it. M10 splits those two halves. The
-// session object — one ExecStream, keyed by (subject, machine) — owns the tmux attach and the pump,
-// and the sockets are interchangeable viewers of it: every open terminal tab for the same subject and
-// machine attaches to the *same* session, and the single Stdout pump fans its reads out to every
+// session object — one ExecStream, keyed by (subject, machine, tab label) — owns the tmux attach
+// and the pump, and the sockets are interchangeable viewers of it: every open socket for the same
+// terminal attaches to the *same* session, and the single Stdout pump fans its reads out to every
 // attached socket. The fan is safe because wsConn's mutex serialises writes per socket, so N
 // concurrent writes from one pump never race a gorilla connection.
+//
+// WS1 turned the key's last half into a feature: a ?tab= label makes a dial address one *terminal*,
+// not one machine. Two labelled dials on one machine are two sessions with two rows, two tmux
+// sessions, and two scrollbacks; the empty label keeps the legacy one-terminal-per-machine join, so
+// a bare dial and a label-1 dial are different terminals and nothing about the bare path changed.
 //
 // What the pieces become:
 //
@@ -43,7 +48,11 @@ import (
 //	                repo from the API), so the pid an `exec` frame carries is stable for the
 //	                session's whole life and survives every reconnect
 //	wsExecLimit     §14 re-reads it as a cap on SESSIONS: a socket attaching to a counted session
-//	                consumes nothing, and a third session per subject is the 4409
+//	                consumes nothing, and a third session per subject is the 4409. Tabs multiply
+//	                sessions per machine but NOT the budget: the cap stays 2 per subject across
+//	                all of a subject's terminals on all machines — WS1 did not raise it. A third
+//	                open terminal gets the 4409, which is the leak bound the spec's "more means a
+//	                leaked terminal is a leaked fleet" was written to impose
 //
 // Lifetime: the session outlives its sockets. Detach — a closed tab, a dropped connection — drops
 // one viewer; the stream stays open because tmux holds the shell's bytes. The session ends when
@@ -75,7 +84,8 @@ type execSession struct {
 	appuser string // the tmux socket's owner half: -L cmux-<appuser>
 	token   string // resume token a reconnecting socket presents via ?resume=
 	owner   auth.Subject
-	key     string // subject\x00machine — the address a live session answers to
+	key     string // subject\x00machine\x00label — the address a live session answers to
+	label   string // the tab label the key ends with, for the default name; "" for a keyless session
 	started time.Time
 
 	// mu guards the mutable half below. It is never held while acquiring wsExecHub.mu or
@@ -504,10 +514,10 @@ func (s *execSession) dialContext() context.Context { return s.ctx }
 
 // ——— the hub ———
 
-// wsExecHub is the registry of live sessions, keyed twice: by (subject, machine) for a socket that
-// rejoins with no token at all, and by resume token for one that carries it. Package-level for the
-// same reason wsStreams is: Router's struct belongs to router.go, and a session outlives any one
-// socket's request.
+// wsExecHub is the registry of live sessions, keyed twice: by (subject, machine, label) for a
+// socket that rejoins with no token at all, and by resume token for one that carries it.
+// Package-level for the same reason wsStreams is: Router's struct belongs to router.go, and a
+// session outlives any one socket's request.
 var wsExecHub = &execHubRegistry{
 	byKey:   make(map[string]*execSession),
 	byToken: make(map[string]*execSession),
@@ -553,21 +563,31 @@ func (h *execHubRegistry) remove(s *execSession) {
 }
 
 // wsExecResolve is the hub's entry point: it names the session a /ws/exec connect belongs to and
-// creates it on first contact. A token that resolves wins over the bare key; an ended session is
+// creates it on first contact. A token that resolves wins over the key lookup; an ended session is
 // gone from both maps already (the pump removed it), and the ended check catches the window
 // between its end and its removal. The two bools answer what the handler does next: `created` —
 // this call dialed the stream and must adopt it — and `limitHit` — §14 refused the session, so the
 // close is 4409 and the row was never registered.
-func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev1.Pod, token string) (*execSession, bool, bool) {
-	key := sub.ID + "\x00" + pod.Name
+//
+// WS1: a key is the three-part identity subject\x00machine\x00label (wsExecKey). Two labels on
+// one machine are two terminals — two keys, two rows, two tmux sessions, two scrollbacks — while
+// the empty label is the keyless dial: bare, legacy, and always the same terminal. A label is
+// validated (wsExecLabelOK, enforced in handleWSExec before the upgrade) and never reaches a
+// command: it lives in the key and the row id only, and the tmux name is derived from the row id
+// (F138's rule — values that reach a shell are shaped by the server, never caller text).
+func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev1.Pod, token, label string) (*execSession, bool, bool) {
+	key := wsExecKey(sub.ID, pod.Name, label)
 	wsExecHub.mu.Lock()
 	if token != "" {
-		// F102: the token resolves only against the machine it was minted on.
-		// In-place navigation between two machines' terminals used to produce
-		// /ws/exec?session=B&resume=<A's id>, and the owner check alone let it
-		// resolve to machine A's session: a wrong-terminal attach and a wrong
-		// audit row under the same subject. A token from another machine now
-		// falls through to the byKey lookup for the requested machine.
+		// F102: the token resolves only against the terminal it was minted for —
+		// same subject, same machine, same label. In-place navigation between
+		// two machines' terminals used to produce /ws/exec?session=B&resume=<A's
+		// id>, and the owner check alone let it resolve to machine A's session:
+		// a wrong-terminal attach and a wrong audit row under the same subject.
+		// With labels (WS1) the same shape applies per tab: tab A's token on
+		// tab B's dial falls through to B's own key lookup and mints B's
+		// session, never A's. The label is part of the key the token's session
+		// carries, so one equality covers all three halves.
 		if s, ok := wsExecHub.byToken[token]; ok && s.joinable() && s.owner.ID == sub.ID && s.key == key {
 			wsExecHub.mu.Unlock()
 			return s, false, false
@@ -582,20 +602,41 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	// the exec frame carries is that row's — M7's table reads like a terminal registry for the
 	// first time. Without one (a hand-assembled Router) the id falls back to wsExecID, the
 	// per-socket mint WP29 put here and M10 stops using.
+	//
+	// WS1: the label never reaches a command. It rides the key and the row id only; the tmux name
+	// is derived from the id (F138's rule — caller text is shaped by the server, never substituted
+	// into a shell), and the label is validated (wsExecLabelOK, enforced pre-resolve in
+	// handleWSExec) before any of it happens.
 	appuser := wsAppUser(sub)
 	sess := &execSession{
 		appuser: appuser,
 		token:   wsNewResumeToken(),
 		owner:   sub,
 		key:     key,
+		label:   label,
 		started: now(),
 		ready:   make(chan struct{}),
 	}
 	if r.deps.Store != nil {
-		sess.id = store.NewID("ts")
+		// WS1: the row id carries the label — ts_<label>_<mint>. The label is
+		// validated (handleWSExec refused anything outside [a-z0-9-]{1,16} before
+		// this is reached; the mint path below is the only writer) and the
+		// separator makes the seam parse-free: the id is a registry key and a
+		// resume token, never a path, a shell word, or a tmux name. The tmux
+		// session name stays derived from the full id, so two rows' names — and
+		// two tabs' tmux sessions — stay distinct.
+		id := store.NewID("ts")
+		if label != "" {
+			id = "ts_" + label + "_" + id[len("ts_"):]
+		}
+		sess.id = id
 		// The name is derived from the row's id so the UNIQUE (name) column holds across session
 		// lifetimes: every session gets a fresh row, and the row's id is what makes it fresh.
-		sess.name = "term-" + sess.id[len("ts_"):]
+		// (The literal derivation matches POST /api/v1/terminals' own line — "term-" + the id
+		// after the prefix — and wsExecTmuxName agrees with it on every labelless id, which is
+		// every id POST mints; the labelled id's separator becomes a dash so the tmux name is
+		// one [a-z0-9-] word.)
+		sess.name = wsExecTmuxName(id)
 		// LastSeenAt rides along with the creation: the row is the terminal's record, and "seen"
 		// here means "started". markTerminalSeen puts the same row back on every attach, so the field
 		// stops meaning "started once" and starts meaning "last in front of a terminal".
@@ -618,7 +659,7 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 		// dropRow is set with it, so abort can undo it if the dial fails.
 	} else {
 		sess.id = wsExecID()
-		sess.name = "term-" + sess.id[len("exec_"):]
+		sess.name = wsExecTmuxName(sess.id)
 	}
 
 	// §14 re-read (D4/D5's exec budget): the limit counts SESSIONS, taken here at creation and
@@ -666,6 +707,60 @@ func (r *Router) wsExecResolve(ctx context.Context, sub auth.Subject, pod *corev
 	}
 	wsExecHub.mu.Unlock()
 	return sess, true, false
+}
+
+// wsExecKey builds the hub's key: subject\x00machine\x00label. The subject leads — the scoping
+// property the (subject, machine) key had — so one user's label can never collide with another's,
+// and the label is the third half that makes two tabs on one machine two terminals (WS1). NUL is
+// the separator because it cannot appear in any of the three parts: the subject id and pod name are
+// server-side, and a label is [a-z0-9-] (wsExecLabelOK).
+func wsExecKey(subID, podName, label string) string {
+	return subID + "\x00" + podName + "\x00" + label
+}
+
+// wsExecLabelOK is the validation gate on ?tab=, F138's class treated as such: the label is a
+// caller-supplied string that rides into a registry key (the row id), so it is validated to a
+// closed alphabet and a length before anything is derived from it, and is never text-substituted
+// into a command — the tmux name comes from the row id, not the label. 1..16 chars of
+// [a-z0-9-]: the SPA's label is "t" plus a short suffix; the length bound keeps the row id —
+// and with it the ts_ token §13.1's grammar admits (a 64-char body cap) — well inside the shape
+// the resume path accepts. Anything else is a bad request, not a sanitized fallback: a silently
+// rewritten label would collapse two tabs into one terminal, which is the defect being fixed.
+func wsExecLabelOK(label string) bool {
+	if len(label) == 0 || len(label) > 16 {
+		return false
+	}
+	for i := 0; i < len(label); i++ {
+		ch := label[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// wsExecTmuxName derives the tmux session name from a session id — the one derivation, shared by
+// both mint paths (Store-backed ts_ and hand-assembled exec_) and by POST /api/v1/terminals'
+// convention ("term-" + the id after the prefix). The id is server-minted hex plus (for a
+// labelled session) the validated label, so the name is a word that is safe unquoted in the
+// attach script and in terminalKillCommand's kill-session -t; it is never the label alone.
+// Labelless ids keep the exact legacy shape (term-<hex>); a labelled id's separator becomes a
+// dash so the name stays one [a-z0-9-] word.
+func wsExecTmuxName(id string) string {
+	suffix := id[strings.IndexByte(id, '_')+1:]
+	return "term-" + strings.ReplaceAll(suffix, "_", "-")
+}
+
+// wsExecLabelSuffix is the ts_ id half of the labelled row id: wsExecResolve minted "ts_<label>_"
+// before the random body, so the label is the first _-separated segment after the prefix. Used
+// only to render a list label on the wire (terminals.go); nothing here parses a caller's string.
+func wsExecLabelSuffix(id string) string {
+	rest := strings.TrimPrefix(id, "ts_")
+	if label, _, found := strings.Cut(rest, "_"); found && wsExecLabelOK(label) {
+		return label
+	}
+	return ""
 }
 
 // wsAppUser is the appuser the tmux socket is named for: the subject's username, sanitized to the

@@ -841,7 +841,7 @@ func TestWSExecReconnectKeepsOutputAndPid(t *testing.T) {
 	}
 
 	// The token the hub minted for the session — what a client echoes back on reconnect.
-	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "")
+	live, _, _ := fixture.router.wsExecResolve(context.Background(), fixture.subject, wsPod("sess-one"), "", "")
 	if live == nil {
 		t.Fatal("wsExecResolve found no live session after the first socket closed — a detach killed the session")
 	}
@@ -1197,6 +1197,19 @@ func TestWSExecScopeRuling(t *testing.T) {
 		wsReadJSON(t, conn, &attached)
 		if attached.Type != "exec" || !strings.HasPrefix(attached.Pid, "ts_") {
 			t.Errorf("first frame = %+v, want an exec frame with a ts_ pid", attached)
+		}
+	})
+
+	// WS1: the label is not a way to name a pod that isn't the one resolved. The tab
+	// rides the key AFTER the pod, and wsSessionPod ran before the upgrade — a dial
+	// carrying a label and a cross-namespace session is still the same pre-upgrade 404.
+	t.Run("a label does not bypass the scope", func(t *testing.T) {
+		status, conn := wsHandshakeStatus(t, server, "/api/v1/ws/exec?session=machine-b&tab=build")
+		if conn != nil {
+			t.Fatalf("the labelled cross-namespace dial upgraded (101) — a tab id became a pod-naming vector")
+		}
+		if status != http.StatusNotFound {
+			t.Errorf("GET /ws/exec?session=machine-b&tab=build = %d, want 404 — F137's scope ruling must hold with labels", status)
 		}
 	})
 

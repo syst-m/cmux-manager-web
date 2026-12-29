@@ -3448,6 +3448,12 @@ components:
                 same pid rides every attach across every reconnect, and it is
                 the id /api/v1/terminals/{id} addresses.
             startedAt: {$ref: "#/components/schemas/Timestamp"}
+            tab:
+              type: string
+              description: >-
+                WS1: the ?tab= label the session was dialled under, echoed
+                back so a client keeping N tabs open can pair each frame to
+                the tab that asked. Absent on the legacy keyless dial.
     WsResizeFrame:
       description: Client control frame — terminal window change, no in-band escape sequences.
       allOf:
@@ -3509,6 +3515,12 @@ components:
         owner: {type: string}
         createdAt: {$ref: "#/components/schemas/Timestamp"}
         lastSeenAt: {$ref: "#/components/schemas/Timestamp"}
+        label:
+          type: string
+          description: >-
+            WS1: the ?tab= label the row's session was created under, derived
+            from the row id (ts_<label>_<mint>); absent on rows minted without
+            a tab label. See terminalDTO.
 
     TerminalSessionList:
       type: object
