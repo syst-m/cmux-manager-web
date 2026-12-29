@@ -109,8 +109,14 @@ test.describe('22 — the users admin surface drives the three §9.2 writes', ()
     await expect(dialog).toContainText('role');
     await dialog.locator('.dialog-actions .btn-primary').click();
 
-    // Consequence one: the table re-reads, and the chip is the new role.
-    await expect(userRow(page, member.username).locator('.chip')).toHaveText('read-only');
+    // The dialog closed on the write's answer.
+    await expect(page.locator('.dialog')).toHaveCount(0);
+    // Consequence one: the management view stays on the account (the page reloads
+    // the row in place — leaving the view would be the wrong UX for a single
+    // account's edits), and the Identity card's chip is the new role.
+    await expect(
+      adminSection(page).locator('.kv').filter({ hasText: /^role/ }).locator('.chip'),
+    ).toHaveText('read-only');
     // Consequence two: the store — the route the table itself reads — agrees.
     expect(await roleOf(page, member.username)).toBe('read-only');
 
