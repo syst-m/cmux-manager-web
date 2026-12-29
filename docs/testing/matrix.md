@@ -11,6 +11,25 @@ re-derivation** followed on `wp-g12-matrix` — the wizard-correctness (`da47efd
 (`ed9be75`) merges moved every figure, both open gaps, and the rows that quoted them, again in the
 direction of understatement.
 
+**wp-users-rbac's delta (measured 2026-12-29, this branch):** 41 vitest files / **349** tests
+(`npx vitest run` — the new file is `Users.test.tsx`, 6 tests; `MachineDetail.test.tsx` grew 7 → 10
+for the owner stamp, the reachability derivation and its member guard), **88** Playwright tests
+across **24** legs (`E2E_PORT=… make e2e` → "88 passed"; by project, 73 `[chromium]`, 7
+`[chromium-tenancy]`, 5 `[chromium-oidc]`) — the delta is the three new legs, **22-users-admin**
+(3), **23-machine-owner-reachability** (3) and **24-users-negative** (3). What they cover that no
+earlier leg did: the role write driven to the store (`GET /users` read-back), a namespace grant
+driven to the grantee's own next `/api/v1/me`, a token driven to bearer-200-then-401 across its
+revoke, the reachability derivation moving with its input (grant `ade-sandbox`, the row appears),
+the `cmux.io/owner` stamp's null → reassigned → cluster-observed round trip, and the two negatives
+— 403 on the user list for member and read-only, 404-not-403 on the owner route outside the grant
+set. The surface itself is a **section of Settings** (`UsersAdmin`, `web/src/pages/Users.tsx`),
+mounted only for an admin and outside `.detail-grid` — 10-settings pins the grid's three card
+headings and 12-command-palette pins the palette to the route table, and neither journey was in
+this branch's ownership, so the route table did not grow; `COVERAGE.md` counts the section as
+**driven** (48 components, 31 gaps after this branch). The Go side carries the new pair
+(`GET/PUT /api/v1/sessions/{id}/owner`, index rows 50–51) with `internal/api/owners_test.go`
+(4 tests) behind it.
+
 **The counts, re-measured on `wp-login-reach` on 2026-12-28:** 40 vitest files / **339** tests,
 **76** Playwright tests across **21** legs (`make e2e` → "76 passed"; by project, 64
 `[chromium]`, 7 `[chromium-tenancy]`, 5 `[chromium-oidc]`) — the delta is leg
