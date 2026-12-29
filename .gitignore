@@ -68,3 +68,8 @@ __pycache__/
 # every `git status` lists every live and dead agent checkout as untracked files.
 .claude/worktrees/
 .claude/settings.local.json
+
+# Crash dumps. A core file lands in the repo root when a process dies under a
+# core_pattern of "core"; it is never content and a 98 MB one in `git status` is
+# enough to make a real change invisible next to it.
+core
