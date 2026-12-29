@@ -5198,6 +5198,52 @@ login defect, was produced by a terminator that cannot see half of TypeScript's
 object-literal spellings.
 
 ---
+### F148 — `make e2e` produces false failures when run concurrently in worktrees, and that masquerades as product flakiness
+
+`wp-terminal-tabs` reported that leg 19's exec bridge failed **~75% of runs on its branch
+and ~50% on the base commit**, measured across eight runs each in a scratch worktree,
+and concluded it was "environmental, not a regression from this change". The conclusion
+was right and the cause was not identified: **the environment was my own parallelism.**
+
+I run work packages concurrently, and each one runs `make e2e` in its own worktree. Three
+agents in flight means three Playwright runs, each starting **three** servers
+(`E2E_PORT`, `E2E_OFF_PORT`, `E2E_PORT+1`, `E2E_OIDC_PORT`, `E2E_PORT+2`), each driving a
+real Chromium against a real PTY through `e2e/fake-kube-api.mjs`'s SPDY bridge. On one box
+that is nine browsers and nine server trees contending for CPU, and a PTY pump that misses
+its window reports exactly what the agent saw: the exec socket open, the attach child
+running, **zero bytes reaching the socket**.
+
+**Measured on a quiet box, it does not reproduce.** I ran `make e2e` four times back to
+back on `main` with spaced ports and reaping between runs: **4/4 green, 79 passed each**.
+Leg 19 in isolation: **5/5 green**. The flake appeared only while three agents were
+simultaneously running suites.
+
+Two of my own measurement attempts along the way were invalid and are recorded because both
+were my error, not the harness's:
+
+1. My first pass classified any run with no summary line as "failed", which caught **port
+   collisions** rather than flakiness — and `E2E_PORT` derives two further ports, so
+   requesting 8451 occupies 8451/8452/**8453** and a subsequent request for 8452 collides
+   with the run before it. The derivation is documented in the Makefile's `e2e:` block; I
+   scripted without reading it.
+2. I then ran leg 19 in isolation and treated that as exoneration, which it was not: the
+   claim was about the *full* suite under load.
+
+**Why this is a filing and not just a note.** A suite that fails intermittently under the
+conditions the team actually works in is not a gate, and the failure mode here is the worst
+one: it looks like a product defect, so the response is to chase `internal/api`'s exec path
+when nothing is wrong with it. That is the same shape as F134 (CI never runs the tests it
+advertises) and F147 (a count that moves on an unrelated edit) — a check whose verdict does
+not track the thing it claims to measure.
+
+**Status: Open** — the fix is procedural and mechanical, not a code change: either serialise
+e2e across worktrees (a lock on the port range or a single-runner queue), or make the port
+ranges disjoint per worktree so concurrent runs cannot contend on CPU-bound PTY timing, and
+record in the `e2e:` block that concurrent runs in sibling worktrees are not supported. Until
+then, "N passed" from a suite run alongside other agents' runs should be read as weak
+evidence.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the

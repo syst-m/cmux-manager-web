@@ -14,9 +14,17 @@
  * The WP102 review added a third constraint: the routes are `x-role: admin`,
  * so `me?.role !== 'admin'` renders the card read-only — the rows without the
  * add row or the Remove buttons.
+ *
+ * wp-users-rbac gave the panel a second home: the Users page manages *another*
+ * account's grants, so the panel takes an optional `userId`. The self case —
+ * no prop, or the prop equals the signed-in user — keeps the pin above exactly:
+ * no fetch on mount, the store is the truth, writes resync through
+ * `setMyNamespaces`. The other-user case has no `me` to read, so it fetches
+ * `GET /users/{id}/namespaces` on mount and re-reads the same route after every
+ * write into local state. One component, two truths, chosen by the prop.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, newIdempotencyKey } from '../api/client';
 import type { NamespaceGrantRequest } from '../api/types';
 import { isDryRun } from '../api/types';
@@ -26,15 +34,24 @@ import { Card, CardHead } from './Card';
 import { ErrorPanel } from './EmptyState';
 import { TypeToConfirm } from './TypeToConfirm';
 
-export function NamespaceGrantPanel() {
+interface Props {
+  /** The account this panel manages. Absent — or equal to the signed-in user — is the self case. */
+  userId?: string;
+}
+
+export function NamespaceGrantPanel({ userId }: Props = {}) {
   const me = useStore(sessionStore).me;
-  const grants = me?.namespaces ?? [];
+  // The self case reads the store; any other account has no `me` mirror, so its
+  // rows live in local state fed by §9.2's own list route.
+  const self = !userId || userId === me?.id;
+  const [otherGrants, setOtherGrants] = useState<string[] | null>(null);
+  const grants = self ? (me?.namespaces ?? []) : (otherGrants ?? []);
   // The three routes are `x-role: admin` (docs/api.md's row index), so a member
   // visitor sees the card read-only: no add row, no Remove buttons. And `User`'s
   // mirror keeps every field optional — the id is bound once here because the
   // writes need a `string`, and the `disabled` flags need to know when it is
   // absent (a button that looks live and silently does nothing is F53's class).
-  const id = me?.id;
+  const id = userId ?? me?.id;
   const isAdmin = me?.role === 'admin';
   const [draft, setDraft] = useState('');
   const [removing, setRemoving] = useState<string | null>(null);
@@ -42,8 +59,34 @@ export function NamespaceGrantPanel() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<Error | null>(null);
 
-  /** Re-read the server's rows after a confirmed write and mirror them into the store. */
+  // The other-user case's only mount fetch — the self case makes none (the pin
+  // above). A failed read degrades to the empty set exactly the way the store's
+  // null does, and the ErrorPanel path covers a write failure.
+  useEffect(() => {
+    if (self || !userId) return;
+    let alive = true;
+    setOtherGrants(null);
+    api
+      .namespaces(userId)
+      .then((list) => {
+        if (alive) setOtherGrants((list.namespaces ?? []).map((g) => g.namespace));
+      })
+      .catch(() => {
+        if (alive) setOtherGrants([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [self, userId]);
+
+  /** Re-read the server's rows after a confirmed write and mirror them where they live. */
   async function resync(): Promise<void> {
+    if (!self) {
+      if (!userId) return;
+      const list = await api.namespaces(userId);
+      setOtherGrants((list.namespaces ?? []).map((g) => g.namespace));
+      return;
+    }
     // Re-read the id from the store rather than take the click-time `id`: a
     // resync that straddles a re-login must mirror the *current* user's grants,
     // not read the old user's rows into the new user's `me.namespaces`.

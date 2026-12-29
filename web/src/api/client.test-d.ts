@@ -43,6 +43,7 @@ import type {
   LeaseWithToken,
   LogPage,
   LoginResult,
+  MachineOwnerResponse,
   NamespaceGrant,
   NamespaceListResponse,
   QueryResult,
@@ -123,6 +124,10 @@ export type Declared = {
   restart: WriteResult<SessionActionResult>;
   rollout: WriteResult<SessionActionResult>;
   scale: WriteResult<SessionActionResult>;
+  // Index rows 50–51 — wp-users-rbac's machine-owner pair: the D8 stamp, read
+  // (nullable owner) and reassigned (the write arm union, like every write here).
+  sessionOwner: MachineOwnerResponse;
+  setSessionOwner: WriteResult<MachineOwnerResponse>;
   // §6 rows 18–20 — the PUT answers AuthorizedKeyResult, not the GET's KeysList.
   sessionKeys: KeysList;
   replaceAuthorizedKey: WriteResult<AuthorizedKeyResult>;
@@ -231,6 +236,8 @@ test('lifecycle writes (§4.7 rows 15–17) — B2: the result or the DryRunResp
   expectTypeOf(api.restart(S)).resolves.toEqualTypeOf<Declared['restart']>();
   expectTypeOf(api.rollout(S)).resolves.toEqualTypeOf<Declared['rollout']>();
   expectTypeOf(api.scale(S, { replicas: 1 })).resolves.toEqualTypeOf<Declared['scale']>();
+  expectTypeOf(api.sessionOwner(S)).resolves.toEqualTypeOf<Declared['sessionOwner']>();
+  expectTypeOf(api.setSessionOwner(S, { owner: 'alice' })).resolves.toEqualTypeOf<Declared['setSessionOwner']>();
 });
 
 test('keys (§6 rows 18–20)', () => {
