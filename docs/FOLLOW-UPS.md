@@ -5244,6 +5244,54 @@ then, "N passed" from a suite run alongside other agents' runs should be read as
 evidence.
 
 ---
+### F149 — the deployed manager watches exactly one namespace, so a grant to any other namespace does nothing
+
+`cmd/cmxweb/config.go:66-72` defines the managed set: `kube.namespace` (singular) and
+`kube.namespaces` (list). `kube.Config.Normalize` folds the singular value in first, so an unset
+list **degenerates the set to the single pre-WP104 namespace** — the comment at `:69` says so
+explicitly.
+
+The live ConfigMap carries only:
+
+```yaml
+kube:
+  namespace: ade-sandbox
+  resync:    10m
+```
+
+No `namespaces` list, and no `CMXW_KUBE_NAMESPACES` env in the manifest either. So the manager
+watches `ade-sandbox` and nothing else.
+
+**The consequence is not an error — it is a silently empty result.** A namespace grant is a
+statement about *authorization*: it says a member may address machines in that namespace. Whether
+the manager can *see* machines there is a separate question answered by the informer watch set. Grant
+`team-a` to a member today and that member's `/api/v1/sessions` returns an empty list, not a 403 and
+not a warning, because the manager has no pods for `team-a` in its cache. `sessionScope` is doing its
+job; there is simply nothing to scope over.
+
+That combination is the worst available shape: the UI invites you to grant a namespace, the grant
+succeeds, the API agrees, and the user sees nothing. An operator would reasonably conclude the grant
+mechanism is broken.
+
+**What enabling a namespace actually requires — three steps, and the second is blocked.**
+
+1. Add it to `kube.namespaces` in `deploy/templates/10-config.yaml.tmpl`, re-render, apply.
+2. The manager needs RBAC to watch pods, statefulsets, services and PVCs **in that namespace** — the
+   cluster-scoped `ClusterRole/cmux-manager-web-namespaced` and friends from `00-rbac.yaml`, which
+   are **absent from the cluster** and can only be created by a cluster-admin (`make deploy-rbac`,
+   F135/F141/F142). Until that lands, step 1 would give the manager a watch set it cannot read.
+3. Grant the namespace to the users who should see it.
+
+`EnsureNamespace` (`internal/kube/machine.go:465`) creates the namespace and its `RoleBinding` on
+first machine provision, so the namespace object itself is not the obstacle — the *watch* is. Note
+F140 item 3: it stamps no `pod-security.kubernetes.io/enforce` label, so a newly enabled namespace
+would have no PSA policy.
+
+**Status: Open** — step 2 is the cluster owner's action, and steps 1 and 3 are pointless until it is
+done. The documentable part is the procedure, and the fix worth making is that a grant to an
+unwatched namespace should say so rather than returning an empty list that reads as a broken grant.
+
+---
 ## Recorded by a wave whose report is not in the tree
 
 Everything above is recoverable because a site in the tree states the finding. This section is the
