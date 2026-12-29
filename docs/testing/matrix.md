@@ -44,11 +44,13 @@ this branch's ownership, so the route table did not grow; `COVERAGE.md` counts t
 (4 tests) behind it.
 
 **The counts, re-measured on the `wp-terminal-tabs` merge of `282ffe2` on 2026-12-29:** 41 vitest
-files / **357** tests (`npx vitest run` — 41 files passed, no type errors), **90** Playwright tests
-across **26** legs (`npx playwright test --list` → "Total: 90 tests in 26 files"; by project, 78
+files / **357** tests (`npx vitest run` — 41 files passed, no type errors), **92** Playwright tests
+across **27** legs (`npx playwright test --list` → "Total: 92 tests in 27 files"; by project, 80
 `[chromium]`, 7 `[chromium-tenancy]`, 5 `[chromium-oidc]`) — the delta over wp-users-rbac's own
-measurement (349/88) is leg **25-terminal-tabs** (2 tests, WS1's tabs-per-machine leg) and the
-tests the wp-users-rbac merge's own files gained since its measurement was taken. The previous measurement — on `wp-login-reach` on 2026-12-28: 40 vitest files / **339**
+measurement (349/88) is legs **25-terminal-tabs** (2 tests, WS1's tabs-per-machine leg) and
+**26-session-patch-lands** (2 tests, the fake kube's PATCH now merges both shapes the app's
+patcher sends and each is read back from the stored object), plus the tests the wp-users-rbac
+merge's own files gained since its measurement was taken. The previous measurement — on `wp-login-reach` on 2026-12-28: 40 vitest files / **339**
 tests, **76** Playwright tests across **21** legs (`make e2e` → "76 passed"; by project, 64
 `[chromium]`, 7 `[chromium-tenancy]`, 5 `[chromium-oidc]`). The one before that — on
 `wp-g12-matrix`, 2026-12-26: 40 vitest files / **339**

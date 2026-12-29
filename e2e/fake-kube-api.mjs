@@ -728,18 +728,17 @@ async function handle(req, res, host, port) {
   if (name !== undefined && subresource === undefined) {
     if (req.method === 'PUT') return handleUpdate(req, res, group, resource, namespace, name);
     if (req.method === 'DELETE') return handleDelete(res, resource, namespace, name);
-    // PATCH (wp-users-rbac): the app's only patcher is PatchStatefulSet — the
-    // owner stamp (PUT /sessions/{id}/owner) and, already before this, the
-    // rollout/scale patches that fell through to the read path below and got a
-    // 200 with the *unmodified* object. That silence hid every patch this fake
-    // ever received; the branch below makes the annotation patches real. Scoped
-    // to metadata.annotations on purpose: the fake synthesizes no controller, so
-    // a spec patch (scale's replicas, a template rewrite) cannot be honoured
-    // honestly here — applied to the store it would lie about pod state the
-    // fake never reconciles. Annotations are metadata the store can hold
-    // verbatim, and merging them is exactly what the strategic-merge patch asks
-    // for at that path. The body is JSON: a patch's content type is the patch
-    // type (application/strategic-merge-patch+json), never protobuf.
+    // PATCH (wp-users-rbac, extended for WS1's scale leg): the app's only patcher
+    // is PatchStatefulSet, and it sends two shapes — the owner stamp and the
+    // rollout annotation (metadata.annotations) and the scale ({"spec":{"replicas":N}}).
+    // Both were answered 200-with-the-unmodified-object before the branch below.
+    // The handler merges BOTH into the stored object: annotations are metadata the
+    // store holds verbatim, and spec.replicas needs no controller — only a later GET
+    // that reflects the write, which is what a scale leg asserts against. What stays
+    // out of scope is synthesising pods in reaction to a replica count: the fake
+    // synthesizes no controller, and pods reacting to a scale would lie about state
+    // the fake never reconciles. The body is JSON: a patch's content type is the
+    // patch type (application/strategic-merge-patch+json), never protobuf.
     if (req.method === 'PATCH') return handlePatch(req, res, resource, namespace, name);
   }
 
@@ -1044,11 +1043,23 @@ async function handleUpdate(req, res, group, resource, ns, name) {
 }
 
 /**
- * PATCH on an object (wp-users-rbac): merge the patch's metadata.annotations into
- * the stored object, emit MODIFIED, answer with the merged object — the shape
- * client-go's typed Patch hands back. Anything else in the body is ignored (see
- * the dispatch comment for why), and an object the store does not hold is the
- * 404 the read path would have answered.
+ * PATCH on an object (wp-users-rbac, extended for WS1's scale leg): merge the patch's
+ * metadata.annotations AND spec.replicas into the stored object, emit MODIFIED, answer
+ * with the merged object — the shape client-go's typed Patch hands back.
+ *
+ * The two patch shapes the app actually sends (internal/kube/write.go):
+ *   - RolloutStatefulSet — the kubectl.kubernetes.io/restartedAt annotation,
+ *     metadata.annotations;
+ *   - ScaleStatefulSet — {"spec":{"replicas":N}}, spec.replicas.
+ *
+ * The boundary: merging spec.replicas into the STORED OBJECT is in scope — it needs no
+ * controller, only a subsequent GET that reflects the write, which is the whole point
+ * (a scale leg that asserts against a fake discarding it is the vacuous-consequence
+ * failure mode). Synthesising or removing pods in reaction to a replica count is NOT:
+ * the fake synthesizes no controller, and pods reacting to a scale would lie about
+ * state the fake never reconciles. The pods a StatefulSet holds are created at PUT/POST
+ * time (synthesizePods) and only deleted/returned by handleDelete's owner cascade — a
+ * scale changes the recorded count, nothing more.
  */
 async function handlePatch(req, res, resource, ns, name) {
   let patch;
@@ -1060,22 +1071,34 @@ async function handlePatch(req, res, resource, ns, name) {
   const key = storeKey(resource, ns, name);
   const existing = store.get(key);
   if (!existing) return json(res, 404, statusBody(404, 'NotFound', `${resource} "${name}" not found`));
+
   const annotations = patch?.metadata?.annotations;
-  if (!annotations || typeof annotations !== 'object' || Array.isArray(annotations)) {
+  const hasAnnotations = annotations && typeof annotations === 'object' && !Array.isArray(annotations);
+  const replicas = patch?.spec?.replicas;
+  const hasReplicas = typeof replicas === 'number' && Number.isInteger(replicas) && replicas >= 0;
+
+  if (!hasAnnotations && !hasReplicas) {
     // A patch that asks for nothing this fake can honour: answer the object it
     // already holds, the way the read path always did — 200, and no mutation.
     return json(res, 200, existing);
   }
-  const object = {
-    ...existing,
-    metadata: {
+
+  const object = { ...existing };
+  const merged = [];
+  if (hasAnnotations) {
+    object.metadata = {
       ...existing.metadata,
       annotations: { ...(existing.metadata?.annotations ?? {}), ...annotations },
-    },
-  };
+    };
+    merged.push('annotations');
+  }
+  if (hasReplicas) {
+    object.spec = { ...(existing.spec ?? {}), replicas };
+    merged.push(`replicas=${replicas}`);
+  }
   store.set(key, object);
   emit(resource, ns, 'MODIFIED', object);
-  process.stderr.write(`fake-kube-api: patched ${resource}/${ns}/${name} annotations\n`);
+  process.stderr.write(`fake-kube-api: patched ${resource}/${ns}/${name} ${merged.join(', ')}\n`);
   return json(res, 200, object);
 }
 

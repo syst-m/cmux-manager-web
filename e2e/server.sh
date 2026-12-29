@@ -258,6 +258,7 @@ if [ "$AUTH" = "oidc" ]; then
   printf '%s\n' "$SCRATCH" >"${TMPDIR:-/tmp}/cmxweb-e2e-oidc-scratch" 2>/dev/null || true
 fi
 
+
 kill_job() {
   # Kill one recorded job *and everything under it*. `set -m` gave it a process group whose PGID is
   # its PID, so `kill -- -PID` signals the group; the plain `kill PID` is the fallback for a shell
@@ -404,6 +405,23 @@ done
 # The line Playwright's webServer and `make e2e` both look for.
 printf 'SERVING %s\n' "$BASE_URL" >&2
 log "ready — /healthz 200, /readyz 200, serving the embedded web/dist"
+
+# The fake kube's URL, published at a fixed pointer for the specs that read the fake's store
+# directly (26-session-patch-lands: the app's own routes never expose spec.replicas or the
+# annotations, so a PATCH leg's read-back is the fake's store and nothing else). Same shape
+# and same best-effort contract as the oidc scratch pointer above: a failed write costs the
+# spec its read-back and nothing more.
+#
+# ONLY the local profile writes it. The three webServer entries start sequentially and share the
+# path, so an ungated write means the LAST starter (oidc, E2E_PORT+2) wins — and the spec's port
+# guard (BASE_URL's port, i.e. the local server's) then rejects the pointer and every read-back
+# assertion skips vacuously. A pointer the guard will refuse is worse than no pointer: the leg
+# looks green having asserted nothing. The gate also renews the pointer on the reuse path —
+# reuseExistingServer=1 skips the start, but this line runs only on a start, so a stale pointer
+# from an earlier run on another port survives; the spec's port guard is still the backstop.
+if [ "$AUTH" = "local" ]; then
+  printf '%s\n%s\n' "$PORT" "$KUBE_URL" >"${TMPDIR:-/tmp}/cmxweb-e2e-kube-url" 2>/dev/null || true
+fi
 
 # ——— 4. block —————————————————————————————————————————————————————————————————————————
 # `wait` keeps the script alive exactly as long as the server is, so a caller that backgrounds this
